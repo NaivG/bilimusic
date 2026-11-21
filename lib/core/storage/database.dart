@@ -22,7 +22,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static const String _dbFileName = 'playlist.db';
-  static const int _version = 3;
+  static const int _version = 4;
   static const String _migrationFlagKey = 'sqflite_migration_v1_done';
 
   /// v2 新增：离线缓存（downloads 表）。
@@ -32,6 +32,9 @@ class AppDatabase {
 
   /// v3 新增：离线记录保存封面地址（`downloads.cover_url`）。
   static const int _versionWithOfflineCover = 3;
+
+  /// v4 新增：长音频的三张表（续听位置 / 已听区间 / 标记）。
+  static const int _versionWithLongAudio = 4;
 
   Database? _db;
 
@@ -342,6 +345,7 @@ class AppDatabase {
     ''');
 
     _createDownloadsTable(batch);
+    _createLongAudioTables(batch);
 
     await batch.commit(noResult: true);
   }
@@ -372,6 +376,50 @@ class AppDatabase {
     );
   }
 
+  /// 长音频的三张表：续听位置 / 已听区间 / 标记。
+  ///
+  /// 只存本地、不做云同步。三张表分开而不是塞进一个 payload。
+  void _createLongAudioTables(Batch batch) {
+    // 续听：一行一首，记录最后一次听到的位置与当时的总时长。
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS long_audio_resume (
+        bvid TEXT NOT NULL,
+        cid TEXT NOT NULL,
+        position_ms INTEGER NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (bvid, cid)
+      )
+    ''');
+
+    // 已听区间：按 30 秒桶存，相邻桶由读取侧合并；start_ms 是桶起点。
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS long_audio_heard (
+        bvid TEXT NOT NULL,
+        cid TEXT NOT NULL,
+        start_ms INTEGER NOT NULL,
+        end_ms INTEGER NOT NULL,
+        PRIMARY KEY (bvid, cid, start_ms)
+      )
+    ''');
+
+    // 标记：一个时间点 + 一行字，id 自增（同一位置允许多条）。
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS long_audio_bookmark (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bvid TEXT NOT NULL,
+        cid TEXT NOT NULL,
+        at_ms INTEGER NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      )
+    ''');
+    batch.execute(
+      'CREATE INDEX IF NOT EXISTS idx_long_audio_bookmark_track '
+      'ON long_audio_bookmark(bvid, cid, at_ms)',
+    );
+  }
+
   /// 数据库升级。
   ///
   /// [oldVersion] < 2 都补建 downloads 表：早期版本没有版本号迁移链，
@@ -380,6 +428,9 @@ class AppDatabase {
     final batch = db.batch();
     if (oldVersion < _versionWithDownloads) {
       _createDownloadsTable(batch);
+    }
+    if (oldVersion < _versionWithLongAudio) {
+      _createLongAudioTables(batch);
     }
     await batch.commit(noResult: true);
 

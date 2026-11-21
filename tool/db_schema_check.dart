@@ -55,6 +55,20 @@ void main(List<String> args) {
     } else {
       print('downloads 表缺失');
     }
+
+    // v4：长音频三张表。缺任何一张都说明 onUpgrade 漏补，长音频一进来就会报错。
+    for (final table in const [
+      'long_audio_resume',
+      'long_audio_heard',
+      'long_audio_bookmark',
+    ]) {
+      if (!tables.contains(table)) {
+        print('$table 表缺失');
+        continue;
+      }
+      final count = db.select('SELECT COUNT(*) AS c FROM $table').first['c'];
+      print('$table 行数 = $count');
+    }
   } finally {
     db.dispose();
   }

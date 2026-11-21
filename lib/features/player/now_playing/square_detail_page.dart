@@ -7,8 +7,13 @@ import 'package:bilimusic/shared/widgets/auto_appbar.dart';
 import 'package:bilimusic/features/lyrics/widgets/lyric_section.dart';
 import 'package:bilimusic/features/lyrics/lyric_source.dart';
 import 'package:bilimusic/domain/bili_image.dart';
+import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/domain/music.dart' as model;
+import 'package:bilimusic/features/player/long_audio_providers.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
+import 'package:bilimusic/features/player/widgets/long_audio_bookmark_manager.dart';
+import 'package:bilimusic/features/player/widgets/long_audio_bookmark_sheet.dart';
+import 'package:bilimusic/features/player/widgets/long_audio_timeline.dart';
 import 'package:bilimusic/features/player/widgets/sleep_timer_sheet.dart';
 import 'package:bilimusic/features/lan_sync/lan_sync_providers.dart';
 import 'package:bilimusic/features/lan_sync/ui/sync_panel.dart';
@@ -16,7 +21,12 @@ import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/app/app_providers.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
+import 'package:bilimusic/shared/ui/overlay/bm_toast.dart';
 import 'package:bilimusic/shared/ui/stage/bm_stage_backdrop.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_typography.dart';
+import 'package:bilimusic/shared/motion/bm_pressable.dart';
 import 'package:bilimusic/shared/utils/animations.dart';
 import 'package:bilimusic/shared/utils/dialog_helpers.dart';
 import 'package:bilimusic/shared/utils/formatters.dart';
@@ -48,6 +58,9 @@ class SquareDetailPage extends ConsumerWidget {
   final Function(Duration) onSeek;
   final VoidCallback onTogglePlayMode;
 
+  /// 打开播放队列（方屏长音频的第三个 mini 键用它）。
+  final VoidCallback? onPlaylist;
+
   const SquareDetailPage({
     super.key,
     required this.music,
@@ -69,6 +82,7 @@ class SquareDetailPage extends ConsumerWidget {
     required this.onLoadLyric,
     required this.onSeek,
     required this.onTogglePlayMode,
+    this.onPlaylist,
   });
 
   @override
@@ -76,7 +90,8 @@ class SquareDetailPage extends ConsumerWidget {
     final fluid = ref.watch(
       settingsProvider.select((settings) => settings.fluidBackground),
     );
-    if (showLyrics) return _buildLyricsView(context, ref, fluid);
+    final longAudio = isLongAudioDuration(duration ?? music.duration);
+    if (showLyrics && !longAudio) return _buildLyricsView(context, ref, fluid);
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -96,9 +111,13 @@ class SquareDetailPage extends ConsumerWidget {
                     children: [
                       _buildHeaderRow(context),
                       SizedBox(height: outerPadding),
-                      _buildProgressBar(context),
-                      SizedBox(height: outerPadding),
-                      _buildMainControls(context, ref),
+                      if (longAudio)
+                        _buildLongAudioBlock(context, ref, outerPadding)
+                      else ...[
+                        _buildProgressBar(context),
+                        SizedBox(height: outerPadding),
+                        _buildMainControls(context, ref),
+                      ],
                     ],
                   ),
                 );
@@ -108,6 +127,115 @@ class SquareDetailPage extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  /// 方屏长音频：一条时间轴 + −30 / 播放 / +30 + 标记 / 定时 / 队列。
+  ///
+  /// 表盘不需要第二列：只留「我在哪」和三个能立刻按的键（设计稿 S1）。
+  Widget _buildLongAudioBlock(BuildContext context, WidgetRef ref, double gap) {
+    final bookmarks = ref.watch(
+      longAudioProvider.select((s) => s.bookmarks.length),
+    );
+    final mainSize = SquareBreakpoints.getMainPlayButtonSize(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LongAudioTimeline(
+          duration: duration ?? Duration.zero,
+          onSeek: onSeek,
+          compact: true,
+          readoutFontSize: 30,
+          showRuler: true,
+          // 方屏的 ±30 与播放键在同一行（表盘空间只够一行），
+          // 所以关掉读数行两端的胶囊，避免两套 ±30。
+          showNudge: false,
+        ),
+        SizedBox(height: gap),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _Nudge(
+              label: '−30s',
+              onTap: () {
+                final target = ref.read(positionProvider) - kLongAudioNudge;
+                onSeek(target < Duration.zero ? Duration.zero : target);
+              },
+            ),
+            SizedBox(width: gap),
+            _MainPlayButton(
+              isPlaying: isPlaying,
+              size: mainSize,
+              iconSize: mainSize * 0.55,
+              onTap: onTogglePlay,
+            ),
+            SizedBox(width: gap),
+            _Nudge(
+              label: '+30s',
+              onTap: () {
+                final total = duration ?? Duration.zero;
+                var target = ref.read(positionProvider) + kLongAudioNudge;
+                if (target > total) target = total;
+                onSeek(target);
+              },
+            ),
+          ],
+        ),
+        SizedBox(height: gap * 0.5),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _MiniAction(
+              icon: Icons.bookmark_rounded,
+              active: bookmarks > 0,
+              onTap: () => _bookmarkNow(context, ref),
+              onLongPress: () => _bookmarkWithNote(context, ref),
+            ),
+            SizedBox(width: gap),
+            _MiniAction(
+              icon: Icons.timer_outlined,
+              onTap: () => showSleepTimerSheet(context),
+            ),
+            SizedBox(width: gap),
+            _MiniAction(
+              icon: Icons.queue_music_rounded,
+              onTap: () => _showPlaylist(context, ref),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Future<void> _bookmarkNow(BuildContext context, WidgetRef ref) async {
+    final at = await addBookmarkAtCurrentPosition(
+      ref,
+      position: ref.read(positionProvider),
+    );
+    if (at == null || !context.mounted) return;
+    showBmToast(context, '已标记 ${formatDuration(at)}');
+  }
+
+  Future<void> _bookmarkWithNote(BuildContext context, WidgetRef ref) async {
+    final position = ref.read(positionProvider);
+    final total = duration ?? Duration.zero;
+    final note = await showLongAudioBookmarkSheet(
+      context,
+      at: position,
+      title: music.title,
+      remaining: total - position,
+    );
+    if (note == null) return;
+    await ref
+        .read(longAudioProvider.notifier)
+        .addBookmark(position, note: note);
+    if (context.mounted) {
+      showBmToast(context, '已标记 ${formatDuration(position)}');
+    }
+  }
+
+  void _showPlaylist(BuildContext context, WidgetRef ref) {
+    onPlaylist?.call();
   }
 
   PreferredSizeWidget _buildAppBar(BuildContext context, WidgetRef ref) {
@@ -342,6 +470,7 @@ class SquareDetailPage extends ConsumerWidget {
   }
 
   void _showOptionsSheet(BuildContext context, WidgetRef ref) {
+    final longAudio = isLongAudioDuration(duration ?? music.duration);
     showOptionsSheet(
       context,
       dense: true,
@@ -379,6 +508,13 @@ class SquareDetailPage extends ConsumerWidget {
           label: '切换播放模式',
           onTap: onTogglePlayMode,
         ),
+        if (longAudio)
+          SheetAction(
+            icon: Icons.bookmarks_outlined,
+            iconColor: BmColors.markerGold,
+            label: '标记管理',
+            onTap: () => showLongAudioBookmarkManager(context, onSeek: onSeek),
+          ),
         SheetAction(
           icon: Icons.info_outline,
           label: '歌曲信息',
@@ -395,6 +531,79 @@ class SquareDetailPage extends ConsumerWidget {
       artist: music.artist.displayName,
       album: music.album,
       duration: duration ?? Duration.zero,
+    );
+  }
+}
+
+// ── 方屏长音频的 −30s / +30s 胶囊与 mini 键 ─────────────────────
+
+/// −30s / +30s 胶囊（方屏：30 高、54 最小宽）。
+class _Nudge extends StatelessWidget {
+  const _Nudge({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return BmPressable(
+      onTap: onTap,
+      borderRadius: BmTokens.rPillAll,
+      pressScale: 0.94,
+      overlayColor: Colors.white.withValues(alpha: BmAlpha.pressed),
+      semanticLabel: label == '−30s' ? '后退 30 秒' : '前进 30 秒',
+      child: Container(
+        height: 30,
+        constraints: const BoxConstraints(minWidth: 54),
+        padding: const EdgeInsets.symmetric(horizontal: BmTokens.s3),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.10),
+          borderRadius: BmTokens.rPillAll,
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          label,
+          style: BmTypography.numeric(
+            const TextStyle(fontSize: 12, color: Colors.white),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 方屏底部的一排小图标键（标记 / 定时 / 队列）。
+class _MiniAction extends StatelessWidget {
+  const _MiniAction({
+    required this.icon,
+    required this.onTap,
+    this.onLongPress,
+    this.active = false,
+  });
+
+  final IconData icon;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    return BmPressable(
+      onTap: onTap,
+      onLongPress: onLongPress,
+      borderRadius: BmTokens.rPillAll,
+      overlayColor: Colors.white.withValues(alpha: BmAlpha.pressed),
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: Center(
+          child: Icon(
+            icon,
+            size: 21,
+            color: active ? BmColors.markerGold : Colors.white70,
+          ),
+        ),
+      ),
     );
   }
 }

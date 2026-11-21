@@ -306,6 +306,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           onLoadLyric: _loadLyric,
           onSeek: _seek,
           onTogglePlayMode: togglePlayMode,
+          onPlaylist: _showPlaylist,
         ),
       );
     }

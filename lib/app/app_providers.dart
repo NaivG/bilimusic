@@ -13,6 +13,7 @@ import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/features/player/logic/audio_focus_service.dart';
 import 'package:bilimusic/features/player/logic/audio_effects_service.dart';
 import 'package:bilimusic/features/player/logic/dual_audio_service.dart';
+import 'package:bilimusic/features/player/logic/long_audio_store.dart';
 import 'package:bilimusic/features/player/logic/sleep_timer_service.dart';
 import 'package:bilimusic/features/lyrics/lyric_progress_source.dart';
 import 'package:bilimusic/features/lyrics/lyrics_service.dart';
@@ -105,6 +106,18 @@ final audioEffectsServiceProvider = Provider<AudioEffectsService>((ref) {
   svc.initialize();
   ref.onDispose(svc.dispose);
   return svc;
+});
+
+// ==================== 长音频位置数据 ====================
+
+/// 长音频的续听 / 已听区间 / 标记仓库。
+///
+/// 启动时提前开库，避免第一首长音频进来卡磁盘 I/O。
+final longAudioStoreProvider = Provider<LongAudioStore>((ref) {
+  final store = LongAudioStore();
+  unawaited(store.initialize());
+  ref.onDispose(store.dispose);
+  return store;
 });
 
 // ==================== 持久化播放列表 ====================

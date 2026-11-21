@@ -109,6 +109,18 @@ void main() {
       expect(item.pages[1].title, '第二首');
       expect(item.pages[0].album, '【合集】两只曲子');
     });
+
+    test('简介（data.desc）逐分P带下去，两端空白裁掉', () {
+      final json = Map<String, dynamic>.from(singlePageJson)
+        ..['desc'] = '  两小时暴雨白噪音，包含远雷与屋檐滴水声。  ';
+      final item = BiliItem.fromViewApi(json);
+      expect(item.pages.single.description, '两小时暴雨白噪音，包含远雷与屋檐滴水声。');
+    });
+
+    test('没有 desc 时简介为空串（UI 自己隐藏那一块）', () {
+      final item = BiliItem.fromViewApi(singlePageJson);
+      expect(item.pages.single.description, isEmpty);
+    });
   });
 
   group('SearchResult.fromJson（搜索）', () {

@@ -97,6 +97,9 @@ class ApiService {
     return music.copyWith(
       cid: music.cid.isNotEmpty ? music.cid : (page?.cid ?? music.cid),
       artist: _mergeArtist(music.artist, item.owner),
+      description: music.description.isNotEmpty
+          ? music.description
+          : (page?.description ?? ''),
     );
   }
 

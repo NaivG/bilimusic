@@ -2,7 +2,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:bilimusic/domain/long_audio.dart';
+import 'package:bilimusic/features/player/long_audio_providers.dart';
 import 'package:bilimusic/features/player/widgets/album_progress_bar.dart';
+import 'package:bilimusic/features/player/widgets/long_audio_resume_chip.dart';
+import 'package:bilimusic/features/player/widgets/long_audio_timeline.dart';
 import 'package:bilimusic/features/player/widgets/playback_buttons.dart';
 import 'package:bilimusic/features/player/widgets/crossfade_indicator.dart';
 import 'package:bilimusic/features/player/now_playing/apple_cover.dart';
@@ -17,14 +21,15 @@ import 'package:bilimusic/shared/utils/animations.dart';
 
 /// 详情页单面板
 /// 这回切成自适应应该好一点
-/// 封面 + 歌曲信息 + 收藏/分享 + 进度条 + 5 个播放按钮 + 音量。
+/// 封面 + 歌曲信息 + 收藏/分享 + 进度区块（可由宿主关掉）+ 5 个播放按钮 + 音量。
 /// 切歌时，封面与歌曲信息行淡入 + 上滑，其余控件保持不动。
 ///
 /// 尺寸与间距完全由实际分配到的宽高决定（[LayoutBuilder]，不读屏幕断点）：
 /// - 宽度 → 水平留白、封面、字号、按钮尺寸，并保证控制行不溢出；
 /// - 高度 → 封面的高度预算，以及纵向节奏：
-///   内容放得下时，富余高度分给封面底部与页面底部（各自不超过封面的一半），
-///   封面到信息行保持固定小间距，超长屏（如 22:9）由底部消化空白；
+///   内容放得下时，富余高度落在封面与信息行之间；底部留白按同一视口下
+///   普通歌曲版式的间距锚定（见 [_AlbumMetrics.bottomSpacer]），
+///   长音频与歌曲的音量行 / 底部三键条才会停在同一高度；
 ///   放不下时（如横屏窄面板）整体可滚动。
 class AlbumSection extends ConsumerStatefulWidget {
   final String coverUrl;
@@ -56,6 +61,13 @@ class AlbumSection extends ConsumerStatefulWidget {
   final VoidCallback? onPlayModeToggle;
   final VoidCallback? onPlaylist;
 
+  /// 长音频：是否启用位置语义版式（封面让位 / 时间轴 / 续听 chip）。
+  ///
+  /// 不看时长自己判，而是由宿主决定 —— 横屏 / 方屏 / 竖屏三套布局对
+  /// 「多少高度该让」的判断不一样，交给它们更准确；不传时按
+  /// `duration >= 15 分钟` 自动判定。
+  final bool? longAudio;
+
   const AlbumSection({
     super.key,
     required this.coverUrl,
@@ -78,7 +90,21 @@ class AlbumSection extends ConsumerStatefulWidget {
     this.onNext,
     this.onPlayModeToggle,
     this.onPlaylist,
+    this.longAudio,
+    this.showSeekBlock = true,
   });
+
+  /// 段内容按长音频适配吗？
+  bool get isLongAudio => longAudio ?? isLongAudioDuration(duration);
+
+  /// 是否自己画进度 / 时间轴区块。横屏把它移到右栏，这里关掉。
+  final bool showSeekBlock;
+
+  /// 组件的水平内边距：宿主（横屏左栏工具条等）需要与封面 / 信息对齐时复用。
+  static double horizontalPaddingFor(double width) {
+    final resolved = width.isFinite ? width : 360.0;
+    return (resolved * 0.055).clamp(16.0, 40.0);
+  }
 
   @override
   ConsumerState<AlbumSection> createState() => _AlbumSectionState();
@@ -153,6 +179,8 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
           maxWidth: constraints.maxWidth,
           maxHeight: constraints.maxHeight,
           textScale: MediaQuery.textScalerOf(context).scale(14) / 14,
+          longAudio: widget.isLongAudio,
+          showSeekBlock: widget.showSeekBlock,
         );
 
         // 富余高度 ≥ 24（估算余量）才走填充模式，避免临界抖动。
@@ -175,8 +203,8 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
           );
         }
 
-        // 填充模式：富余高度由「封面顶部 + 页面底部」两个弹性间距实时吸收
-        //（零估算误差），每处最多吃掉半个封面；封面到信息行只留固定间距。
+        // 填充模式：富余高度全部交给封面与信息行之间的 Spacer，底部留白
+        // 由 [bottomSpacer] 定高。
         return Padding(
           padding: EdgeInsets.symmetric(
             horizontal: metrics.horizontalPadding,
@@ -192,8 +220,9 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
   }
 
   List<Widget> _buildContent(_AlbumMetrics m, {required bool fillHeight}) {
+    final longAudio = widget.isLongAudio;
     return [
-      // 封面（带切歌过渡）；填充模式下封面底部留弹性间距，富余高度沉到页面底部
+      // 封面（带切歌过渡）
       _animated(
         KeyedSubtree(
           key: widget.coverKey,
@@ -208,24 +237,47 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
           ),
         ),
       ),
-      if (fillHeight) Flexible(child: SizedBox(height: m.coverSize * 0.5)),
+      // 富余高度只落在这里；封面到信息行仍保持 gapCoverInfo 的固定小间距。
+      if (fillHeight) const Spacer(),
 
       SizedBox(height: m.gapCoverInfo),
       // 歌曲信息 + 收藏/分享（带切歌过渡）
       _animated(_buildInfoRow(m)),
-      SizedBox(height: m.gapInfoSeek),
-      // 进度区块：全宽轨道 + 下方「已播 / 音质徽标 / 总时长」读数行
-      _buildProgressBlock(),
-      SizedBox(height: m.gapSeekControls),
+      if (longAudio) ...[
+        // 续听 chip：只在「上次听到 ≠ 开头 ≠ 结尾」时占一行（0 高时不占位）
+        const SizedBox(height: BmTokens.s2 + 2),
+        LongAudioResumeChip(onSeek: _seek),
+        SizedBox(height: m.gapInfoSeek - BmTokens.s2),
+      ] else
+        SizedBox(height: m.gapInfoSeek),
+      // 进度区块：长音频走四行时间轴，歌曲走原来的「轨道 + 读数行」
+      if (widget.showSeekBlock) ...[
+        if (longAudio)
+          LongAudioTimeline(
+            duration: widget.duration,
+            onSeek: _seek,
+            centerLabel: _buildQualityBadge(),
+          )
+        else
+          _buildProgressBlock(),
+        SizedBox(height: m.gapSeekControls),
+      ] else
+        SizedBox(height: m.gapInfoSeek),
       // 5 个播放控制按钮
       _buildControlRow(m),
       SizedBox(height: m.gapControlsVolume),
       // 音量调节（喇叭图标 + 细条）
       _buildVolumeControl(m),
       SizedBox(height: m.gapVolumeLyrics), // 让底部留白更大一点，避免贴边
-      // 富余高度落到底部：封面与信息行保持 AM 的紧凑节奏，不再被拉开
-      if (fillHeight) Flexible(child: SizedBox(height: m.coverSize * 0.5)),
+      // 底部定高留白：与普通歌曲版式停在同一高度。
+      if (fillHeight) SizedBox(height: m.bottomSpacer),
     ];
+  }
+
+  void _seek(Duration target) {
+    ref.read(playbackCommandsProvider.notifier).seek(target);
+    // 用户主动跳转过：续听行完成使命（静音状态下也算）。
+    ref.read(longAudioProvider.notifier).dismissResumeOffer();
   }
 
   /// 音质徽标位：显示实时音质（实际命中的流，由取流结果更新；尚未取流时回退设置值），
@@ -470,6 +522,9 @@ class _AlbumMetrics {
   final double volumeSliderWidth;
   final double estimatedContentHeight;
 
+  /// 填充模式下、音量行下方的定高留白（不含 [gapVolumeLyrics] 与内边距）。
+  final double bottomSpacer;
+
   const _AlbumMetrics({
     required this.horizontalPadding,
     required this.verticalPadding,
@@ -491,15 +546,18 @@ class _AlbumMetrics {
     required this.gapVolumeLyrics,
     required this.volumeSliderWidth,
     required this.estimatedContentHeight,
+    required this.bottomSpacer,
   });
 
   factory _AlbumMetrics.resolve({
     required double maxWidth,
     required double maxHeight,
     required double textScale,
+    bool longAudio = false,
+    bool showSeekBlock = true,
   }) {
     final width = maxWidth.isFinite ? maxWidth : 360.0;
-    final horizontalPadding = (width * 0.055).clamp(16.0, 40.0);
+    final horizontalPadding = AlbumSection.horizontalPaddingFor(width);
     final contentWidth = width - horizontalPadding * 2;
 
     // 收藏/分享圆钮只依赖宽度
@@ -518,20 +576,34 @@ class _AlbumMetrics {
         AlbumProgressBar.defaultHitHeight +
         AlbumProgressBar.defaultGap +
         readoutRowHeight;
+
+    // 长音频：四行时间轴比旧进度块高出约 58，再给续听 chip 预留一行。
+    // 封面按同一套公式自动让位。
+    final longAudioBlockHeight = 104.0 * textScale;
+    final resumeReserve = longAudio ? LongAudioResumeChip.height + 10.0 : 0.0;
+    // 进度块被宿主移到右栏时（showSeekBlock=false）不能再占左栏高度，
+    // 否则长音频的封面会被一块根本不存在的四行时间轴压小。
+    final seekBlockHeight = !showSeekBlock
+        ? 0.0
+        : longAudio
+        ? longAudioBlockHeight
+        : progressBlockHeight;
+
     const volumeRowHeight = 32.0; // 音量行（20 高滑块 + 上下留白）
     const verticalPadding = 12.0;
     const estimateMargin = 24.0;
 
     // 封面高度预算：内容高 ≈ 固定件 + gap 系数 × cover + 主按钮
     //（0.40 间距 + 0.28 主按钮），目标让内容约占可用高度的 96%，
-    // 剩余交给封面顶部与页面底部的弹性间距。字号按封顶值估，偏保守。
+    // 剩余交给封面与信息行之间的弹性间距。字号按封顶值估，偏保守。
     final infoRowAtCap = math.max(
       2 * 22.0 * 1.25 + 4 + 15.0 * 1.4 + 2 + 13.5 * 1.4, // 字号封顶时的文本列
       actionColumnHeight,
     );
     final fixedHeight =
         verticalPadding * 2 +
-        progressBlockHeight +
+        seekBlockHeight +
+        resumeReserve +
         volumeRowHeight +
         estimateMargin +
         infoRowAtCap * textScale;
@@ -581,9 +653,39 @@ class _AlbumMetrics {
         gapControlsVolume +
         gapVolumeLyrics +
         infoRowHeight +
-        progressBlockHeight +
+        seekBlockHeight +
+        resumeReserve +
         mainButtonSize +
         volumeRowHeight;
+
+    // 底部留白：填充模式下音量行与内容区底边之间的额外间距。
+    //
+    // 长音频统一按「同一视口下普通歌曲版式」的音量行位置锚定，
+    // 把多出来的高度全部还给封面与信息行之间的 Spacer。
+    final spare = maxHeight.isFinite ? maxHeight - estimatedContentHeight : 0.0;
+    double bottomSpacer;
+    if (longAudio) {
+      final reference = _AlbumMetrics.resolve(
+        maxWidth: maxWidth,
+        maxHeight: maxHeight,
+        textScale: textScale,
+        // 宿主只在长音频里把进度块移走；参考的普通歌曲版式总有进度块。
+        showSeekBlock: true,
+      );
+      final referenceGap =
+          reference.verticalPadding +
+          reference.gapVolumeLyrics +
+          reference.bottomSpacer +
+          volumeRowHeight / 2;
+      final selfGap = verticalPadding + gapVolumeLyrics + volumeRowHeight / 2;
+      bottomSpacer = referenceGap - selfGap;
+      // 估算内容高偏保守，用 spare 兜底，保证上方 Spacer 不会被挤成负值。
+      bottomSpacer = bottomSpacer.clamp(0.0, spare > 0 ? spare : 0.0);
+    } else {
+      bottomSpacer = spare >= estimateMargin
+          ? math.min(spare / 2, coverSize * 0.5)
+          : 0.0;
+    }
 
     return _AlbumMetrics(
       horizontalPadding: horizontalPadding,
@@ -606,6 +708,7 @@ class _AlbumMetrics {
       gapVolumeLyrics: gapVolumeLyrics,
       volumeSliderWidth: (contentWidth - 48).clamp(100.0, 160.0),
       estimatedContentHeight: estimatedContentHeight,
+      bottomSpacer: bottomSpacer,
     );
   }
 }
