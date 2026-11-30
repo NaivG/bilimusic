@@ -210,14 +210,19 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
     final count = _songs.length;
 
     try {
-      for (final music in _songs) {
-        if (liked) {
+      // 逐首收藏会把每首都提到最前，整张歌单进收藏后顺序会倒过来。
+      // 未收藏的那部分一次性批量写入，收藏顺序与歌单顺序一致。
+      if (liked) {
+        for (final music in _songs) {
           if (favoriteKeys.contains(music.key)) {
             await commands.removeFromFavorites(music);
           }
-        } else if (!favoriteKeys.contains(music.key)) {
-          await commands.addToFavorites(music);
         }
+      } else {
+        final missing = _songs
+            .where((music) => !favoriteKeys.contains(music.key))
+            .toList();
+        await ref.read(playlistServiceProvider).addAllToFavorites(missing);
       }
     } catch (e) {
       _showSnack('收藏操作失败：$e');
@@ -334,14 +339,16 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
     final playlistId = widget.playlistId;
 
     if (playlistId == 'favorites') {
-      var added = 0;
+      // 一次性写入：逐首收藏会把每首都提到最前，导入顺序被翻过来。
+      final fresh = <Music>[];
+      final seen = <String>{};
       for (final music in imported) {
-        if (service.isFavorite(music)) continue;
-        await service.addToFavorites(music);
-        added++;
+        if (service.isFavorite(music) || !seen.add(music.key)) continue;
+        fresh.add(music);
       }
+      await service.addAllToFavorites(fresh);
       _syncSongs(service.favoritesSnapshot);
-      return added;
+      return fresh.length;
     }
 
     if (playlistId == 'recommended') {
