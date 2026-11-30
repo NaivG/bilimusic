@@ -35,6 +35,16 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Install sub-package dependencies
+        run: |
+          for pubspec in packages/*/pubspec.yaml; do
+            dir=$(dirname "$pubspec")
+            [ -d "$dir/test" ] || continue
+            echo "::group::flutter pub get in $dir"
+            (cd "$dir" && flutter pub get)
+            echo "::endgroup::"
+          done
+
       - name: Analyze project source
         run: dart analyze --no-fatal-warnings
       

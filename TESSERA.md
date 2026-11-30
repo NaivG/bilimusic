@@ -30,6 +30,7 @@ flutter build windows                # build the platform you touched
 - **Use `dart analyze --no-fatal-warnings`, not `flutter analyze`.** The repo carries a standing baseline of ~36 `info`-level lints (`prefer_final_fields`, `prefer_initializing_formals`, `deprecated_member_use`, `sized_box_for_whitespace`). `flutter analyze` exits 1 on those; `dart analyze --no-fatal-warnings` exits 0. Do not "fix" the unrelated baseline lints, but do not add new ones either.
 - **`dart format .` is not optional.** CI runs it and the bot auto-commits any diff back onto your branch as `Format code for <sha>` — unformatted code produces a stray bot commit on your PR.
 - **Run only the affected test directory** by default (`flutter test test/settings/`); a single file is `flutter test test/settings/title_meta_filter_test.dart`. Run the full `flutter test` before opening a PR.
+- **Sub-packages need their own `pub get` before `dart analyze`.** A root `flutter pub get` never writes `.dart_tool/package_config.json` for the `packages/` path dependencies, and `dart analyze` walks `packages/*/test/`, so a missing per-package config surfaces as `Target of URI doesn't exist: 'package:test/test.dart'` errors. Run `flutter pub get` (or `dart pub get` for the pure-Dart engine) inside `packages/dart_automix` first. CI does this in its `Install sub-package dependencies` step.
 
 Per-client verification (mandatory when you touch that client):
 
