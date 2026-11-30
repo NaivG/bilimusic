@@ -104,6 +104,11 @@ dependencies:
   mpv_audio_kit_ohos:
     path: packages/mpv_audio_kit_ohos
 
+  # AutoMix 引擎（纯 Dart：分析 + 配对规划 + EQ 过渡片段渲染）。
+  # 解码交给 libmpv 的 ao=pcm，见 packages/dart_automix/README.md。
+  dart_automix:
+    path: packages/dart_automix
+
   # audio_service 的 OHOS 平台实现。
   # 见 packages/audio_service_ohos/README.md。
   audio_service_ohos:

@@ -40,6 +40,10 @@ class SettingsManager extends ChangeNotifier {
   static const String KEY_CROSSFADE_AUTO = 'crossfade_auto';
   static const String KEY_PRELOAD_SECONDS = 'preload_seconds';
 
+  // AutoMix（Beta）设置键名：用分频段 EQ 片段完成自动切歌过渡。
+  // 与 crossfade 互斥，两个 setter 会先关对方再开自己。
+  static const String KEY_AUTOMIX_ENABLED = 'automix_enabled';
+
   // 漫游模式设置键名
   static const String KEY_ROAM_STYLE = 'roam_style';
   static const String KEY_ROAM_REFILL_THRESHOLD = 'roam_refill_threshold';
@@ -91,6 +95,9 @@ class SettingsManager extends ChangeNotifier {
   static const bool DEFAULT_CROSSFADE_AUTO = false; // 自动过渡默认关闭
   static const int DEFAULT_PRELOAD_SECONDS = 10; // 剩10秒时预加载
 
+  // AutoMix（Beta）默认关闭：Beta 功能保持 opt-in。
+  static const bool DEFAULT_AUTOMIX_ENABLED = false;
+
   // 漫游模式默认值
   static const RoamStyle DEFAULT_ROAM_STYLE = RoamStyle.balanced;
   static const int DEFAULT_ROAM_REFILL_THRESHOLD = 2;
@@ -125,6 +132,23 @@ class SettingsManager extends ChangeNotifier {
 
   // 设置值的内存缓存，避免频繁读取磁盘
   Map<String, dynamic> _cache = {};
+
+  // AutoMix / crossfade 两个互斥 setter 的串行链。
+  //
+  // 互斥检查读的是 `_cache`，而 `_cache` 要等 `_saveSetting` 里的
+  // `SharedPreferences` await 完成后才更新；两个 setter 并发进入时可能都
+  // 读到「对方为 false」而各自通过守卫，最终双 true。串行化之后，后一个
+  // 一定会看到前一个已经写入的内存值。
+  Future<void> _exclusiveSettingsChain = Future<void>.value();
+
+  Future<void> _runExclusiveSetting(Future<void> Function() task) {
+    final result = _exclusiveSettingsChain.then((_) => task());
+    _exclusiveSettingsChain = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
+  }
 
   /// 初始化设置管理器
   Future<void> init() async {
@@ -201,14 +225,22 @@ class SettingsManager extends ChangeNotifier {
         prefs.getString(KEY_AUDIO_DEVICE) ?? DEFAULT_AUDIO_DEVICE;
 
     // 加载Crossfade相关设置
-    _cache[KEY_CROSSFADE_ENABLED] =
+    final crossfadeEnabled =
         prefs.getBool(KEY_CROSSFADE_ENABLED) ?? DEFAULT_CROSSFADE_ENABLED;
+    _cache[KEY_CROSSFADE_ENABLED] = crossfadeEnabled;
     _cache[KEY_CROSSFADE_DURATION] =
         prefs.getInt(KEY_CROSSFADE_DURATION) ?? DEFAULT_CROSSFADE_DURATION;
     _cache[KEY_CROSSFADE_AUTO] =
         prefs.getBool(KEY_CROSSFADE_AUTO) ?? DEFAULT_CROSSFADE_AUTO;
     _cache[KEY_PRELOAD_SECONDS] =
         prefs.getInt(KEY_PRELOAD_SECONDS) ?? DEFAULT_PRELOAD_SECONDS;
+
+    // 加载 AutoMix 开关。它与 crossfade 互斥：正常路径下两个 setter 已保证
+    // 不会同时落成 true，这里只兜底手改 / 损坏的偏好文件——两者同时为 true
+    // 时让位给既有的交叉淡入淡出（它也是 AutoMix 不可用时的回退路径）。
+    _cache[KEY_AUTOMIX_ENABLED] =
+        (prefs.getBool(KEY_AUTOMIX_ENABLED) ?? DEFAULT_AUTOMIX_ENABLED) &&
+        !crossfadeEnabled;
 
     // 加载漫游模式设置
     _cache[KEY_ROAM_STYLE] =
@@ -361,9 +393,18 @@ class SettingsManager extends ChangeNotifier {
       _cache[KEY_CROSSFADE_ENABLED] ?? DEFAULT_CROSSFADE_ENABLED;
 
   /// 设置是否启用Crossfade
-  Future<void> setCrossfadeEnabled(bool value) async {
-    await _saveSetting(KEY_CROSSFADE_ENABLED, value);
-    _cache[KEY_CROSSFADE_ENABLED] = value;
+  ///
+  /// 与 AutoMix（Beta）互斥：开启前先落盘关闭 AutoMix，保证任何一次
+  /// [notifyListeners] 时监听者都不会看到两者同时为 true。
+  Future<void> setCrossfadeEnabled(bool value) {
+    return _runExclusiveSetting(() async {
+      if (value && automixEnabled) {
+        await _saveSetting(KEY_AUTOMIX_ENABLED, false);
+        _cache[KEY_AUTOMIX_ENABLED] = false;
+      }
+      await _saveSetting(KEY_CROSSFADE_ENABLED, value);
+      _cache[KEY_CROSSFADE_ENABLED] = value;
+    });
   }
 
   /// 获取是否启用自动Crossfade（过渡位置与时长按曲目时长推导）
@@ -416,6 +457,28 @@ class SettingsManager extends ChangeNotifier {
 
     await _saveSetting(KEY_PRELOAD_SECONDS, finalValue);
     _cache[KEY_PRELOAD_SECONDS] = finalValue;
+  }
+
+  // ============ AutoMix（Beta）相关设置 ============
+
+  /// 获取是否启用 AutoMix（Beta）：自动选过渡点并用分频段 EQ 片段完成过渡。
+  bool get automixEnabled =>
+      _cache[KEY_AUTOMIX_ENABLED] ?? DEFAULT_AUTOMIX_ENABLED;
+
+  /// 设置是否启用 AutoMix（Beta）。
+  ///
+  /// 与交叉淡入淡出互斥：开启前先落盘关闭 crossfade，保证任何一次
+  /// [notifyListeners] 时监听者（播放侧按这两个 getter 分流）都不会看到
+  /// 两者同时为 true。两个 setter 共享一条串行链，避免并发写双 true。
+  Future<void> setAutomixEnabled(bool value) {
+    return _runExclusiveSetting(() async {
+      if (value && crossfadeEnabled) {
+        await _saveSetting(KEY_CROSSFADE_ENABLED, false);
+        _cache[KEY_CROSSFADE_ENABLED] = false;
+      }
+      await _saveSetting(KEY_AUTOMIX_ENABLED, value);
+      _cache[KEY_AUTOMIX_ENABLED] = value;
+    });
   }
 
   // ============ 漫游模式相关设置 ============

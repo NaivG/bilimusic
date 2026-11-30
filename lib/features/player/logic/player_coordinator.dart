@@ -11,6 +11,7 @@ import 'package:bilimusic/features/player/logic/crossfade_auto.dart';
 import 'package:bilimusic/features/player/logic/dual_audio_service.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
 import 'package:bilimusic/features/player/logic/notification_service.dart';
+import 'package:bilimusic/core/audio/automix/automix_service.dart';
 import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/features/roam/roaming_service.dart';
 import 'package:bilimusic/features/settings/settings_manager.dart';
@@ -43,6 +44,12 @@ class PlayerCoordinator {
   final ApiService _apiService;
   final RoamingService _roamingService;
 
+  // AutoMix 运行时（解码 + 分析 + 规划）。null 表示不可用（OHOS 占位模式 /
+  // 测试没传），此时整条 AutoMix 链路完全不存在，行为与引入它之前一模一样。
+  // 公开字段 + `this.automix` 形参：与上面几个 required 依赖不同，它是可选的，
+  // 现有测试不传它也照常工作。
+  final AutomixService? automix;
+
   final Random _random = Random();
   bool _isHandlingCompletion = false;
   Timer? _debounceTimer;
@@ -54,6 +61,26 @@ class PlayerCoordinator {
   Music? _preloadedMusic; // 记录已预加载的音乐
   int? _preloadedIndex; // 记录已预加载的音乐索引
   String? _standbyQualityId; // 已预加载待命流的实际音质，crossfade 切换后生效
+
+  // AutoMix：为「当前待命流」算好的过渡参数（B 的入口秒 / 过渡时长）。
+  // 与 _preloadedMusic / _preloadedIndex 同生命周期：它们在 _clearPreloadState
+  // 里一起清空。null 表示没有可用计划，此时完全走原有固定 crossfade。
+  AutomixCue? _standbyCue;
+
+  // 生成 _standbyCue 时 B 的播放路径。仅用于日志与一致性核对——待命流换了
+  // 之后旧 cue 必须随之作废（见 _clearPreloadState）。
+  String? _standbyAudioPath;
+
+  // AutoMix 片段（EQ 过渡片段的本地 WAV）。与 _standbyCue 同生命周期：
+  // 有 cue 才去渲染片段，_clearPreloadState 时一起释放。
+  //
+  // 只有「AutoMix 开启 + 片段已 preload 到第三播放器」时才会真正走片段
+  // 过渡；否则 exit 处回退固定 crossfade。
+  AutomixSegment? _standbySegment;
+
+  /// AutoMix 是否可用且用户已开启。关闭时整条 AutoMix 链路（分析 / 预渲染 /
+  /// 第三播放器）都不参与，行为与引入 AutoMix 之前一致。
+  bool get _automixOn => automix != null && _settingsManager.automixEnabled;
 
   // 播放意图世代：每次「应该播哪首」变化时自增。
   // 取流 / 预加载都是异步的，回来时必须确认意图没变——否则慢一步的旧曲
@@ -90,6 +117,7 @@ class PlayerCoordinator {
     required NotificationService notificationService,
     required ApiService apiService,
     required RoamingService roamingService,
+    this.automix,
   }) : _audioService = audioService,
        _audioEffectsService = audioEffectsService,
        _settingsManager = settingsManager,
@@ -299,6 +327,25 @@ class PlayerCoordinator {
     _preloadedMusic = null;
     _preloadedIndex = null;
     _standbyQualityId = null;
+    // AutoMix 的过渡参数与待命流同生共死：流没了/换了，旧 cue 就不能再用，
+    // 否则会把上一轮的出口/入口安到新的待命曲目上（B 从错误的秒数起播）。
+    _standbyCue = null;
+    _standbyAudioPath = null;
+    // 片段同样只服务它对应的那一次过渡：cue 作废后片段文件立即释放，
+    // 第三播放器上的片段也收起来（异步，失败只记日志）。
+    //
+    // 先停播放器再删文件：Windows 上删除仍被 mpv 打开的文件会失败，顺序反了
+    // 会留下孤儿 WAV（只能等 7 天清理）。
+    final segment = _standbySegment;
+    _standbySegment = null;
+    if (segment != null) {
+      final service = automix;
+      unawaited(
+        _audioService.discardSegment().whenComplete(() {
+          service?.releaseSegment(segment);
+        }),
+      );
+    }
   }
 
   /// 同一首曲目。cid 允许一边为空：队列项先入列、详情后回填 cid 时，
@@ -391,6 +438,14 @@ class PlayerCoordinator {
 
       // 播放已开始，后续记账不再阻塞完成事件 / 预加载。
       if (_pendingPlayIntent == intent) _pendingPlayIntent = null;
+
+      // AutoMix：当前曲目一开始播就后台分析它（结果进服务缓存），这样预载
+      // 下一首时只剩一首要算，90 秒的预载窗口才够用。分析失败只记日志，
+      // 不影响播放；AutoMix 关闭 / 占位模式下 automix 为 null，整段不存在。
+      final currentPath = _audioService.currentAudioUrl ?? audio.path;
+      if (_automixOn && currentPath.isNotEmpty) {
+        automix?.warmCurrent(currentPath);
+      }
 
       // 实时音质：记录实际命中的流音质（回退后可能与请求的不同）
       _audioService.setActualQuality(audio.qualityId);
@@ -629,15 +684,16 @@ class PlayerCoordinator {
 
   /// 检查预加载触发条件
   void _checkPreloadTrigger() {
-    // 定时关闭（播完整首）：不让 crossfade 抢先切歌，等本曲自然播完
+    // 定时关闭（播完整首）：不让过渡抢先切歌，等本曲自然播完
     if (pauseAfterCurrentTrack.value) return;
 
-    // 基础检查
-    if (!_settingsManager.crossfadeEnabled) return;
+    // AutoMix 与交叉淡入淡出是两种过渡方式：都不开就完全不介入。
+    final automixOn = _automixOn;
+    if (!automixOn && !_settingsManager.crossfadeEnabled) return;
     if (_audioService.isFading) return;
     if (_isCountdownActive) return; // 防止重复触发
     // 切歌请求还在取流 / 装载：此刻的 position 属于上一首，不能据此预加载或
-    // crossfade，否则会把「选中但还没开播」的那首再往前推一首。
+    // 过渡，否则会把「选中但还没开播」的那首再往前推一首。
     if (_hasPendingPlayIntent) return;
     // 新的预加载还在路上：待命流要么是旧曲（ready 是旧值），要么正在被替换，
     // 都不能拿来切。
@@ -670,7 +726,11 @@ class PlayerCoordinator {
 
     // 预加载窗口：不晚于过渡位置前 2 秒（过渡一开始下一首必须已就绪），
     // 再保留原有的 5 秒网络余量。
-    final preloadLead =
+    //
+    // AutoMix 启用时把它放大到至少 90 秒：引擎要先解码 + 分析下一首（4 分钟
+    // 的歌实测量级 10–40 秒，移动端更慢），还要跑一遍片段渲染（解码两段
+    // 48k 立体声 + EQ 交叉 + limiter），并给装载 / 第三播放器就绪留时间。
+    var preloadLead =
         Duration(
           seconds: max(
             _settingsManager.preloadSeconds,
@@ -678,7 +738,46 @@ class PlayerCoordinator {
           ),
         ) +
         const Duration(seconds: 5);
+    if (automixOn && preloadLead < const Duration(seconds: 90)) {
+      preloadLead = const Duration(seconds: 90);
+    }
 
+    // ── AutoMix：过渡完全由引擎的出口 cue 驱动 ─────────────────────────
+    if (automixOn) {
+      final cue = _standbyCue;
+      if (cue != null && _standbyReady && !_hasPendingPlayIntent) {
+        // 自动切歌关掉时保持原语义：不自动切。
+        if (!_settingsManager.autoPlayNext) return;
+        if (currentPosition.inMilliseconds >= cue.exitMs) {
+          final segment = _standbySegment;
+          if (segment != null && _audioService.isSegmentReady) {
+            debugPrint(
+              '[PlayerCoordinator] AutoMix 片段过渡触发: '
+              'pos=${currentPosition.inMilliseconds}ms exit=${cue.exitMs}ms '
+              'overlap=${segment.overlapMs}ms B=${_standbyAudioPath ?? '?'}',
+            );
+            unawaited(_startAutomixSegment(cue, segment));
+          } else {
+            // 有 cue 但片段没赶上（渲染失败 / 装载超时）：退回固定 crossfade，
+            // 出口和时长仍沿用引擎的结果，不改变时间轴。
+            debugPrint('[PlayerCoordinator] AutoMix 片段未就绪，回退固定 crossfade');
+            unawaited(_startTimeBasedCrossfade(cue.overlapMs));
+          }
+        }
+        // cue 在时不再走「剩余 fadeMs」的旧触发：否则 overlap 比固定 fade
+        // 短时，固定触发会在引擎选定的出口之前抢跑。
+        return;
+      }
+      // 没有 cue（同曲循环 / 分析失败 / 还没算完）：只提前预载，不自行过渡，
+      // 让既有的 loop / 自然播完路径接管。
+      if (remaining <= preloadLead && !_standbyReady) {
+        debugPrint('[PlayerCoordinator] 提前预加载下一首（AutoMix）');
+        _triggerPreload();
+      }
+      return;
+    }
+
+    // ── 固定 crossfade（AutoMix 关闭时与改动前逐行一致）──────────────
     if (remaining <= fadeLead) {
       // 已到达过渡位置
       if (!_standbyReady) {
@@ -695,6 +794,151 @@ class PlayerCoordinator {
       debugPrint('[PlayerCoordinator] 提前预加载下一首');
       _triggerPreload();
     }
+  }
+
+  /// 启动 AutoMix 片段过渡。
+  ///
+  /// 与 [_startTimeBasedCrossfade] 的差别：时间轴（出口 / 片段时长 / B 的
+  /// 接续点）全部来自引擎与已预渲染的片段，本方法只做「切索引 + 倒计时 +
+  /// 调用播放器 + 失败回退」的编排。播放器返回 false 时（片段/待命流守卫
+  /// 不满足、渲染段装载失败等）回退固定 crossfade，出口仍按 cue 的时长。
+  Future<void> _startAutomixSegment(
+    AutomixCue cue,
+    AutomixSegment segment,
+  ) async {
+    if (pauseAfterCurrentTrack.value) return;
+    if (_isCountdownActive) return;
+    if (_hasPendingPlayIntent || !_standbyReady) return;
+    // 暂停 / 停止边缘的位置事件会先到这里：此时切索引会把 UI 推到下一首而
+    // 后端仍在 A（或已停），恢复播放后才自愈。直接不动。
+    final state = _audioService.playerState.value;
+    if (state is PlayerPaused ||
+        state is PlayerIdle ||
+        state is PlayerCompleted) {
+      return;
+    }
+
+    // 触发严重迟到（系统挂起 / 卡顿）时片段已经对不上 A 的出声位置，甚至
+    // 整个 overlap 都过完了：不走片段，交给固定 crossfade（它会把时长收紧到
+    // 剩余时间）。
+    final lateMs = _audioService.currentPosition.inMilliseconds - cue.exitMs;
+    if (lateMs > segment.overlapMs - 500) {
+      debugPrint(
+        '[PlayerCoordinator] AutoMix 片段触发过晚（迟到 ${lateMs}ms），'
+        '回退固定 crossfade',
+      );
+      await _startTimeBasedCrossfade(cue.overlapMs);
+      return;
+    }
+
+    // 索引先切到待命曲目：UI / 通知 / 播放历史都以它为准（与 crossfade 一致）。
+    // 但过渡失败且回退也失败时要回滚（见下方），否则 EOF 会跳过下一首。
+    final previousIndex = _playlistService.currentIndexSync;
+    final nextIndex =
+        _preloadedIndex ??
+        _playlistService.getNextIndex(
+          _audioService.playMode.value,
+          random: _random,
+        );
+    if (nextIndex == null) return;
+    _playlistService.setCurrentIndex(nextIndex);
+
+    _crossfadeStartTime = DateTime.now();
+    _activeCrossfadeMs = segment.overlapMs;
+    _isCountdownActive = true;
+    _countdownTimer?.cancel();
+    _countdownTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      _updateCountdownValue();
+    });
+
+    // 记下本次过渡开始时的播放意图：片段过渡是几秒级的长事务，期间用户
+    // 切歌 / 暂停 / 停止都可能已把 active 换成别的东西，这里不能在看到一个
+    // false 之后无脑回退 crossfade（会把新请求再打断一次）。
+    final intent = _playIntentEpoch;
+
+    var ok = false;
+    try {
+      // 接缝不再用「触发晚了几毫秒」做开环补偿：服务层会先静音预卷片段、
+      // 等它真的出声，再按 A 的实时位置做静音 seek 对齐。这里只把出口
+      // 传下去，让「片段内容 p ↔ A 的 exit+p」有唯一的换算基准。
+      ok = await _audioService.executeAutomixSegment(
+        overlapMs: segment.overlapMs,
+        exitAt: Duration(milliseconds: cue.exitMs),
+        continueAt: Duration(milliseconds: segment.continueMs),
+      );
+    } catch (e) {
+      debugPrint('[PlayerCoordinator] AutoMix 片段过渡异常，回退固定 crossfade: $e');
+      ok = false;
+    }
+
+    if (!ok) {
+      final state = _audioService.playerState.value;
+      final paused = state is PlayerPaused;
+      // 失败可能发生在「角色已经交换之后」（收尾阶段的小概率异常）：此时
+      // active 的流就是待命曲目，语义上过渡已完成，按成功收尾，不能回退。
+      final switched =
+          _standbyAudioPath != null &&
+          _audioService.currentAudioUrl == _standbyAudioPath;
+      final interrupted =
+          intent != _playIntentEpoch ||
+          _hasPendingPlayIntent ||
+          state is PlayerIdle ||
+          state is PlayerCompleted;
+      if (switched) {
+        debugPrint('[PlayerCoordinator] 片段过渡已切换完成（收尾报错），按成功收尾');
+      } else if (paused || interrupted) {
+        // 暂停但还没换角色 / 被切歌或停止接管：不触发回退。
+        debugPrint(
+          paused
+              ? '[PlayerCoordinator] AutoMix 片段过渡中暂停，放弃回退'
+              : '[PlayerCoordinator] AutoMix 片段过渡已被切歌/停止接管，放弃回退',
+        );
+        _stopCountdown();
+        return;
+      } else {
+        debugPrint('[PlayerCoordinator] AutoMix 片段过渡未完成，回退固定 crossfade');
+        try {
+          await _audioService.executeCrossfade(cue.overlapMs);
+        } catch (e) {
+          // 两种过渡都失败：回滚索引后再收尾，避免 A 播到 EOF 时从已推进的
+          // B 再前进一首（B 被整首跳过）。若 A 已经不在播（片段失败恢复也
+          // 失败），从回滚后的索引显式切一次歌，别让播放停在静音里。
+          debugPrint('[PlayerCoordinator] 回退固定 crossfade 失败，保持现状: $e');
+          if (previousIndex != null &&
+              _playlistService.currentIndexSync == nextIndex) {
+            _playlistService.setCurrentIndex(previousIndex);
+          }
+          _clearPreloadState();
+          _stopCountdown();
+          if (!_audioService.isPlaying) {
+            debugPrint('[PlayerCoordinator] 回退失败且无活动流，改走普通切歌');
+            await _playCurrentTrack();
+          }
+          return;
+        }
+      }
+    }
+
+    debugPrint(
+      '[PlayerCoordinator] AutoMix 片段过渡完成: '
+      '${_playlistService.currentMusic?.title ?? '?'}',
+    );
+
+    // 听感已切到待命流；清预载状态时片段文件与第三播放器一并释放。
+    final standbyQuality = _standbyQualityId;
+    if (standbyQuality != null) {
+      _audioService.setActualQuality(standbyQuality);
+    }
+    _clearPreloadState();
+
+    final currentMusic = _playlistService.currentMusic;
+    if (currentMusic != null) {
+      _notificationService.updateMediaInfo(currentMusic);
+      await _playlistService.addToPlayHistory(currentMusic);
+    }
+
+    _stopCountdown();
+    _notificationService.sendCustomEvent({'type': 'trackChanged'});
   }
 
   /// 启动基于时间的Crossfade切换
@@ -812,6 +1056,10 @@ class PlayerCoordinator {
     final intent = _playIntentEpoch;
     final currentIndexAtStart = _playlistService.currentIndexSync;
 
+    // AutoMix 配对分析里的 fromPath：必须在网络 await 之前取，回来时
+    // active 可能已经换了（那时这条预载本身也要被上面的守卫丢掉）。
+    final fromPath = _audioService.currentAudioUrl;
+
     try {
       // 获取下一首音乐
       final nextIndex = _playlistService.getNextIndex(
@@ -878,12 +1126,184 @@ class PlayerCoordinator {
       _standbyQualityId = audio.qualityId;
 
       debugPrint('[PlayerCoordinator] 预加载成功');
+
+      // 预载本身已就绪，AutoMix 的分析在后台跑（不 await，不让它阻塞预载
+      // 就绪的时间点）。结果回来时整条链路可能已经换了，_prepareAutomixCue
+      // 会重新校验意图；算不出 cue 就保持 _standbyCue 为 null，回退固定
+      // crossfade。AutoMix 关闭时这一步整个不存在（零行为变化）。
+      if (_automixOn) {
+        unawaited(
+          _prepareAutomixCue(
+            intent,
+            nextIndex,
+            fromPath,
+            audio.path,
+            nextMusic,
+          ),
+        );
+      }
     } catch (e) {
       debugPrint('[PlayerCoordinator] 预加载失败 $e');
       _clearPreloadState();
     } finally {
       _isPreloading = false;
     }
+  }
+
+  /// 后台为「当前曲 → 下一首」准备 AutoMix 过渡参数。
+  ///
+  /// 调用方不 await：分析与预载互不阻塞。这里的进度比 [_triggerPreload] 慢
+  /// 得多（解码 + isolate 分析，秒级到几十秒），回来时整条链路可能早就换了
+  /// ——必须重新校验意图 / 索引 / 队列项，过期就整段丢弃。否则上一轮的 cue
+  /// 会被安到新的待命流上，B 从错误的入口秒起播。
+  ///
+  /// 拿不到 cue（服务自身失败 / 超时）时什么都不写：_standbyCue 保持 null，
+  /// [_checkPreloadTrigger] 自然回退到原有固定 crossfade。
+  Future<void> _prepareAutomixCue(
+    int intent,
+    int nextIndex,
+    String? fromPath,
+    String toPath,
+    Music nextMusic,
+  ) async {
+    final automix = this.automix;
+    // 没有当前曲路径就配对不了（例如刚启动、active 还没装载完成）。
+    if (automix == null || fromPath == null || fromPath.isEmpty) return;
+    // 分析期间用户可能把 AutoMix 关掉了：关掉后不再写 cue / 片段状态。
+    if (!_settingsManager.automixEnabled) return;
+    // 同一首（单曲循环时预载的就是当前曲）没有「A → B」可对齐：跳过 AutoMix，
+    // 让原有 loop / 固定 crossfade 语义原样接管，不去猜一个入口点。
+    if (fromPath == toPath) return;
+
+    // 校验基准：await 之前取一次，回来对比。意图世代已经覆盖大部分切换，
+    // 索引再挡一层「同一世代内队列被编辑 / 指针漂移」。
+    final currentIndexAtStart = _playlistService.currentIndexSync;
+
+    AutomixCue? cue;
+    try {
+      cue = await automix.prepareTransition(fromPath: fromPath, toPath: toPath);
+    } catch (e) {
+      // 接口约定失败返回 null；这里再兜一层，引擎的任何异常都不许冒到播放链路。
+      debugPrint('[PlayerCoordinator] AutoMix 规划失败（回退固定 crossfade）: $e');
+      return;
+    }
+
+    if (!_isCurrentIntent(intent) ||
+        currentIndexAtStart != _playlistService.currentIndexSync ||
+        !_queueEntryMatches(nextIndex, nextMusic)) {
+      debugPrint('[PlayerCoordinator] AutoMix 计划已过期，丢弃 ${nextMusic.title}');
+      return;
+    }
+
+    if (cue == null) {
+      debugPrint('[PlayerCoordinator] AutoMix 无可用计划，使用固定 crossfade');
+      return;
+    }
+
+    // 防御性校验：出口 / 入口 / 重叠必须落在合理范围。引擎侧已经夹过
+    // 1.5–12 s，这里只挡明显非法的计划（例如 exit=0 会在任意位置立刻触发
+    // 切歌）——宁可回退固定 crossfade，也不能让坏计划改变播放语义。
+    if (cue.exitMs <= 0 || cue.entryMs < 0 || cue.overlapMs <= 0) {
+      debugPrint('[PlayerCoordinator] AutoMix 计划参数非法，回退固定 crossfade: $cue');
+      return;
+    }
+
+    // 与 _preloadedIndex / _preloadedMusic 成对写入：_clearPreloadState 会
+    // 把它们一起清掉，保证 cue 永远只作用于它对应的那条待命流。
+    _standbyAudioPath = toPath;
+    _standbyCue = cue;
+    // B 的入口点交给播放器：待命流若已就绪会立刻 seek，否则留到 _primeStandby。
+    _audioService.setStandbyStart(Duration(milliseconds: cue.entryMs));
+    debugPrint('[PlayerCoordinator] AutoMix 计划: $cue');
+
+    // 计划已生效，接着后台渲染「A 尾 + B 头」的 EQ 片段。片段回来之前
+    // 过渡仍然可以走固定 crossfade（cue 已就位），不会因为渲染慢而卡住切歌。
+    unawaited(
+      _prepareAutomixSegment(
+        intent,
+        nextIndex,
+        fromPath,
+        toPath,
+        nextMusic,
+        cue,
+      ),
+    );
+  }
+
+  /// 后台预渲染并装载 AutoMix 的 EQ 过渡片段。
+  ///
+  /// 片段是「A 的出口 + B 的入口」两段 48 kHz 立体声解码 → EQ 交叉 →
+  /// limiter → 临时 WAV。它比分析轻，但仍然要 1–5 秒（桌面），所以放在
+  /// 预载窗口里提前做，绝不阻塞 exit 触发。
+  ///
+  /// 任一环失败都只清掉片段（保留 cue，exit 处回退固定 crossfade）：
+  /// 片段是增强项，不是过渡的必要条件。
+  Future<void> _prepareAutomixSegment(
+    int intent,
+    int nextIndex,
+    String fromPath,
+    String toPath,
+    Music nextMusic,
+    AutomixCue cue,
+  ) async {
+    final service = automix;
+    if (service == null || !_settingsManager.automixEnabled) return;
+    final currentIndexAtStart = _playlistService.currentIndexSync;
+
+    AutomixSegment? segment;
+    try {
+      segment = await service.prepareSegment(
+        fromPath: fromPath,
+        toPath: toPath,
+        cue: cue,
+      );
+    } catch (e) {
+      debugPrint('[PlayerCoordinator] AutoMix 片段预渲染失败（回退固定 crossfade）: $e');
+      return;
+    }
+    if (segment == null) {
+      debugPrint('[PlayerCoordinator] AutoMix 片段不可用，使用固定 crossfade');
+      return;
+    }
+
+    // 渲染跨数秒：回来时意图 / 索引 / 队列项 / cue / AutoMix 开关任一变了，
+    // 这份片段就作废（关掉开关的瞬间不应该再建第三播放器）。
+    if (!_settingsManager.automixEnabled ||
+        !_isCurrentIntent(intent) ||
+        currentIndexAtStart != _playlistService.currentIndexSync ||
+        !_queueEntryMatches(nextIndex, nextMusic) ||
+        !identical(_standbyCue, cue)) {
+      debugPrint('[PlayerCoordinator] AutoMix 片段已过期，丢弃 ${nextMusic.title}');
+      service.releaseSegment(segment);
+      return;
+    }
+
+    try {
+      await _audioService.preloadSegment(segment.path);
+    } catch (e) {
+      debugPrint('[PlayerCoordinator] AutoMix 片段装载失败（回退固定 crossfade）: $e');
+      service.releaseSegment(segment);
+      return;
+    }
+
+    // 装载也是 await：期间用户可能已经切歌 / 关了 AutoMix。
+    if (!_settingsManager.automixEnabled ||
+        !_isCurrentIntent(intent) ||
+        !identical(_standbyCue, cue)) {
+      debugPrint('[PlayerCoordinator] AutoMix 片段装载完成时已过期，丢弃');
+      unawaited(
+        _audioService.discardSegment().whenComplete(() {
+          service.releaseSegment(segment!);
+        }),
+      );
+      return;
+    }
+
+    _standbySegment = segment;
+    debugPrint(
+      '[PlayerCoordinator] AutoMix 片段就绪: '
+      '${segment.overlapMs}ms, 接续点 ${segment.continueMs}ms, mode=${segment.mode}',
+    );
   }
 
   /// 处理播放完成事件
@@ -938,8 +1358,12 @@ class PlayerCoordinator {
         // 单曲循环:直接重播
         await _audioService.seek(Duration.zero);
         await _audioService.resume();
-      } else if (_settingsManager.crossfadeEnabled && _standbyReady) {
+      } else if (!_automixOn &&
+          _settingsManager.crossfadeEnabled &&
+          _standbyReady) {
         // 启用crossfade且standby就绪:执行无缝切换
+        // （AutoMix 开启时不在 EOF 处补 crossfade：正常过渡已在 exit 处
+        // 完成；走到这里说明片段链路失败，交给普通切歌，不混用两种过渡。）
         if (!_settingsManager.autoPlayNext) return;
         debugPrint('[PlayerCoordinator] 执行Crossfade切换');
 
@@ -1319,6 +1743,8 @@ class PlayerCoordinator {
     _countdownTimer?.cancel();
     pauseAfterCurrentTrack.dispose();
     roamingNotifier.dispose();
+    // 释放 AutoMix 片段文件并收起第三播放器（best effort）。
+    _clearPreloadState();
     await _audioService.dispose();
     await _playlistService.dispose();
   }

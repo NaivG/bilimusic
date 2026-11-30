@@ -14,7 +14,7 @@ Five parallel clients live in this repo. They share the Bilibili API protocol, b
 | Chrome extension (MV3) | `extension/manifest.json` | zero-build, plain JS |
 | OpenHarmony host | `ohos/entry/.../EntryAbility.ets` | shares `lib/`, built via `tool/ohos_build.ps1` |
 
-`packages/` holds path dependencies (not published to pub.dev): `audio_service_ohos`, `share_plus_ohos`, `mpv_audio_kit_ohos` (OHOS platform impls), `audio_session` and `file_picker` (whole-package vendored — the latter two also need matching `dependency_overrides` in `pubspec.yaml`).
+`packages/` holds path dependencies (not published to pub.dev): `audio_service_ohos`, `share_plus_ohos`, `mpv_audio_kit_ohos` (OHOS platform impls), `audio_session` and `file_picker` (whole-package vendored — the latter two also need matching `dependency_overrides` in `pubspec.yaml`), plus `dart_automix` (the pure-Dart AutoMix engine: analysis, pair planning, EQ transition segments).
 
 ## Commands
 
@@ -67,6 +67,7 @@ dart run tool/db_schema_check.dart [--downgrade]
 6. **Do not "simplify" the database placement/migration code** in `lib/core/storage/`. Two invariants must hold: `AppDatabase.database` is single-flight (`playlistService.initialize()` and `migrateFromPrefsOnce()` race), and a failed relocation must never return a location with no database. Update the `test/storage/` regression tests when you touch this code.
 7. **A version bump is a three-place edit**: `pubspec.yaml` (`version: x.y.z+build`), `assets/version.json` (`version` field plus a new `changelog` entry), and `lib/shared/utils/app_version.dart` (the display / boot-version constant). Changing only one breaks in-app update detection or the onboarding upgrade check.
 8. **Never disable lint rules project-wide.** `analysis_options.yaml` keeps `flutter_lints`; use line-level `// ignore:` for the rare exception.
+9. **AutoMix stays an opt-in peer of the crossfade path.** The two settings are mutually exclusive (`SettingsManager.setAutomixEnabled` / `setCrossfadeEnabled` serialize their writes). Every AutoMix failure — analysis, planning, segment render, segment player — must fall back to the fixed equal-power crossfade; AutoMix off must leave playback bit-identical to the non-AutoMix path. Its runtime lives in `lib/core/audio/automix/` and must stay pure Dart; the engine itself is `packages/dart_automix`.
 
 ### Gotchas that will bite you
 

@@ -255,6 +255,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.0.9"
+  dart_automix:
+    dependency: "direct main"
+    description:
+      path: "packages/dart_automix"
+      relative: true
+    source: path
+    version: "1.1.0"
   dart_tui:
     dependency: "direct main"
     description:

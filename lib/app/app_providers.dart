@@ -1,13 +1,17 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lyrics_now/lyrics_now.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:bilimusic/core/audio/automix/automix_service.dart';
+import 'package:bilimusic/core/audio/automix/automix_service_impl.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
 import 'package:bilimusic/core/network/passport_store.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
+import 'package:bilimusic/core/storage/database.dart';
 import 'package:bilimusic/core/storage/size_lru_cache.dart';
 import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/features/player/logic/audio_focus_service.dart';
@@ -45,6 +49,15 @@ import 'package:mpv_audio_kit_ohos/mpv_audio_kit_ohos.dart';
 /// 推断初始化顺序；测试可通过 `ProviderContainer(overrides: [...])` 替换任意依赖。
 
 // ==================== 基础无依赖服务 ====================
+
+/// sqflite 单例的 Provider 形态。
+///
+/// 仓库里 [AppDatabase.instance] 是进程级单例（播放列表 / 长音频 / 离线缓存
+/// 都直接读它）。这里包一层 Provider，是为了让需要 KV 的服务按既有
+/// `ref.watch` 风格取用，并在测试里用 `ProviderContainer(overrides:)` 换掉。
+final databaseServiceProvider = Provider<AppDatabase>(
+  (ref) => AppDatabase.instance,
+);
 
 /// 离线缓存服务。
 ///
@@ -89,6 +102,30 @@ final dualAudioServiceProvider = Provider<DualAudioService>((ref) {
   svc.initialize();
   ref.onDispose(svc.dispose);
   return svc;
+});
+
+// ==================== AutoMix ====================
+
+/// AutoMix 运行时：解码（第 3 个 mpv.Player + `ao=pcm`）→ isolate 分析 → 规划
+/// → 可选的 EQ 过渡片段渲染。
+///
+/// 服务本身常驻、无副作用；真正的开关是设置里的「AutoMix（Beta）」：
+/// PlayerCoordinator 只在 `SettingsManager.automixEnabled` 为 true 时调用
+/// `warmCurrent` / `prepareTransition` / `prepareSegment`，并在片段不可用时
+/// 回退固定 crossfade。关闭时不会创建第三播放器，也不会有任何分析 / 渲染。
+///
+/// OHOS 占位模式（libmpv 引导失败）下返回 null：它的解码器要新建一个
+/// mpv.Player，没有 libmpv 只会白建一个必然失败的实例、白挂一串错误日志。
+final automixServiceProvider = Provider<AutomixService?>((ref) {
+  // 占位标志与 dualAudioServiceProvider 同源（同一个实例），不另判平台。
+  if (ref.watch(dualAudioServiceProvider).isPlaceholder) {
+    debugPrint('[app_providers] 占位模式，不创建 AutoMix 服务');
+    return null;
+  }
+  final db = ref.watch(databaseServiceProvider);
+  final service = createAutomixService(kvGet: db.kvGet, kvSet: db.kvSet);
+  ref.onDispose(service.dispose);
+  return service;
 });
 
 // ==================== 音频效果 ====================
@@ -244,6 +281,8 @@ final playerCoordinatorProvider = Provider<PlayerCoordinator>((ref) {
     notificationService: ref.watch(notificationServiceProvider),
     apiService: ref.watch(apiServiceProvider),
     roamingService: ref.watch(roamingServiceProvider),
+    // 自动规划过渡点；服务内部算不出来时 PlayerCoordinator 回退固定 crossfade。
+    automix: ref.watch(automixServiceProvider),
   );
   pc.initialize();
   ref.onDispose(pc.dispose);

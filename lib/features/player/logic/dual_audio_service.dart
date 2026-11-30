@@ -50,6 +50,35 @@ class _CrossfadeTxn {
   bool abortByPause = false;
 }
 
+/// 一次 AutoMix 片段过渡事务的状态。
+///
+/// 与 [_CrossfadeTxn] 同构，但有三点不同：
+///   * 片段是**独立第三播放器**上的短 WAV，A/B 角色语义不变；
+///   * 暂停落在片段期间不重播片段，而是直接完成交接、停在 B 的接续点；
+///   * [handled] 表示已经有人收尾（暂停 / 切歌 / stop 的接管路径），
+///     在途的 `executeAutomixSegment` 醒来后只认标记，不重复操作播放器。
+class _AutomixTxn {
+  /// 中止标记：所有等待循环每个 tick 都查。
+  bool aborted = false;
+
+  /// 是否已有接管路径完成收尾（暂停时由 pause() 置位）。
+  bool handled = false;
+
+  /// 角色是否已经交换（收尾阶段）。暂停/中止落在交换之后时不能再换一次。
+  bool swapped = false;
+
+  /// 片段是否已经真正接管听感（头部交叉完成）。
+  ///
+  /// 头部预卷/对齐期间 active 仍是 A，位置与时长必须继续读 A；否则预卷的
+  /// 几百毫秒里 UI 进度条会提前跳到 B 的时间轴，和实际听到的声音错位。
+  bool segmentAudible = false;
+
+  /// B 的接续点（`entry + overlap`）：暂停时把它当作交接完成的位置。
+  final Duration continueAt;
+
+  _AutomixTxn(this.continueAt);
+}
+
 /// 双播放器音频服务（引擎：mpv_audio_kit / libmpv）
 /// 管理两个Player实例交替工作,实现真正的交叉淡入淡出
 ///
@@ -93,6 +122,14 @@ class DualAudioService {
   // 音频轨道启动的额外延迟。配合上面的极小种子音量，50ms 已足够稳定。
   final int _audioTrackStartupDelay = 50;
 
+  // 待命播放器的起播点（AutoMix 的 B 入口秒）。
+  //
+  // 默认 `Duration.zero`，即「从曲目开头起播」——与引入 AutoMix 之前完全
+  // 一致。PlayerCoordinator 拿到引擎的 cue 后经 [setStandbyStart] 写入，
+  // [_primeStandby] 在 fade 开始前 seek 到这里；待命播放器 reset（那条流
+  // 已经卸掉）时必须一起归零，否则会被下一首的预载继承。
+  Duration _standbyStart = Duration.zero;
+
   // 音量：相对音量模型
   // 实际输出 = _numericalValue（用户设定，持久化） × _relativeVolume（fade 内部比率 0..1）
   static const String KEY_VOLUME = 'player_volume';
@@ -132,6 +169,76 @@ class DualAudioService {
   // 在途 crossfade 事务。用户暂停 / 停止 / 切歌时经 [_abortCrossfade] 置位，
   // 在途事务在每个 await 之后只认自己这一份标记，以「中止」收尾。
   _CrossfadeTxn? _crossfadeTxn;
+
+  // ── AutoMix 片段（第三播放器）──────────────────────────────────────
+  //
+  // 片段是「A 尾 + B 头」离线渲染出来的一小段 WAV（1.5–12 s）。它单独占
+  // 一个播放器，不参与 [_playerA]/[_playerB] 的角色交换：
+  //   A 播当前曲 → 到出口时 A 快速淡出、片段接手 → 片段尾把 standby 上的
+  //   B 从入口接过来 → 交换 A/B 角色，片段退场。
+  //
+  // **惰性创建**：只有 AutoMix 开启、第一次预载片段时才建。关闭 AutoMix 的
+  // 用户不会多养一个 libmpv 实例，也不会多一份内存。
+  PlayerStateInfo? _segmentPlayer;
+
+  // 片段播放器创建的单飞 Future（并发预载只创建一次，避免 libmpv 泄漏）。
+  Future<bool>? _ensuringSegmentPlayer;
+
+  // 在途片段事务；与 [_crossfadeTxn] 互斥（同时只允许一种过渡）。
+  _AutomixTxn? _automixTxn;
+
+  // 片段期间把 B 的时间轴（entry + 片段进度）喂给 UI 的定时器。
+  Timer? _automixPositionTicker;
+
+  // 接缝参数。
+  //
+  // 两处接缝都不再「发 play 命令后按墙钟淡出旧声源」：新声源先静音预卷，
+  // 等它真的在走时钟，再按旧声源的实时内容位置静音 seek 对齐，最后才做
+  // 短交叉。这些常数只影响听感，不影响正确性。
+  static const int _automixHeadFadeMs = 120;
+
+  /// 尾部交接的增益窗口。
+  ///
+  /// 刻意做得比头部短：片段的尾巴已经是 B 的内容（引擎的等功率曲线收到
+  /// `gb → 1`，`mixEqualPower`），两路本质上是同一段音频，正确的做法是
+  /// 「快速拼接」而不是「长时间交叉」。窗口越长，两路 AO 缓冲差 / 对齐
+  /// 残差造成的中段梳状或电平起伏越明显——真机上就是「像音量从 0 拉到满」
+  /// 的那种长斜坡。
+  static const int _automixTailFadeMs = 80;
+
+  /// 等「新声源真的在走」的上限。超过就回退，绝不在静音里淡出旧声源。
+  static const Duration _automixAudibleTimeout = Duration(milliseconds: 1200);
+
+  /// 预卷判定「真的在走」需要的位置前进量。
+  ///
+  /// `playing` 变 true 比真实出声早 100–300ms（mpv 一 unpause 就报 playing，
+  /// 但 AO 还在初始化 / 解码器还没吐数据）。拿它当证据，日志里就会出现
+  /// 「片段对齐误差 -173ms」这种假启动，紧接着的淡入正好落在空洞上。
+  static const Duration _automixClockAdvance = Duration(milliseconds: 80);
+
+  /// seek 之后的回填窗口。seek 会 flush demuxer/AO，紧跟着淡入就会把回填
+  /// 空洞原样播出来（真机听感是「有人快速按了几下暂停」）。这段窗口里旧
+  /// 声源仍在满音量，新声源静音，多等不亏。
+  static const Duration _automixSettleWindow = Duration(milliseconds: 200);
+
+  /// 回填窗口内的停顿判定：位置这么久没前进，就认为还在回填，窗口延长一档。
+  static const Duration _automixFlowStall = Duration(milliseconds: 120);
+
+  /// 尾部对齐提前量：交接点之前这么久就把 B 对齐好并让它跑稳，
+  /// 交接点只剩纯增益交叉，不再「片段淡出、B 还在回填」。
+  static const int _automixTailAlignLead = 600;
+
+  /// 内容对齐容差。跨两个独立 libmpv 实例，存在固定的 AO 缓冲差；
+  /// 30ms 以内听感上已经是同一点，继续迭代只会反复 flush（每次 flush 都是
+  /// 一个新的回填空洞）。
+  static const Duration _automixAlignTolerance = Duration(milliseconds: 30);
+
+  // 音频输出四项的最近一次请求值。片段播放器惰性创建，创建时要按这四个
+  // 值重放一次，否则「用户选了耳机 / 独占」在片段上会退回默认设备。
+  Duration _audioDelay = Duration.zero;
+  bool _audioExclusive = false;
+  int _audioSampleRate = 0;
+  mpv.Device _audioDevice = mpv.Device.auto;
 
   /// 应用层音量是 0.0–1.0 线性值，mpv 的 `volume` 是 0–100 百分比。
   /// 全链路**只此一处换算**，所有调用点一律传应用层值。
@@ -341,16 +448,19 @@ class DualAudioService {
     _seedFromState(playerInfo);
   }
 
-  /// 用 A/B 两路的当前快照重算 [audioDevices]。
+  /// 用 A/B（以及已创建的片段播放器）的当前快照重算 [audioDevices]。
   ///
-  /// 取并集而不是「谁最后报的听谁的」：两路的清单应该一致，但更新时机
+  /// 取并集而不是「谁最后报的听谁的」：几路的清单应该一致，但更新时机
   /// 会差一拍，取后者会让下拉在 crossfade 前后闪一下。
   void _publishAudioDevices() {
     if (!_initialized) return;
-    audioDevices.value = mergeAudioDevices([
+    final lists = <List<mpv.Device>>[
       _playerA.player.state.audioDevices,
       _playerB.player.state.audioDevices,
-    ]);
+    ];
+    final segment = _segmentPlayer;
+    if (segment != null) lists.add(segment.player.state.audioDevices);
+    audioDevices.value = mergeAudioDevices(lists);
   }
 
   /// 播种：mpv 的流不回放当前值，订阅之后先从同步快照推一次派生状态，
@@ -375,6 +485,10 @@ class DualAudioService {
   /// - `pausedForCache` = 播放中网络断流卡顿（mpv 的 paused-for-cache）
   /// - `completed`      = 自然 EOF
   void _recomputeAudioState(PlayerStateInfo playerInfo) {
+    // AutoMix 片段期间 A 会被主动停掉（它的尾巴已经在片段里），B 也还没
+    // 交换成 active；这段时间的状态由片段事务自己维护，A/B 的引擎事件不能
+    // 把 UI 打回 Paused / Idle。
+    if (_automixTxn != null) return;
     final state = playerInfo.player.state;
 
     // 检测播放完成——只认活跃播放器，且只在进入该状态时触发一次
@@ -444,6 +558,15 @@ class DualAudioService {
   ) {
     if (playerInfo.currentUrl == null) return;
     if (error is! mpv.MpvEndFileError) return;
+    // 片段过渡期间 A/B 的状态由片段事务自己维护；只有片段播放器自己的
+    // 引擎错误需要把 isReady 拉低（让等待循环走超时/交接）。
+    if (_automixTxn != null && !identical(playerInfo, _segmentPlayer)) {
+      debugPrint(
+        '[DualAudioService] 片段过渡中忽略 ${playerInfo.role} 的引擎错误: '
+        '${error.message}',
+      );
+      return;
+    }
     debugPrint(
       '[DualAudioService] 装载失败 (${playerInfo.role}): ${error.message} '
       '(code=${error.code})',
@@ -521,19 +644,51 @@ class DualAudioService {
   /// 获取是否正在播放 —— 意图轴。
   ///
   /// 通知栏 / OS 媒体控件认这个，不认"真正出声"的 `playing`
-  /// （那会在 seek 与缓冲期间瞬抖）。
-  bool get isPlaying => _hasPlayer && _activePlayer.player.state.playWhenReady;
+  /// （那会在 seek 与缓冲期间瞬抖）。AutoMix 片段期间 active 是已停掉的 A，
+  /// 出声的是片段，这里按片段事务的状态机回答。
+  bool get isPlaying {
+    if (_automixTxn != null) return _playerState.value is PlayerPlaying;
+    return _hasPlayer && _activePlayer.player.state.playWhenReady;
+  }
 
   /// 获取当前播放位置(同步)
   ///
   /// 没有播放器实例（占位模式 / 未初始化）时退回状态里的位置，
-  /// 不触碰 late 字段。
-  Duration get currentPosition =>
-      _hasPlayer ? _activePlayer.player.state.position : _position.value;
+  /// 不触碰 late 字段。AutoMix 片段期间 active 是已经停掉的 A，位置要按
+  /// 「B 的入口 + 片段进度」给，否则 UI 会整段冻在出口秒数。
+  Duration get currentPosition {
+    final txn = _automixTxn;
+    // 事务被暂停 / 切歌中止后，active 已经换成 B（或即将被替换），不能再
+    // 读片段时间轴——否则暂停瞬间会返回片段的 0 附近而不是接续点。
+    // segmentAudible 之前片段只是在静音预卷：听感上仍是 A，位置必须读 A，
+    // 否则触发后的预卷窗口里进度条会提前跳到 B。
+    if (txn != null && txn.segmentAudible && !txn.aborted) {
+      final segment = _segmentPlayer;
+      if (segment != null) {
+        return _standbyStart + segment.player.state.position;
+      }
+    }
+    return _hasPlayer ? _activePlayer.player.state.position : _position.value;
+  }
 
   /// 获取当前音频时长(同步)
-  Duration get currentDuration =>
-      _hasPlayer ? _activePlayer.player.state.duration : _duration.value;
+  ///
+  /// AutoMix 片段期间返回待命播放器上下一首的时长，让进度条落在正确的
+  /// 曲目时间轴上（此时 active 的 A 已经 stop，时长为 0）。
+  Duration get currentDuration {
+    final txn = _automixTxn;
+    if (txn != null && txn.segmentAudible && !txn.aborted) {
+      final duration = _standbyPlayer.player.state.duration;
+      if (duration > Duration.zero) return duration;
+    }
+    return _hasPlayer ? _activePlayer.player.state.duration : _duration.value;
+  }
+
+  /// 当前活跃曲目的播放源（本地文件路径或网络 URL），尚未装载时为空。
+  ///
+  /// AutoMix 用它当「A → B」配对分析里的 fromPath。占位模式 / 未初始化时
+  /// 没有播放器实例，必须走 [_hasPlayer] 守卫，不能读 late 字段。
+  String? get currentAudioUrl => _hasPlayer ? _activePlayer.currentUrl : null;
 
   /// 当前已缓冲到的绝对位置（mpv `demuxer-cache-time`）。
   ///
@@ -543,6 +698,17 @@ class DualAudioService {
   /// bufferedPosition < updatePosition；未装载时两者都是零，天然退化为
   /// 旧行为。
   Duration get currentBufferedPosition {
+    // 片段期间 active 是已停掉的 A：缓冲没有意义，按「映射位置与 200ms
+    // ticker 已写入位置的较大者」给，避免 bufferedPosition < position 的抖动。
+    // 头部预卷期间片段还没接管，继续按 A 的真实缓冲值报。
+    if (_automixTxn?.segmentAudible ?? false) {
+      final position = currentPosition;
+      final ticker = _position.value;
+      final buffered = ticker > position ? ticker : position;
+      final duration = currentDuration;
+      if (duration > Duration.zero && buffered > duration) return duration;
+      return buffered;
+    }
     if (!_hasPlayer) return _position.value;
     final state = _activePlayer.player.state;
     final position = state.position;
@@ -552,6 +718,12 @@ class DualAudioService {
 
   /// 获取播放进度百分比
   double get progressPercentage {
+    // 片段期间按「B 的时间轴」算，不能读已停掉的 A。
+    if (_automixTxn?.segmentAudible ?? false) {
+      final duration = currentDuration.inMilliseconds;
+      if (duration == 0) return 0.0;
+      return (currentPosition.inMilliseconds / duration).clamp(0.0, 1.0);
+    }
     final state = _activePlayer.player.state;
     if (state.duration.inMilliseconds == 0) {
       return 0.0;
@@ -564,8 +736,28 @@ class DualAudioService {
       _playerState.value is PlayerPlaying &&
       (_playerState.value as PlayerPlaying).fadeCountdown != null;
 
+  /// 是否为占位模式（OHOS 上 libmpv 引导失败）：此时没有真实播放器实例。
+  ///
+  /// 组合根据此决定是否创建 AutoMix 服务：它的解码器要新建一个 mpv.Player，
+  /// 占位模式下只会白建一个必然失败的实例，不如直接不建（播放器侧会走
+  /// 原有路径，AutoMix 完全不存在）。
+  bool get isPlaceholder => _placeholder;
+
   /// 检查待命播放器是否就绪
   bool get isStandbyReady => _standbyPlayer.isReady;
+
+  /// 片段播放器是否已创建并就绪（AutoMix 未启用时恒为 false）。
+  bool get isSegmentReady {
+    final segment = _segmentPlayer;
+    return segment != null && segment.isReady;
+  }
+
+  /// 片段是否已经装进播放器（诊断用；比 [isSegmentReady] 宽松，不要求
+  /// duration 已回填）。
+  bool get hasSegmentPlayer => _segmentPlayer != null;
+
+  /// 诊断用：片段播放器（未创建时为 null）。
+  PlayerStateInfo? get segmentPlayerInfo => _segmentPlayer;
 
   /// 用户音量（供 UI 订阅）
   ValueListenable<double> get volume => _numericalValue;
@@ -599,9 +791,25 @@ class DualAudioService {
     final v = value.clamp(0.0, 1.0);
     _numericalValue.value = v;
     if (v > 0) _previousNonZeroValue = v;
+    if (_automixTxn != null) {
+      // 片段过渡期间三路音量由事务自己的曲线管理（A 淡出 / 片段 / B 淡入）。
+      // 这里若按 _relativeVolume 乘一遍会把曲线覆盖成 0 或跳变；只记用户值，
+      // 事务在交接 / 收尾时用最新值归位。
+      await _persistVolume(v);
+      return;
+    }
     final effective = v * _relativeVolume.value;
     await _activePlayer.player.setVolume(_toMpvVolume(effective));
     await _standbyPlayer.player.setVolume(_toMpvVolume(effective));
+    final segment = _segmentPlayer;
+    if (segment != null) {
+      await segment.player.setVolume(_toMpvVolume(effective));
+      segment.volume = effective;
+    }
+    await _persistVolume(v);
+  }
+
+  Future<void> _persistVolume(double v) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setDouble(KEY_VOLUME, v);
@@ -658,6 +866,16 @@ class DualAudioService {
     } catch (e) {
       debugPrint('[DualAudioService] 待命播放器应用效果失败: $e');
     }
+    // 片段播放器与 A/B 走同一条用户效果链：片段虽然离线渲染过 EQ 过渡，
+    // 用户自己的 EQ / 压缩器等仍应保持一致，否则过渡期间音色会跳。
+    final segment = _segmentPlayer;
+    if (segment != null) {
+      try {
+        await segment.player.setAudioEffects(effects);
+      } catch (e) {
+        debugPrint('[DualAudioService] 片段播放器应用效果失败: $e');
+      }
+    }
   }
 
   // ============ 音频输出（延迟 / 独占 / 采样率 / 设备）============
@@ -684,7 +902,10 @@ class DualAudioService {
     }
     Object? firstError;
     var succeeded = false;
-    for (final info in [_activePlayer, _standbyPlayer]) {
+    final players = <PlayerStateInfo>[_activePlayer, _standbyPlayer];
+    final segment = _segmentPlayer;
+    if (segment != null) players.add(segment);
+    for (final info in players) {
       try {
         await apply(info.player);
         succeeded = true;
@@ -697,21 +918,29 @@ class DualAudioService {
   }
 
   /// 音频延迟（正数＝声音延后）。改它不重建 AO，不产生断音。
-  Future<void> setAudioDelay(Duration delay) =>
-      _broadcast('音频延迟', (p) => p.setAudioDelay(delay));
+  Future<void> setAudioDelay(Duration delay) async {
+    await _broadcast('音频延迟', (p) => p.setAudioDelay(delay));
+    _audioDelay = delay;
+  }
 
   /// 硬件直通 / 独占模式（WASAPI · ALSA · CoreAudio）。重建 AO。
-  Future<void> setAudioExclusive(bool exclusive) =>
-      _broadcast('硬件直通', (p) => p.setAudioExclusive(exclusive));
+  Future<void> setAudioExclusive(bool exclusive) async {
+    await _broadcast('硬件直通', (p) => p.setAudioExclusive(exclusive));
+    _audioExclusive = exclusive;
+  }
 
   /// 强制 DAC 采样率，`0` 为自动。重建 AO。
-  Future<void> setAudioSampleRate(int rate) =>
-      _broadcast('采样率', (p) => p.setAudioSampleRate(rate));
+  Future<void> setAudioSampleRate(int rate) async {
+    await _broadcast('采样率', (p) => p.setAudioSampleRate(rate));
+    _audioSampleRate = rate;
+  }
 
   /// 输出设备（mpv 的 `Device.name`）。重建 AO；请求的设备不在时 mpv 会
   /// 回退到 auto，回读走 [audioDevice]。
-  Future<void> setAudioDevice(mpv.Device device) =>
-      _broadcast('输出设备', (p) => p.setAudioDevice(device));
+  Future<void> setAudioDevice(mpv.Device device) async {
+    await _broadcast('输出设备', (p) => p.setAudioDevice(device));
+    _audioDevice = device;
+  }
 
   // ============ 播放控制方法 ============
 
@@ -755,6 +984,7 @@ class DualAudioService {
   void beginPlayRequest() {
     _playEpoch++;
     _abortCrossfade();
+    _abortAutomixFlags(stopSegment: true);
     if (!_initialized || _disposed) return;
     final player = _activePlayer.player;
     if (player.state.playing) return;
@@ -767,9 +997,10 @@ class DualAudioService {
 
   /// 使用活跃播放器播放URL（或本地文件路径）
   Future<void> playActive(String url) async {
-    // 新的播放请求优先于在途 crossfade，让事务停在原处。
-    _abortCrossfade();
+    // 新的播放请求优先于在途 crossfade / AutoMix 片段，让事务停在原处。
     final epoch = ++_playEpoch;
+    _abortCrossfade();
+    await _abortAutomixTransition();
     try {
       debugPrint('[DualAudioService] 开始播放 $url');
       _playerState.value = PlayerBuffering();
@@ -807,11 +1038,37 @@ class DualAudioService {
     }
   }
 
+  /// 设定待命播放器的起播点（AutoMix 的 B 入口）。
+  ///
+  /// 拿到 cue 时待命流可能还没解码完：先记下来，等 [_primeStandby] 在 fade
+  /// 开始前 seek 过去；若此刻已就绪且不在 fade 中，则立刻 seek 一次，省掉
+  /// fade 前的那次往返。fade 期间不能动 standby（它正在接管），交给
+  /// [_primeStandby] 统一处理。
+  void setStandbyStart(Duration d) {
+    _standbyStart = d;
+    if (d == Duration.zero) return;
+    // 占位 / 未初始化 / 已释放：没有可 seek 的实例（late 字段不可读）。
+    if (!_hasPlayer || _disposed) return;
+    // 已就绪且不在 fade 中：立刻 seek，等到 _primeStandby 时就是准的
+    if (_standbyPlayer.isReady && _crossfadeTxn == null && !isFading) {
+      unawaited(
+        _standbyPlayer.player.seek(d).catchError((Object e) {
+          debugPrint('[DualAudioService] 待命播放器 seek($d) 失败（忽略）: $e');
+        }),
+      );
+    }
+  }
+
   /// 预加载音频到待命播放器（参数可能是网络 URL 或本地文件路径）
   Future<void> preloadToStandby(String url) async {
     try {
       debugPrint('[DualAudioService] 开始预加载 $url');
       // 注意：不要修改_playerState，因为这是standby播放器，不应该影响UI显示的active状态
+
+      // 新装载开始：上一次预加载留下的 AutoMix 入口点属于旧流，先归零。
+      // 新的入口点由 PlayerCoordinator 在本方法返回后算出的 cue 写入——
+      // 不归零的话，上一首的 cue 会被这条新流继承（B 从错误的秒数起播）。
+      _standbyStart = Duration.zero;
 
       // 新装载开始：上一次预加载的 ready 立即作废，就绪信号只认这一次。
       _standbyPlayer.isReady = false;
@@ -845,7 +1102,1068 @@ class DualAudioService {
     debugPrint('[DualAudioService] 丢弃过期预加载 $url');
     await _standbyPlayer.player.stop();
     _standbyPlayer.reset();
+    // 那条流已经卸掉，它的 AutoMix 入口点一并作废。
+    _standbyStart = Duration.zero;
     await _standbyPlayer.player.setVolume(_toMpvVolume(_numericalValue.value));
+  }
+
+  // ============ AutoMix 片段（第三播放器） ============
+
+  /// 确保片段播放器已创建。
+  ///
+  /// 惰性创建：只有 AutoMix 开启并真的要预载片段时才建。返回 false 表示
+  /// 当前环境不支持（占位模式 / 未初始化 / 已释放 / 创建失败），调用方
+  /// 应当回退固定 crossfade。
+  ///
+  /// **单飞**：并发 `preloadSegment`（跨预载轮次可能重叠）只允许创建一次，
+  /// 否则后写者会覆盖 `_segmentPlayer`，先创建的 Player 永远不会被 dispose
+  /// （libmpv 句柄 + 事件订阅泄漏）。
+  Future<bool> ensureSegmentPlayer() {
+    if (_placeholder || _disposed || !_initialized) {
+      debugPrint('[DualAudioService] 当前状态不允许创建片段播放器');
+      return Future<bool>.value(false);
+    }
+    if (_segmentPlayer != null) return Future<bool>.value(true);
+    final pending = _ensuringSegmentPlayer;
+    if (pending != null) return pending;
+    late final Future<bool> future;
+    future = _createSegmentPlayerOnce().whenComplete(() {
+      if (identical(_ensuringSegmentPlayer, future)) {
+        _ensuringSegmentPlayer = null;
+      }
+    });
+    _ensuringSegmentPlayer = future;
+    return future;
+  }
+
+  Future<bool> _createSegmentPlayerOnce() async {
+    PlayerStateInfo? info;
+    try {
+      info = PlayerStateInfo(player: _createPlayer(), role: PlayerRole.standby);
+      _setupPlayerListeners(info);
+      // 惰性创建发生在播放中途：把当下的音量 / 效果链 / 输出配置补上。
+      await info.player.setVolume(_toMpvVolume(_numericalValue.value));
+      try {
+        await info.player.setAudioEffects(_audioEffects);
+      } catch (e) {
+        debugPrint('[DualAudioService] 片段播放器应用效果失败: $e');
+      }
+      try {
+        await info.player.setAudioDelay(_audioDelay);
+        await info.player.setAudioExclusive(_audioExclusive);
+        await info.player.setAudioSampleRate(_audioSampleRate);
+        await info.player.setAudioDevice(_audioDevice);
+      } catch (e) {
+        debugPrint('[DualAudioService] 片段播放器输出配置失败: $e');
+      }
+      _segmentPlayer = info;
+      _publishAudioDevices();
+      debugPrint('[DualAudioService] AutoMix 片段播放器已创建');
+      return true;
+    } catch (e) {
+      debugPrint('[DualAudioService] 创建片段播放器失败: $e');
+      if (info != null) {
+        try {
+          await info.player.dispose();
+        } catch (_) {}
+      }
+      return false;
+    }
+  }
+
+  /// 把片段 WAV 装进片段播放器（open + 等 duration 就绪），音量置 0。
+  ///
+  /// 失败抛异常，由 PlayerCoordinator 捕获后回退固定 crossfade。
+  Future<void> preloadSegment(String path) async {
+    if (!await ensureSegmentPlayer()) {
+      throw StateError('片段播放器不可用');
+    }
+    final info = _segmentPlayer!;
+    if (info.currentUrl == path && info.isReady) return;
+
+    info.isReady = false;
+    info.currentUrl = null;
+    try {
+      await info.player.setVolume(0);
+      info.volume = 0;
+      await _setSource(info.player, path);
+      info.currentUrl = path;
+      // 本地 WAV 的 duration 通常在 FILE_LOADED 的一两拍内到达；给 8 秒
+      // 兜底（大文件 / 慢盘），超时即视为装载失败。
+      final deadline = DateTime.now().add(const Duration(seconds: 8));
+      while (DateTime.now().isBefore(deadline)) {
+        if (info.player.state.duration > Duration.zero) break;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      final duration = info.player.state.duration;
+      if (duration <= Duration.zero) {
+        throw StateError('片段装载超时（duration 未就绪）');
+      }
+      info.isReady = true;
+      await info.player.setVolume(0);
+      info.volume = 0;
+      debugPrint(
+        '[DualAudioService] AutoMix 片段已装载 ${duration.inMilliseconds}ms: $path',
+      );
+    } catch (e) {
+      info.reset();
+      try {
+        await info.player.stop();
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  /// 丢弃片段播放器上的片段（停止 + 复位 + 音量归位）。
+  ///
+  /// 片段过渡进行中调用会同时中止事务：这是「用户切歌 / 停止 / 清空预载」
+  /// 的统一入口，不能让它把还需要的 A/B 一起带走。
+  Future<void> discardSegment() async {
+    await _abortAutomixTransition();
+    final info = _segmentPlayer;
+    if (info == null) return;
+    info.reset();
+    try {
+      await info.player.setVolume(_toMpvVolume(_numericalValue.value));
+      info.volume = _numericalValue.value;
+    } catch (e) {
+      debugPrint('[DualAudioService] 片段播放器音量归位失败: $e');
+    }
+  }
+
+  /// 执行一次 AutoMix 片段过渡。
+  ///
+  /// 前置条件（不满足时在动音频之前返回 false，调用方可安全回退）：
+  ///   * 片段已 [preloadSegment] 就绪；
+  ///   * 待命播放器上下一首已就绪（入口点由 [setStandbyStart] 写入）。
+  ///
+  /// **接缝策略**：两处接缝都不采用「发 play 命令就按墙钟
+  /// 淡出旧声源」，而是：
+  ///   1. 新声源先**静音预卷**（音量 0 起播），等它的**时钟真的在走**
+  ///      （不认 `playing`：那个信号比真实出声早 100–300ms）；
+  ///   2. 按旧声源的**实时内容位置**做一次静音 seek 对齐，然后留一段
+  ///      **回填窗口**：seek 会 flush demuxer/AO，这段时间里只观察不淡入；
+  ///   3. 窗口结束后才复测误差、做短交叉、停旧声源。
+  /// 旧声源在切断前一定还有声，新声源一定已经 warm 且回填完成，因此不会
+  /// 出现静音洞；对齐 seek 也永远与淡入隔着一个窗口，不会被听成「按了
+  /// 几下暂停」。
+  ///
+  /// [exitAt] 是片段内容 0 对应的 A 曲目绝对位置（引擎 cue 的 exit）。
+  /// [continueAt] 是 B 的接续点（`entry + overlap`）。
+  ///
+  /// 返回 true 表示交接完成（active 已是下一首）；false 表示没有开始或
+  /// 中途失败（片段已收起、A 音量已恢复，调用方可回退固定 crossfade）。
+  Future<bool> executeAutomixSegment({
+    required int overlapMs,
+    required Duration exitAt,
+    required Duration continueAt,
+    int handoffMs = _automixTailFadeMs,
+  }) async {
+    if (_placeholder || !_hasPlayer || _disposed) return false;
+    // 用户在这之前已经暂停：不要在暂停态里起播片段。
+    if (_playerState.value is PlayerPaused) {
+      debugPrint('[DualAudioService] 当前为暂停态，跳过 AutoMix 片段');
+      return false;
+    }
+    if (_automixTxn != null || _crossfadeTxn != null || isFading) {
+      debugPrint('[DualAudioService] 已有过渡在进行，跳过 AutoMix 片段');
+      return false;
+    }
+    final segment = _segmentPlayer;
+    if (segment == null || !segment.isReady) {
+      debugPrint('[DualAudioService] 片段未就绪，跳过 AutoMix 片段');
+      return false;
+    }
+    if (!_standbyPlayer.isReady) {
+      debugPrint('[DualAudioService] 待命播放器未就绪，跳过 AutoMix 片段');
+      return false;
+    }
+
+    final txn = _AutomixTxn(continueAt);
+    _automixTxn = txn;
+    final segmentDuration = segment.player.state.duration > Duration.zero
+        ? segment.player.state.duration
+        : Duration(milliseconds: overlapMs);
+    final entry = continueAt - Duration(milliseconds: overlapMs);
+    // 片段必须留出 handoff 的尾部与一点余量，对齐目标不能贴到片段末尾。
+    final maxContent =
+        segmentDuration -
+        Duration(milliseconds: handoffMs) -
+        const Duration(milliseconds: 80);
+
+    // B 的静音预卷与片段预卷并行：越早 warm，尾部越不需要在关键路径上
+    // seek+play。最坏情况（600ms 超时）也远早于最短 1.5s 的交接点。
+    final standbyPreroll = _prerollStandbyForHandoff(txn, entry);
+
+    try {
+      debugPrint(
+        '[DualAudioService] AutoMix 片段过渡开始: '
+        '片段=${segmentDuration.inMilliseconds}ms, exit=$exitAt, '
+        '接续点=$continueAt',
+      );
+      _playerState.value = PlayerPlaying(
+        fadeCountdown: (overlapMs / 1000).ceil(),
+      );
+
+      // 1) 片段静音预卷：先让它真的走起来，再谈淡入。这是头缝的门。
+      if (!await _prerollSegmentForHandoff(txn)) {
+        debugPrint('[DualAudioService] 片段未在超时内起播，放弃片段过渡');
+        await _abortBeforeActiveStopped(txn, standbyPreroll);
+        return false;
+      }
+
+      // 2) 静音对齐：片段内容 p 对应 A 的 exitAt+p。seek 在音量 0 下做，
+      // 不可闻；旧声源 A 一直满音量放着，直到第 3 步。
+      if (!await _alignSegmentToActive(txn, exitAt, maxContent)) {
+        debugPrint('[DualAudioService] 片段无法对齐当前曲位置，放弃片段过渡');
+        await _abortBeforeActiveStopped(txn, standbyPreroll);
+        return false;
+      }
+
+      // 3) 头部交叉：片段已出声且内容对齐，才允许 A 淡出。
+      await _crossfadeActiveToSegment(txn, _automixHeadFadeMs);
+      if (txn.aborted) {
+        await _settleAbortedAutomix(txn);
+        return false;
+      }
+      txn.segmentAudible = true;
+
+      // 片段真正接管后再按 B 的时间轴喂 UI：预卷/对齐期间进度条仍读 A。
+      _startAutomixPositionTicker(txn);
+
+      // 4) 交接点**之前**就把 B 对齐好并让它跑稳：seek + 回填窗口全都发生
+      //    在片段还满音量的时候，交接点上只剩纯增益交叉。
+      await _waitForSegmentHandoff(
+        txn,
+        segmentDuration,
+        handoffMs + _automixTailAlignLead,
+      );
+      if (txn.aborted) {
+        await _settleAbortedAutomix(txn);
+        return false;
+      }
+
+      // 5) 尾部：B 已 warm 时按片段的实时内容位置静音对齐；没 warm（极慢
+      //    设备 / 装载失败）才退回老的 seek+play 路径。
+      final standbyLive = await standbyPreroll;
+      if (txn.aborted) {
+        await _settleAbortedAutomix(txn);
+        return false;
+      }
+      var standbyAligned = false;
+      if (standbyLive) {
+        standbyAligned = await _alignStandbyToSegment(txn, entry);
+      }
+      if (txn.aborted) {
+        await _settleAbortedAutomix(txn);
+        return false;
+      }
+
+      // 6) 等片段走到真正的交接点，再推纯增益交叉。对齐已经提前做完，
+      //    这里不再有 seek，250ms 淡入不会撞上 B 的回填空洞。
+      if (standbyAligned) {
+        await _waitForSegmentHandoff(txn, segmentDuration, handoffMs);
+        if (txn.aborted) {
+          await _settleAbortedAutomix(txn);
+          return false;
+        }
+        // 一行诊断：片段还剩多少、B 与片段的内容差多少。真机接缝听感异常
+        // 时这两项配合 [_logSeamState] 足以定位是时间轴还是电平问题。
+        final segmentLeft = segmentDuration - segment.player.state.position;
+        final contentOffset =
+            _standbyPlayer.player.state.position -
+            (entry + segment.player.state.position);
+        debugPrint(
+          '[DualAudioService] 尾部接缝: 片段剩 ${segmentLeft.inMilliseconds}ms, '
+          '内容偏移 ${contentOffset.inMilliseconds}ms',
+        );
+        await _crossfadeSegmentToStandby(
+          txn,
+          handoffMs,
+          segmentDuration: segmentDuration,
+        );
+      } else {
+        debugPrint('[DualAudioService] 下一首未预卷对齐，退回 seek+play 交接');
+        await _handoffSegmentToStandbyLegacy(txn, continueAt, handoffMs);
+      }
+      if (txn.aborted) {
+        await _settleAbortedAutomix(txn);
+        return false;
+      }
+
+      // 7) 收尾：角色交换、音量归位、片段与旧 active 卸载。
+      await _finalizeAutomixSwap(txn);
+      debugPrint('[DualAudioService] AutoMix 片段过渡完成');
+      return true;
+    } catch (e, stack) {
+      debugPrint('[DualAudioService] AutoMix 片段过渡失败: $e\n$stack');
+      // 失败收尾：先收片段，再判断 A 是否已经被停掉。A 还在就让调用方回退
+      // 固定 crossfade；A 已停（片段阶段失败）就必须把 B 从接续点拉起来，
+      // 否则播放会停在静音里——这是最容易漏的一种失败态。
+      txn.aborted = true;
+      txn.handled = true;
+      _automixPositionTicker?.cancel();
+      _automixPositionTicker = null;
+      // 等预卷收尾：避免它在调用方的 crossfade 开始后才去动 B。
+      try {
+        await standbyPreroll;
+      } catch (_) {}
+      await _stopSegmentPlayer();
+      await _recoverAutomixFailure(continueAt);
+      return false;
+    } finally {
+      _automixPositionTicker?.cancel();
+      _automixPositionTicker = null;
+      if (identical(_automixTxn, txn)) _automixTxn = null;
+      final cur = _playerState.value;
+      if (cur is PlayerPlaying && cur.fadeCountdown != null) {
+        _playerState.value = PlayerPlaying();
+      }
+    }
+  }
+
+  /// 头部失败（A 还没被停）：等 B 的预卷收尾，再收起片段并恢复 A 音量。
+  ///
+  /// 必须 await [standbyPreroll]：否则预卷可能在调用方开始回退固定
+  /// crossfade 之后才去写 B 的音量/位置，把刚 prime 好的 standby 搅乱。
+  Future<void> _abortBeforeActiveStopped(
+    _AutomixTxn txn,
+    Future<bool> standbyPreroll,
+  ) async {
+    txn.aborted = true;
+    try {
+      await standbyPreroll;
+    } catch (_) {}
+    await _settleAbortedAutomix(txn);
+  }
+
+  /// 片段期间按 B 的时间轴（entry + 片段进度）喂 UI / 通知栏。
+  void _startAutomixPositionTicker(_AutomixTxn txn) {
+    _automixPositionTicker?.cancel();
+    _automixPositionTicker = Timer.periodic(const Duration(milliseconds: 200), (
+      _,
+    ) {
+      if (txn.aborted) return;
+      final segment = _segmentPlayer;
+      if (segment == null) return;
+      final mapped = _standbyStart + segment.player.state.position;
+      _position.value = mapped;
+      onPositionChanged?.call(mapped);
+      final duration = _standbyPlayer.player.state.duration;
+      if (duration > Duration.zero) _duration.value = duration;
+    });
+  }
+
+  /// 等某一路播放器**时钟真的在走**：位置相对 [baseline] 至少前进
+  /// [minAdvance]，且不在 seek 中。
+  ///
+  /// `play()` / `seek()` 的 Future 只代表命令落地，`state.playing` 也只代表
+  /// 「已经 unpause」——mpv 在 AO 初始化、解码器还没吐数据时就报 playing，
+  /// 真实音频时钟要晚 100–300ms。接缝上所有「新声源已经能听」的判断都必须
+  /// 以位置前进为准，否则淡入会落在假启动的空洞里。
+  Future<bool> _waitForClockAdvance(
+    _AutomixTxn txn,
+    PlayerStateInfo info, {
+    required Duration baseline,
+    Duration minAdvance = _automixClockAdvance,
+    Duration timeout = _automixAudibleTimeout,
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      if (txn.aborted) return false;
+      final state = info.player.state;
+      if (state.completed) return false;
+      if (!state.seeking && state.position - baseline >= minAdvance) {
+        return true;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    if (txn.aborted) return false;
+    final state = info.player.state;
+    return !state.seeking && state.position - baseline >= minAdvance;
+  }
+
+  /// seek 之后的「回填 + 稳定」窗口。
+  ///
+  /// seek 会 flush demuxer 与 AO：紧跟着淡入，这段回填的静音会原样播出来。
+  /// 所以每次对齐 seek 之后都先跑一个 [window]：窗口内只观察位置推进，
+  /// 一旦出现 ≥ [_automixFlowStall] 的停顿（还在回填）就再延长一档。窗口
+  /// 结束时无条件返回——旧声源仍在满音量，多等一会儿没有代价，只有好处。
+  Future<void> _settleIncoming(
+    _AutomixTxn txn,
+    PlayerStateInfo info, {
+    Duration window = _automixSettleWindow,
+  }) async {
+    final started = DateTime.now();
+    var deadline = started.add(window);
+    var lastPos = info.player.state.position;
+    var lastMove = started;
+    var extended = false;
+    while (DateTime.now().isBefore(deadline)) {
+      if (txn.aborted) return;
+      final now = DateTime.now();
+      final pos = info.player.state.position;
+      if (pos > lastPos) {
+        lastPos = pos;
+        lastMove = now;
+      } else if (now.difference(lastMove) > _automixFlowStall && !extended) {
+        extended = true;
+        deadline = deadline.add(window);
+        lastMove = now;
+        debugPrint('[DualAudioService] 新声源回填未完成，静音等待延长一档');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  /// 片段静音预卷：先 play 起来并确认**时钟在走**（不认 playing），音量保持 0。
+  ///
+  /// 这一步把「片段冷启动」从接缝上挪走：等它真的在出声后，头部只剩一次
+  /// 静音 seek 对齐 + 回填窗口 + 120ms 交叉。
+  Future<bool> _prerollSegmentForHandoff(_AutomixTxn txn) async {
+    final segment = _segmentPlayer!;
+    _safeSetVolume(segment.player, 0);
+    segment.volume = 0;
+    if (txn.aborted) return false;
+    final baseline = segment.player.state.position;
+    try {
+      await segment.player.play();
+    } catch (e) {
+      debugPrint('[DualAudioService] 片段预卷起播失败: $e');
+      return false;
+    }
+    // 起播与暂停/切歌可能交错：已经中止就立刻收声，别让 play() 把
+    // 已经停掉的片段又拉起来。
+    if (txn.aborted) {
+      await _stopSegmentPlayer();
+      return false;
+    }
+    final ok = await _waitForClockAdvance(txn, segment, baseline: baseline);
+    if (!ok && !txn.aborted) {
+      debugPrint('[DualAudioService] 片段预卷超时（时钟未走）');
+    }
+    return ok;
+  }
+
+  /// 下一首静音预卷：seek 到入口、play 起来、音量 0，等它的**时钟**在走。
+  ///
+  /// 与片段预卷并行做。尾部就只剩一次静音 seek 对齐 + 回填窗口 + 短交叉，
+  /// 不再在交接点上「seek + play + 立刻淡出片段」。
+  Future<bool> _prerollStandbyForHandoff(
+    _AutomixTxn txn,
+    Duration entry,
+  ) async {
+    final standby = _standbyPlayer;
+    if (standby.currentUrl == null || !standby.isReady) return false;
+    var start = entry;
+    if (start < Duration.zero) start = Duration.zero;
+    try {
+      await standby.player.setVolume(0);
+      standby.volume = 0;
+      if (txn.aborted) return false;
+      await standby.player.seek(start);
+      if (txn.aborted) return false;
+      await standby.player.play();
+    } catch (e) {
+      debugPrint('[DualAudioService] 下一首预卷失败（尾部退回 seek+play）: $e');
+      return false;
+    }
+    // 与 pause() 的交错：暂停收尾已经把 B seek 到接续点并按住，这里不能再
+    // 把 B 留在播放态，否则 UI 是暂停、B 的时钟却在走。
+    if (txn.aborted) {
+      try {
+        await standby.player.pause();
+      } catch (_) {}
+      return false;
+    }
+    final ok = await _waitForClockAdvance(txn, standby, baseline: start);
+    if (!ok && !txn.aborted) {
+      debugPrint('[DualAudioService] 下一首预卷超时（时钟未走）');
+    }
+    return ok;
+  }
+
+  /// 静音下把片段 seek 到与 A 当前内容对齐的位置。
+  ///
+  /// 片段内容 p 对应 A 的 `exitAt+p`。每次 seek 之后**必须**跑完回填窗口
+  /// （[_settleIncoming]）再复测，不能 seek 完立刻淡入：seek 会 flush
+  /// demuxer/AO，回填的静音正好落在淡入里，就是真机上听到的「一顿一顿」。
+  ///
+  /// 最多修正三次（每次 seek 都带一个回填窗口），之后 30–120ms 的残差带着
+  /// 继续（有 A 的短交叉掩盖），超过 120ms 才放弃片段、回退固定 crossfade。
+  /// seek 期间 A 一直满音量出声，全过程不可闻。
+  Future<bool> _alignSegmentToActive(
+    _AutomixTxn txn,
+    Duration exitAt,
+    Duration maxContent,
+  ) async {
+    final segment = _segmentPlayer!;
+    var lead = Duration.zero;
+    var lastError = Duration.zero;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (txn.aborted) return false;
+      final activePosition = _activePlayer.player.state.position;
+      var target = activePosition - exitAt + lead;
+      if (target < Duration.zero) target = Duration.zero;
+      if (target > maxContent) {
+        debugPrint(
+          '[DualAudioService] 片段对齐目标 ${target.inMilliseconds}ms 超出可用范围 '
+          '${maxContent.inMilliseconds}ms（A 已过出口太远）',
+        );
+        return false;
+      }
+      try {
+        await segment.player.seek(target);
+      } catch (e) {
+        debugPrint('[DualAudioService] 片段对齐 seek 失败: $e');
+        return false;
+      }
+      await _settleIncoming(txn, segment);
+      if (txn.aborted) return false;
+      lastError =
+          segment.player.state.position -
+          (_activePlayer.player.state.position - exitAt);
+      if (lastError.abs() <= _automixAlignTolerance) {
+        debugPrint(
+          '[DualAudioService] 片段对齐完成: 误差 ${lastError.inMilliseconds}ms '
+          '(第 ${attempt + 1} 次)',
+        );
+        return true;
+      }
+      lead = _nextAlignLead(lead, lastError);
+      debugPrint(
+        '[DualAudioService] 片段对齐误差 ${lastError.inMilliseconds}ms，'
+        '再校一次（预补偿 ${lead.inMilliseconds}ms）',
+      );
+    }
+    if (lastError.abs() > const Duration(milliseconds: 120)) {
+      debugPrint(
+        '[DualAudioService] 片段对齐误差 ${lastError.inMilliseconds}ms 过大，放弃片段过渡',
+      );
+      return false;
+    }
+    debugPrint(
+      '[DualAudioService] 片段对齐未收敛（误差 ${lastError.inMilliseconds}ms），继续',
+    );
+    return true;
+  }
+
+  /// 对齐 seek 的滞后预补偿。
+  ///
+  /// 实测残差 `e = lead - 实际滞后`，所以把 `lead - e` 当下一次的预补偿，
+  /// 第二次就能把 A 在 seek 落地之前多走的那几十毫秒补掉。夹在 0–400ms：
+  /// 负值没有意义，超过 400ms 说明这台机器 seek 已经很慢，再补也只是把
+  /// 目标推到片段尾部。
+  Duration _nextAlignLead(Duration lead, Duration error) {
+    final next = lead - error;
+    if (next < Duration.zero) return Duration.zero;
+    if (next > const Duration(milliseconds: 400)) {
+      return const Duration(milliseconds: 400);
+    }
+    return next;
+  }
+
+  /// 尾部静音对齐：B 的内容目标 = `entry + 片段的实时位置`。
+  ///
+  /// 关键点：用片段的**实时**位置算目标，而不是固定的 `continueAt-handoff`。
+  /// 轮询/seek 每迟到一毫秒，目标就跟着走一毫秒，不会累积成内容错位。
+  ///
+  /// 这个函数在交接点之前 [_automixTailAlignLead] 就被调用，所以 seek 与
+  /// 回填窗口都发生在片段还满音量的时候，交接点只剩纯增益交叉。
+  Future<bool> _alignStandbyToSegment(_AutomixTxn txn, Duration entry) async {
+    final standby = _standbyPlayer;
+    final segment = _segmentPlayer!;
+    final standbyDuration = standby.player.state.duration;
+    var lead = Duration.zero;
+    var lastError = Duration.zero;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (txn.aborted) return false;
+      final segmentPosition = segment.player.state.position;
+      var target = entry + segmentPosition + lead;
+      if (target < Duration.zero) target = Duration.zero;
+      if (standbyDuration > Duration.zero) {
+        final max = standbyDuration - const Duration(milliseconds: 500);
+        if (target > max) target = max;
+      }
+      try {
+        await standby.player.seek(target);
+      } catch (e) {
+        debugPrint('[DualAudioService] 下一首对齐 seek 失败: $e');
+        return false;
+      }
+      await _settleIncoming(txn, standby);
+      if (txn.aborted) return false;
+      lastError =
+          standby.player.state.position -
+          (entry + segment.player.state.position);
+      if (lastError.abs() <= _automixAlignTolerance) {
+        debugPrint(
+          '[DualAudioService] 下一首对齐完成: 误差 ${lastError.inMilliseconds}ms '
+          '(第 ${attempt + 1} 次)',
+        );
+        return true;
+      }
+      lead = _nextAlignLead(lead, lastError);
+      debugPrint(
+        '[DualAudioService] 下一首对齐误差 ${lastError.inMilliseconds}ms，'
+        '再校一次（预补偿 ${lead.inMilliseconds}ms）',
+      );
+    }
+    // 尾部宁可带一点内容误差，也不要把片段停掉制造静音洞。
+    debugPrint(
+      '[DualAudioService] 下一首对齐未收敛（误差 ${lastError.inMilliseconds}ms），继续',
+    );
+    return true;
+  }
+
+  /// 头部交叉：片段已预卷且对齐，这里只推 120ms 等功率增益。
+  ///
+  /// 用等功率（cos/sin）而不是线性互补：A 与片段是两个独立 libmpv 实例，
+  /// AO 缓冲差决定了两路不可能样本对齐，线性曲线在中点功率掉 3dB，听感
+  /// 就是接缝处「塌一下」。
+  Future<void> _crossfadeActiveToSegment(_AutomixTxn txn, int fadeMs) async {
+    final segment = _segmentPlayer!;
+    final userVolume = _numericalValue.value;
+    await _activePlayer.player.setVolume(_toMpvVolume(userVolume));
+    _activePlayer.volume = userVolume;
+    _safeSetVolume(segment.player, 0);
+    segment.volume = 0;
+    _logSeamState('头部', _activePlayer.player, segment.player);
+
+    final startMs = DateTime.now().millisecondsSinceEpoch;
+    while (!txn.aborted) {
+      final elapsed = DateTime.now().millisecondsSinceEpoch - startMs;
+      final p = (elapsed / fadeMs).clamp(0.0, 1.0);
+      final activeGain = userVolume * math.cos(0.5 * math.pi * p);
+      final segmentGain = userVolume * math.sin(0.5 * math.pi * p);
+      _safeSetVolume(_activePlayer.player, activeGain);
+      _activePlayer.volume = activeGain;
+      _safeSetVolume(segment.player, segmentGain);
+      segment.volume = segmentGain;
+      if (p >= 1.0) break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    if (txn.aborted) return;
+
+    // A 的尾巴已经完整包含在片段里，且片段已确认出声：停掉 A。
+    try {
+      await _activePlayer.player.stop();
+    } catch (e) {
+      debugPrint('[DualAudioService] 停止旧 active 失败（忽略）: $e');
+    }
+    _activePlayer.reset();
+    // 片段接管期间不走 relativeVolume 语义（曲线是显式 setVolume），保持
+    // 1.0 让用户在过渡中调音量时不会把片段/下一首乘成 0。
+    _relativeVolume.value = 1.0;
+  }
+
+  /// 等片段播到「片段尾 - handoff」。
+  Future<void> _waitForSegmentHandoff(
+    _AutomixTxn txn,
+    Duration segmentDuration,
+    int handoffMs,
+  ) async {
+    final segment = _segmentPlayer;
+    if (segment == null) return;
+    final handoffAt = segmentDuration - Duration(milliseconds: handoffMs);
+    final deadline = DateTime.now().add(
+      segmentDuration + const Duration(seconds: 2),
+    );
+    while (!txn.aborted) {
+      final pos = segment.player.state.position;
+      if (pos >= handoffAt) return;
+      if (segment.player.state.completed) return;
+      if (DateTime.now().isAfter(deadline)) {
+        debugPrint('[DualAudioService] 片段等待交接超时，直接交接');
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+  }
+
+  /// 尾部交叉：B 已预卷且对齐，这里只推等功率增益，不碰 seek/play。
+  ///
+  /// 两个细节：
+  ///   * 等功率（cos/sin）：片段的尾巴已经是 B 的内容（引擎用等功率曲线
+  ///     收尾，`gb → 1`），但两路是独立 AO，缓冲差让它们不可能样本对齐；
+  ///     线性互补在中点功率掉 3dB，听感就是「接缝塌一下 / 像音量从 0 拉满」。
+  ///   * 曲线按片段**剩余时间**收紧：交接点可能被对齐/等待推晚，曲线一旦
+  ///     跨过片段 EOF，就只剩 B 单边淡入——那听起来正是「音量 0→100」。
+  Future<void> _crossfadeSegmentToStandby(
+    _AutomixTxn txn,
+    int fadeMs, {
+    Duration? segmentDuration,
+  }) async {
+    final segment = _segmentPlayer!;
+    final standby = _standbyPlayer;
+    final userVolume = _numericalValue.value;
+    // Android AudioTrack 在长时间 0 音量后恢复可能出现首帧卡顿：沿用
+    // crossfade 的极小非零种子（[_standbyVolume]），再升到用户音量。
+    final seed = (_standbyVolume * userVolume).clamp(0.0, userVolume);
+
+    var effectiveMs = fadeMs;
+    if (segmentDuration != null) {
+      final remaining = segmentDuration - segment.player.state.position;
+      final fit = remaining.inMilliseconds - 30;
+      if (fit < effectiveMs) {
+        effectiveMs = fit.clamp(60, effectiveMs);
+        debugPrint(
+          '[DualAudioService] 片段剩余 ${remaining.inMilliseconds}ms，'
+          '尾部交叉收紧到 ${effectiveMs}ms',
+        );
+      }
+    }
+
+    await standby.player.setVolume(_toMpvVolume(seed));
+    standby.volume = seed;
+
+    final startMs = DateTime.now().millisecondsSinceEpoch;
+    while (!txn.aborted) {
+      final elapsed = DateTime.now().millisecondsSinceEpoch - startMs;
+      final p = (elapsed / effectiveMs).clamp(0.0, 1.0);
+      final segmentGain = userVolume * math.cos(0.5 * math.pi * p);
+      _safeSetVolume(segment.player, segmentGain);
+      segment.volume = segmentGain;
+      final standbyGain =
+          seed + (userVolume - seed) * math.sin(0.5 * math.pi * p);
+      _safeSetVolume(standby.player, standbyGain);
+      standby.volume = standbyGain;
+      if (p >= 1.0) break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  /// 接缝诊断：一次交叉开始前把两路的关键状态打一行日志。
+  ///
+  /// 真机「听起来像音量 0→100」时，这行能区分两种完全不同的原因：
+  /// 另一路根本没出声（`playing=false` / `ao` 不是 active / `completed`），
+  /// 还是两路都在、只是电平或相位不匹配。
+  void _logSeamState(String tag, mpv.PlayerApi first, mpv.PlayerApi second) {
+    final a = first.state;
+    final b = second.state;
+    debugPrint(
+      '[DualAudioService] $tag交叉状态: '
+      'out(pos=${a.position.inMilliseconds}ms vol=${a.volume.toStringAsFixed(1)} '
+      'playing=${a.playing} completed=${a.completed} ao=${a.audioOutputState.name}) '
+      '| in(pos=${b.position.inMilliseconds}ms vol=${b.volume.toStringAsFixed(1)} '
+      'playing=${b.playing} completed=${b.completed} ao=${b.audioOutputState.name})',
+    );
+  }
+
+  /// 旧的尾部交接（seek + play + 立刻淡出），只作为「B 没热起来」的兜底。
+  ///
+  /// 它仍有静音洞风险（seek+起播可能超过 250ms），所以正常路径不再走它；
+  /// 保留是为了在极慢设备上宁可保持旧行为，也不至于完全不交接。
+  Future<void> _handoffSegmentToStandbyLegacy(
+    _AutomixTxn txn,
+    Duration continueAt,
+    int handoffMs,
+  ) async {
+    final segment = _segmentPlayer!;
+    final standby = _standbyPlayer;
+    final userVolume = _numericalValue.value;
+    final seed = (_standbyVolume * userVolume).clamp(0.0, userVolume);
+    var target = continueAt - Duration(milliseconds: handoffMs);
+    if (target < Duration.zero) target = Duration.zero;
+
+    await standby.player.setVolume(_toMpvVolume(seed));
+    standby.volume = seed;
+    await standby.player.seek(target);
+    if (txn.aborted) return;
+    unawaited(
+      standby.player.play().catchError((Object e) {
+        debugPrint('[DualAudioService] 交接起播失败: $e');
+      }),
+    );
+
+    final startMs = DateTime.now().millisecondsSinceEpoch;
+    while (!txn.aborted) {
+      final elapsed = DateTime.now().millisecondsSinceEpoch - startMs;
+      final p = (elapsed / handoffMs).clamp(0.0, 1.0);
+      _safeSetVolume(segment.player, userVolume * (1.0 - p));
+      segment.volume = userVolume * (1.0 - p);
+      final standbyGain = seed + (userVolume - seed) * p;
+      _safeSetVolume(standby.player, standbyGain);
+      standby.volume = standbyGain;
+      if (p >= 1.0) break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  /// 片段交接收尾：交换角色、卸载片段与旧 active、音量归位。
+  Future<void> _finalizeAutomixSwap(_AutomixTxn txn) async {
+    if (txn.aborted) return;
+    _automixPositionTicker?.cancel();
+    _automixPositionTicker = null;
+    final userVolume = _numericalValue.value;
+    final segment = _segmentPlayer;
+
+    if (!_standbyPlayer.player.state.playWhenReady) {
+      await _standbyPlayer.player.play();
+    }
+    if (txn.aborted) return;
+
+    // B 变成 active；旧 active（A）变成 standby。
+    _swapPlayers();
+    txn.swapped = true;
+    // 听感已经交给 B：位置/时长立即改读新 active，不能停在已 stop 的片段上。
+    txn.segmentAudible = false;
+    _relativeVolume.value = 1.0;
+    await _activePlayer.player.setVolume(_toMpvVolume(userVolume));
+    _activePlayer.volume = userVolume;
+    if (txn.aborted) return;
+
+    if (segment != null) {
+      try {
+        await segment.player.stop();
+      } catch (e) {
+        debugPrint('[DualAudioService] 停止片段播放器失败（忽略）: $e');
+      }
+      segment.reset();
+      _safeSetVolume(segment.player, userVolume);
+      segment.volume = userVolume;
+    }
+    if (txn.aborted) return;
+
+    // 旧 active 已在淡出阶段停掉；再收一次，防残留。
+    try {
+      await _standbyPlayer.player.stop();
+    } catch (e) {
+      debugPrint('[DualAudioService] 停止旧 active 失败（忽略）: $e');
+    }
+    _standbyPlayer.reset();
+    _standbyStart = Duration.zero;
+    _safeSetVolume(_standbyPlayer.player, userVolume);
+    _standbyPlayer.volume = userVolume;
+    if (txn.aborted) return;
+
+    final duration = _activePlayer.player.state.duration;
+    if (duration > Duration.zero) _duration.value = duration;
+    _position.value = _activePlayer.player.state.position;
+    _playerState.value = PlayerPlaying();
+    onStateChanged?.call(AudioState.playing);
+    debugPrint('[DualAudioService] 片段交接完成，角色已交换');
+  }
+
+  /// 片段失败后的兜底：A 已停时把 B 从接续点拉起来，避免停在静音。
+  ///
+  /// 如果 A 还装着流（失败发生在片段起播之前），什么都不做，交给
+  /// Coordinator 回退固定 crossfade。
+  Future<void> _recoverAutomixFailure(Duration continueAt) async {
+    // 用户已经暂停：不要再把下一首拉起来。
+    if (_playerState.value is PlayerPaused) return;
+    final userVolume = _numericalValue.value;
+    if (_activePlayer.currentUrl != null) {
+      try {
+        await _activePlayer.player.setVolume(_toMpvVolume(userVolume));
+        _activePlayer.volume = userVolume;
+      } catch (_) {}
+      return;
+    }
+    final standby = _standbyPlayer;
+    if (standby.currentUrl == null) return;
+    try {
+      await standby.player.setVolume(_toMpvVolume(userVolume));
+      standby.volume = userVolume;
+      await standby.player.seek(continueAt);
+      await standby.player.play();
+      _swapPlayers();
+      _relativeVolume.value = 1.0;
+      try {
+        await _standbyPlayer.player.stop();
+      } catch (_) {}
+      _standbyPlayer.reset();
+      _standbyStart = Duration.zero;
+      _safeSetVolume(_standbyPlayer.player, userVolume);
+      _standbyPlayer.volume = userVolume;
+      _position.value = continueAt;
+      final duration = _activePlayer.player.state.duration;
+      if (duration > Duration.zero) _duration.value = duration;
+      _playerState.value = PlayerPlaying();
+      onStateChanged?.call(AudioState.playing);
+      debugPrint('[DualAudioService] AutoMix 片段失败，已从接续点恢复下一首');
+    } catch (e) {
+      debugPrint('[DualAudioService] AutoMix 片段失败恢复失败: $e');
+    }
+  }
+
+  /// 暂停落在片段期间：直接完成交接，把 B 停在接续点。
+  ///
+  /// 不重播片段是刻意的：用户按下暂停时希望「这一首从现在开始停」，
+  /// 而不是 resume 后先补播一段过渡音频。
+  Future<void> _pauseAutomixTransition(_AutomixTxn txn) async {
+    if (txn.handled) return;
+    txn.aborted = true;
+    txn.handled = true;
+    if (identical(_automixTxn, txn)) _automixTxn = null;
+    _automixPositionTicker?.cancel();
+    _automixPositionTicker = null;
+    final userVolume = _numericalValue.value;
+    // 收尾阶段（角色已交换）按普通暂停处理：片段与旧 active 已经收好。
+    if (txn.swapped) {
+      _relativeVolume.value = 1.0;
+      // 收尾阶段可能与 _finalizeAutomixSwap 并发：把片段与旧 standby 也收
+      // 干净，否则暂态里可能残留片段声音。
+      await _stopSegmentPlayer();
+      try {
+        await _standbyPlayer.player.stop();
+      } catch (_) {}
+      _standbyPlayer.reset();
+      _standbyStart = Duration.zero;
+      _safeSetVolume(_standbyPlayer.player, userVolume);
+      _standbyPlayer.volume = userVolume;
+      try {
+        await _activePlayer.player.setVolume(_toMpvVolume(userVolume));
+        _activePlayer.volume = userVolume;
+        await _activePlayer.player.pause();
+      } catch (e) {
+        debugPrint('[DualAudioService] 片段收尾阶段暂停失败: $e');
+      }
+      _playerState.value = PlayerPaused();
+      onStateChanged?.call(AudioState.paused);
+      return;
+    }
+    final segment = _segmentPlayer;
+    final standby = _standbyPlayer;
+    _relativeVolume.value = 1.0;
+    try {
+      await standby.player.setVolume(0);
+      standby.volume = 0;
+      await standby.player.seek(txn.continueAt);
+      await standby.player.pause();
+      if (segment != null) {
+        try {
+          await segment.player.stop();
+        } catch (_) {}
+        segment.reset();
+      }
+      // 到这里可能已被并发的 _finalizeAutomixSwap 抢走角色交换：不能再交换
+      // 第二次（会把 active 换回已经停掉的 A），只把当前 active 按住即可。
+      if (txn.swapped) {
+        _relativeVolume.value = 1.0;
+        try {
+          await _activePlayer.player.setVolume(_toMpvVolume(userVolume));
+          _activePlayer.volume = userVolume;
+          await _activePlayer.player.pause();
+        } catch (e) {
+          debugPrint('[DualAudioService] 片段并发收尾阶段暂停失败: $e');
+        }
+        _playerState.value = PlayerPaused();
+        onStateChanged?.call(AudioState.paused);
+        return;
+      }
+      _swapPlayers();
+      txn.swapped = true;
+      await _activePlayer.player.setVolume(_toMpvVolume(userVolume));
+      _activePlayer.volume = userVolume;
+      try {
+        await _standbyPlayer.player.stop();
+      } catch (_) {}
+      _standbyPlayer.reset();
+      _standbyStart = Duration.zero;
+      _safeSetVolume(_standbyPlayer.player, userVolume);
+      _standbyPlayer.volume = userVolume;
+      _position.value = txn.continueAt;
+      final duration = _activePlayer.player.state.duration;
+      if (duration > Duration.zero) _duration.value = duration;
+      _playerState.value = PlayerPaused();
+      onStateChanged?.call(AudioState.paused);
+      debugPrint(
+        '[DualAudioService] AutoMix 片段中暂停：已交接并停在 '
+        '${txn.continueAt.inMilliseconds}ms',
+      );
+    } catch (e) {
+      debugPrint('[DualAudioService] AutoMix 片段中暂停收尾失败: $e');
+      _playerState.value = PlayerPaused();
+    }
+  }
+
+  /// 片段事务被中止后的收尾（切歌 / 停止 / 装载失败）。
+  Future<void> _settleAbortedAutomix(_AutomixTxn txn) async {
+    if (txn.handled) return;
+    txn.handled = true;
+    _automixPositionTicker?.cancel();
+    _automixPositionTicker = null;
+    final segment = _segmentPlayer;
+    if (segment != null) {
+      try {
+        await segment.player.stop();
+      } catch (e) {
+        debugPrint('[DualAudioService] 中止片段停止失败（忽略）: $e');
+      }
+      segment.reset();
+    }
+    _relativeVolume.value = 1.0;
+    try {
+      final userVolume = _numericalValue.value;
+      await _activePlayer.player.setVolume(_toMpvVolume(userVolume));
+      _activePlayer.volume = userVolume;
+    } catch (e) {
+      debugPrint('[DualAudioService] 中止片段音量恢复失败（忽略）: $e');
+    }
+  }
+
+  /// 同步置位中止标记（[beginPlayRequest] 这类同步入口用）。
+  ///
+  /// [stopSegment] 为 true 时顺手发起一次停止：同步入口无法 await，但至少
+  /// 不会等到下一个 `_clearPreloadState` 才收起声音（旧实现靠调用方耦合）。
+  void _abortAutomixFlags({bool stopSegment = false}) {
+    final hadTxn = _automixTxn != null;
+    final txn = _automixTxn;
+    if (txn != null) {
+      txn.aborted = true;
+      txn.handled = true;
+    }
+    _automixPositionTicker?.cancel();
+    _automixPositionTicker = null;
+    _relativeVolume.value = 1.0;
+    if (hadTxn && stopSegment) unawaited(_stopSegmentPlayer());
+  }
+
+  /// 中止在途片段事务并停掉片段播放器（异步入口用）。
+  ///
+  /// 只在**确实有片段事务**时顺带停掉 standby：片段交接阶段 standby 已经
+  /// 起播，不按住它会让「用户切歌」后下一首还在响。没有片段事务时
+  /// [discardSegment] 也会走这里，此时 standby 上是正常预载的下一首，绝不能停。
+  Future<void> _abortAutomixTransition() async {
+    final hadTxn = _automixTxn != null;
+    _abortAutomixFlags();
+    await _stopSegmentPlayer();
+    if (hadTxn) {
+      try {
+        await _standbyPlayer.player.stop();
+      } catch (e) {
+        debugPrint('[DualAudioService] 中止片段交接停止失败（忽略）: $e');
+      }
+      _standbyPlayer.reset();
+      _standbyStart = Duration.zero;
+      _safeSetVolume(_standbyPlayer.player, _numericalValue.value);
+      _standbyPlayer.volume = _numericalValue.value;
+    }
+  }
+
+  /// 停掉片段播放器并复位（不碰 A/B）。
+  Future<void> _stopSegmentPlayer() async {
+    final segment = _segmentPlayer;
+    if (segment == null) return;
+    try {
+      await segment.player.stop();
+    } catch (e) {
+      debugPrint('[DualAudioService] 停止片段播放器失败（忽略）: $e');
+    }
+    segment.reset();
+    _safeSetVolume(segment.player, _numericalValue.value);
+    segment.volume = _numericalValue.value;
+  }
+
+  /// setVolume 是 50Hz 级高频调用，写失败（播放器刚好被停止）只记日志，
+  /// 不能让未处理的异步错误冒到 zone。
+  void _safeSetVolume(mpv.PlayerApi player, double volume01) {
+    unawaited(
+      player.setVolume(_toMpvVolume(volume01)).catchError((Object e) {
+        debugPrint('[DualAudioService] 音量写入失败（忽略）: $e');
+      }),
+    );
   }
 
   /// 作废在途 crossfade（若有）：曲线在下一 tick 退出，收尾也不会再拉起 active。
@@ -942,6 +2260,8 @@ class DualAudioService {
       _activePlayer.volume = v;
       await _standbyPlayer.player.stop();
       _standbyPlayer.reset();
+      // 待命路已收起，AutoMix 入口点跟着归零。
+      _standbyStart = Duration.zero;
       await _standbyPlayer.player.setVolume(_toMpvVolume(v));
       _standbyPlayer.volume = v;
     } catch (e) {
@@ -961,8 +2281,9 @@ class DualAudioService {
     _relativeVolume.value = 0.0;
     // 走到这里 isReady 已由就绪信号置位（executeCrossfade 守卫过），文件已解码，
     // seek 不会再撞"加载中"窗口（加载中的 seek 会抛 MpvException）。
-    // 位置本就在 0，这里是契约保底。
-    await _standbyPlayer.player.seek(Duration.zero);
+    // 起播点默认为零；有 AutoMix 计划时是引擎算出的 B 入口（[_standbyStart]）。
+    // **不在这里归零**：fade 之前必须还留着，等本路 reset 时才清。
+    await _standbyPlayer.player.seek(_standbyStart);
     if (txn.aborted) return;
 
     // mpv 的 play() 是乐观写入（意图轴同步置位）+ 异步命令：内部先等 bring-up
@@ -1059,6 +2380,8 @@ class DualAudioService {
     await Future.delayed(const Duration(milliseconds: 100));
     await _standbyPlayer.player.stop();
     _standbyPlayer.reset();
+    // 旧 active 已卸掉，它作为待命路留下的 AutoMix 入口点一并清空。
+    _standbyStart = Duration.zero;
 
     debugPrint('[DualAudioService] Crossfade完成,角色已交换');
   }
@@ -1103,6 +2426,7 @@ class DualAudioService {
   Future<void> cancelAndPlay(String? url) async {
     // 取消过渡也意味着「当前这次装载不再作数」。
     _abortCrossfade();
+    await _abortAutomixTransition();
     _playEpoch++;
     // 清掉 fade 子态
     if (_playerState.value is PlayerPlaying) {
@@ -1114,6 +2438,8 @@ class DualAudioService {
     await _standbyPlayer.player.stop();
     await _standbyPlayer.player.setVolume(_toMpvVolume(_numericalValue.value));
     _standbyPlayer.reset();
+    // 待命路清空后，它的 AutoMix 入口点不再有意义。
+    _standbyStart = Duration.zero;
 
     // 如果提供了URL，则播放新歌曲
     if (url != null) {
@@ -1126,6 +2452,13 @@ class DualAudioService {
   /// crossfade 窗口内两路都在出声（旧曲淡出、新曲淡入）。同时作废
   /// 在途事务，曲线停在当前音量。
   Future<void> pause() async {
+    // 片段期间 active 是已经停掉的 A：暂停语义改为「完成交接、停在 B 的
+    // 接续点」，不能走下面按 A/B 两路暂停的旧路径。
+    final automixTxn = _automixTxn;
+    if (automixTxn != null) {
+      await _pauseAutomixTransition(automixTxn);
+      return;
+    }
     final wasCrossfading = _crossfadeTxn != null || isFading;
     _abortCrossfade(byPause: true);
     _relativeVolume.value = 1.0;
@@ -1172,8 +2505,9 @@ class DualAudioService {
 
   /// 停止播放
   Future<void> stop() async {
-    // 先作废在途装载与 crossfade：stop 之后旧请求不得再 play()。
+    // 先作废在途装载、crossfade 与 AutoMix 片段：stop 之后旧请求不得再 play()。
     _abortCrossfade();
+    await _abortAutomixTransition();
     _playEpoch++;
     await _activePlayer.player.stop();
     await _standbyPlayer.player.stop();
@@ -1181,6 +2515,8 @@ class DualAudioService {
     // 空载播放器上的 seek 会抛 MpvException。
     _activePlayer.reset();
     _standbyPlayer.reset();
+    // 停止后两路都空了，AutoMix 的入口点没有宿主流，归零。
+    _standbyStart = Duration.zero;
     _relativeVolume.value = 1.0;
     _playerState.value = PlayerIdle();
     _actualQualityId.value = '';
@@ -1189,6 +2525,12 @@ class DualAudioService {
 
   /// 跳转到指定位置
   Future<void> seek(Duration position) async {
+    // 片段期间 active 是已停掉的 A：seek 它没有任何意义，还可能抛
+    // MpvException。过渡只有几秒，等交接完成再让用户拖进度。
+    if (_automixTxn != null) {
+      debugPrint('[DualAudioService] AutoMix 片段过渡中忽略 seek($position)');
+      return;
+    }
     await _activePlayer.player.seek(position);
   }
 
@@ -1227,6 +2569,7 @@ class DualAudioService {
     }
     _disposed = true;
     _abortCrossfade();
+    await _abortAutomixTransition();
     _playEpoch++;
     debugPrint('[DualAudioService] 开始释放资源');
 
@@ -1249,7 +2592,10 @@ class DualAudioService {
     //
     // 只在 initialize() 真的跑过时走。
     if (_initialized && !_placeholder) {
-      for (final info in [_playerA, _playerB]) {
+      final players = <PlayerStateInfo>[_playerA, _playerB];
+      final segment = _segmentPlayer;
+      if (segment != null) players.add(segment);
+      for (final info in players) {
         try {
           await info.player.stop();
         } catch (e) {

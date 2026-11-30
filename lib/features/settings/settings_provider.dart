@@ -20,6 +20,10 @@ class SettingsState {
   final bool fluidBackground;
   final bool blurEffect;
   final String audioQuality;
+
+  /// AutoMix（Beta）：自动选过渡点、用分频段 EQ 片段完成过渡。
+  /// 与 [crossfadeEnabled] 互斥，互斥由 SettingsManager 的 setter 保证。
+  final bool automixEnabled;
   final bool crossfadeEnabled;
   final int crossfadeDuration;
 
@@ -60,6 +64,7 @@ class SettingsState {
     this.fluidBackground = false,
     this.blurEffect = false,
     this.audioQuality = '30280',
+    this.automixEnabled = false,
     this.crossfadeEnabled = false,
     this.crossfadeDuration = 3000,
     this.crossfadeAuto = false,
@@ -88,6 +93,7 @@ class SettingsState {
     bool? fluidBackground,
     bool? blurEffect,
     String? audioQuality,
+    bool? automixEnabled,
     bool? crossfadeEnabled,
     int? crossfadeDuration,
     bool? crossfadeAuto,
@@ -115,6 +121,7 @@ class SettingsState {
       fluidBackground: fluidBackground ?? this.fluidBackground,
       blurEffect: blurEffect ?? this.blurEffect,
       audioQuality: audioQuality ?? this.audioQuality,
+      automixEnabled: automixEnabled ?? this.automixEnabled,
       crossfadeEnabled: crossfadeEnabled ?? this.crossfadeEnabled,
       crossfadeDuration: crossfadeDuration ?? this.crossfadeDuration,
       crossfadeAuto: crossfadeAuto ?? this.crossfadeAuto,
@@ -149,6 +156,7 @@ class SettingsState {
       fluidBackground: s.fluidBackground,
       blurEffect: s.blurEffect,
       audioQuality: s.audioQuality,
+      automixEnabled: s.automixEnabled,
       crossfadeEnabled: s.crossfadeEnabled,
       crossfadeDuration: s.crossfadeDuration,
       crossfadeAuto: s.crossfadeAuto,
@@ -241,6 +249,13 @@ class SettingsNotifier extends Notifier<SettingsState> {
   /// crossfadeDuration / preloadSeconds 的内存缓存。
   Future<void> setCrossfadeEnabled(bool value) async {
     await ref.read(_settingsManagerProvider).setCrossfadeEnabled(value);
+  }
+
+  /// 委托给 SettingsManager：AutoMix 与 crossfade 的互斥由 manager 保证
+  /// （开启任一即关闭另一个），UI 只镜像；manager notify 之后
+  /// [_onManagerChanged] 会把新状态带回来。
+  Future<void> setAutomixEnabled(bool value) async {
+    await ref.read(_settingsManagerProvider).setAutomixEnabled(value);
   }
 
   /// 委托给 SettingsManager：夹取范围（1–10 秒）与「时长不得超过预加载

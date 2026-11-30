@@ -175,7 +175,11 @@ class SettingsPage extends ConsumerWidget {
   ) {
     return BmSettingsGroup(
       title: '播放',
-      footer: '交叉淡入淡出仅对自动切歌生效；手动切歌不会触发。',
+      // footer 随 AutoMix 切换：开启时过渡由 AutoMix 片段承担，再写
+      // 交叉淡入淡出的生效范围会误导用户。
+      footer: settings.automixEnabled
+          ? 'AutoMix 仅对自动切歌生效；手动切歌不会触发。'
+          : '交叉淡入淡出仅对自动切歌生效；手动切歌不会触发。',
       children: [
         BmSettingsSwitchRow(
           title: '自动播放下一首',
@@ -184,13 +188,28 @@ class SettingsPage extends ConsumerWidget {
           onChanged: notifier.setAutoPlayNext,
         ),
         BmSettingsSwitchRow(
+          title: 'AutoMix（Beta）',
+          subtitle: '自动选小节过渡点，用分频段 EQ 片段完成过渡（与交叉淡入淡出互斥）',
+          icon: Icons.multitrack_audio_outlined,
+          value: settings.automixEnabled,
+          onChanged: notifier.setAutomixEnabled,
+        ),
+        BmSettingsSwitchRow(
           title: '交叉淡入淡出',
           subtitle: '歌曲自动切换时平滑过渡（仅自动切歌生效）',
           icon: Icons.graphic_eq_outlined,
           value: settings.crossfadeEnabled,
           onChanged: notifier.setCrossfadeEnabled,
         ),
-        if (settings.crossfadeEnabled) ...[
+        // AutoMix 与交叉淡入淡出互斥（互斥由 manager 的 setter 保证）：
+        // AutoMix 开启时隐藏 crossfade 的时长 / 预加载子项，改为一行说明。
+        if (settings.automixEnabled)
+          BmSettingsRow(
+            title: '过渡方式',
+            subtitle: '过渡由 AutoMix 生成的 EQ 片段承担；不可用时回退交叉淡入淡出。',
+            icon: Icons.swap_horiz_outlined,
+          )
+        else if (settings.crossfadeEnabled) ...[
           BmSettingsSwitchRow(
             title: '自动过渡（跟随歌曲时长）',
             subtitle: '过渡时长取歌曲时长的 3%（1–10 秒）',

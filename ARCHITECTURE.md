@@ -17,6 +17,7 @@
   - [退出（lib/app/app_lifecycle.dart）](#退出libappapp_lifecycledart)
 - [网络与登录态](#网络与登录态)
 - [本地存储与数据库落点](#本地存储与数据库落点)
+- [AutoMix（Beta）过渡链路](#automixbeta过渡链路)
 - [平台差异](#平台差异)
 - [架构约束](#架构约束)
 - [相关文档](#相关文档)
@@ -73,7 +74,7 @@ Vela、Chrome 扩展与 Flutter 端**不共享代码、不共享包管理**，�
 | 状态 | `lib/features/<feature>/*_providers.dart` | Riverpod 3.x 的 `Notifier` / `NotifierProvider`；桥接服务端 `ChangeNotifier` 的固定写法见 `features/playlist/playlist_providers.dart` |
 | 编排 | `lib/features/*/logic/`、`features/*/services/` | 播放编排、漫游、局域网同步、登录、收藏同步等业务流程 |
 | 领域模型 | `lib/domain/` | 纯共享数据模型（`Music`、`Playlist`、`BiliItem`、`PeerDevice`…），无 UI、无服务依赖 |
-| 基础设施 | `lib/core/network/`、`lib/core/storage/` | HTTP / Cookie / WBI、SQLite 与缓存；**必须纯 Dart** |
+| 基础设施 | `lib/core/network/`、`lib/core/storage/`、`lib/core/audio/` | HTTP / Cookie / WBI、SQLite 与缓存、AutoMix 解码与片段流水线；**必须纯 Dart** |
 | 视觉系统 | `lib/shared/theme/`、`lib/shared/ui/`、`lib/shared/motion/` | 六套主题（Lucent / Nocturne / Verdant / Gruvbox / Nord / Solarized）与运行时切换；Lucent token / 原语 / 动效 |
 | 组合根 | `lib/app/app_providers.dart` | 长生命周期服务的创建与释放 |
 
@@ -119,6 +120,7 @@ lib/
 │   └── shells/                 # 横竖屏 / 方屏外壳、导航、桌面窗口控件
 ├── core/                       # 无 UI 基础设施（必须纯 Dart）
 │   ├── network/                # BiliClient、ApiService、CookieJar、WBI/WebTicket、Passport、异常体系
+│   ├── audio/automix/          # AutoMix 运行时：libmpv ao=pcm 解码、分析 isolate、EQ 过渡片段流水线
 │   └── storage/                # AppDatabase(SQLite)、缓存、落点扫描 / 探查 / 搬迁
 ├── domain/                     # 纯共享模型：Music、Playlist、BiliItem、PeerDevice、Artist…
 ├── features/<feature>/         # 功能模块，内部按 ui|widgets|logic|services|models 分层
@@ -174,6 +176,7 @@ packages/                       # 本仓库自带的平台实现 / 引导层（p
 ├── audio_service_ohos/         # implements audio_service + platforms.ohos
 ├── share_plus_ohos/            # implements share_plus + platforms.ohos
 ├── audio_session/              # 上游整包 vendored（无平台接口层）
+├── dart_automix/               # 纯 Dart AutoMix 引擎：分析 + 配对规划 + EQ 过渡片段渲染
 └── mpv_audio_kit_ohos/         # libmpv 引导层（纯 FFI）
 
 tool/                           # ohos_build.ps1、ohos_libmpv 交叉编译脚本、network_smoke、db_schema_check
@@ -244,6 +247,38 @@ test/                           # 单元 / 组件测试，按关注面分目录
 
 ---
 
+## AutoMix（Beta）过渡链路
+
+AutoMix 是自动切歌的一种过渡实现，与「交叉淡入淡出」互斥：开启任一即自动关闭另一个
+（互斥由 `SettingsManager` 的两个 setter 保证，串行化写入，任何一次 `notifyListeners`
+都不会看到两者同时为 true）。默认关闭。
+
+```text
+PlayerCoordinator（预载窗口放大到 ≥90s、cue 过期守卫）
+        ↓ warmCurrent / prepareTransition / prepareSegment
+AutomixService（core/audio/automix/automix_service_impl.dart）
+    └ AutomixDecoder   第 3 个 mpv.Player + ao=pcm → 整曲 22.05kHz 单声道 / 片段 48kHz 立体声
+    └ AutomixWorker    isolate 里跑 AutomixEngine.analyze / plan / renderEqTransitionSegment
+        ↓ AutomixCue（exit / entry / overlap）
+DualAudioService（executeAutomixSegment）
+    └ 第 3 个播放器播放 EQ 过渡片段，A/B 各自静音预卷 → 内容位置对齐 → 短交叉
+```
+
+要点：
+
+- **开关只有设置里的一项**。关闭时不创建第三播放器，也不会有任何解码、分析或渲染。
+- **OHOS 占位模式返回 null**：`automixServiceProvider` 与 `dualAudioServiceProvider` 同源判断，
+  libmpv 不可用时整个服务不存在，播放链不会白建一个必然失败的 Player。
+- **回退分层**：分析失败、规划不可用、片段渲染失败、片段播放器起不来——每一层都是回退到
+  固定的等功率交叉淡入淡出，不影响播放。AutoMix 关闭时播放链与原来逐字节一致。
+- **片段是临时文件**：落在系统临时目录的 `bilimusic_automix/segments`，渲染结果按
+  「两首曲目指纹 + 渲染器版本」做成 sha1 键缓存 7 天，播放结束即删；只服务一次过渡。
+- **接缝策略**：新声源先静音预卷，等时钟真的在走（位置前进 ≥80ms，不认 `playing`），
+  再按旧声源的实时内容位置静音 seek 对齐，留一段回填窗口后才做短交叉。这些常数只影响
+  听感，不影响正确性；改之前先读 `dual_audio_service.dart` 里对应的注释。
+
+---
+
 ## 平台差异
 
 | 平台 | 本地存储 | 音频后端 | 备注 |
@@ -254,7 +289,7 @@ test/                           # 单元 / 组件测试，按关注面分目录
 | 小米 Vela | — | `@system.audio` | 独立 JS 快应用；跨 VM 共享态见 `vela/README.md` |
 | Chrome 扩展 | `chrome.storage` | offscreen document 的 `<audio>` | MV3 下 service worker 不能播音，offscreen 只负责播放 |
 
-`packages/` 下四个包的分工：
+`packages/` 下五个包的分工：
 
 | 包 | 类型 | 说明 |
 | --- | --- | --- |
@@ -262,6 +297,7 @@ test/                           # 单元 / 组件测试，按关注面分目录
 | `share_plus_ohos` | 联邦化平台实现 | 同上，ArkTS 认官方 SPI 的 `share` |
 | `audio_session` | 整包 vendored | 上游无平台接口层，只能整包替换并保留 path override |
 | `mpv_audio_kit_ohos` | FFI 引导层 | 补 libmpv 定位与 `setlocale(LC_NUMERIC, "C")`，无平台接口层 |
+| `dart_automix` | 纯 Dart 引擎 | AutoMix 的分析 / 配对规划 / EQ 片段渲染，无 Flutter 依赖，可在 isolate 里跑 |
 
 > OHOS 构建统一走 `tool/ohos_build.ps1`，不要用裸 `flutter pub get`（pub 缓存与工程不同盘会让 hvigor 报 `srcPath` 不是相对路径）。
 
