@@ -76,7 +76,7 @@ dart run tool/db_schema_check.dart [--downgrade]
 - **Quit has one entry point: `AppLifecycleManager.quit()`** — tray → audio + media session → dispose the provider container → release the close-intercept → close the window. Container disposal already fires every `ref.onDispose`, so do not add per-service exit callbacks.
 - **The desktop database must not follow `Directory.current`.** `sqflite_common_ffi` defaults to a cwd-relative `.dart_tool/sqflite_common_ffi/databases`, which silently reads a different (empty) database depending on how the app was launched. Use the injected `AppDatabase.directoryResolver`.
 - **Branch on OHOS with `Platform.operatingSystem == 'ohos'`** in Dart code that compiles everywhere. Never import an OHOS-only symbol into shared code.
-- **Do not re-enable Swift Package Manager.** `pubspec.yaml` pins `flutter.config.enable-swift-package-manager: false` because `flutter_app_update`'s iOS layout breaks Xcode's SPM resolver; iOS goes through CocoaPods.
+- **`flutter_app_update` stays on the fork, and SPM is enabled.** `pubspec.yaml` depends on `NaivG/flutter_app_update` (`ref: fix/spm-package-layout`) and sets `flutter.config.enable-swift-package-manager: true`: upstream 3.2.4's `Package.swift` puts the target outside the package root (`azhon/flutter_app_update#25`), which Xcode's SPM resolver rejects. Going back to pub.dev means turning SPM off again. A few podspec-only plugins (`gt3_flutter_plugin`, `irondash_engine_context`, `super_native_extensions`) still resolve through CocoaPods alongside SPM.
 
 ## Conventions
 

@@ -334,7 +334,7 @@ Android 走 `flutter_app_update` 下载 APK 再拉起系统安装页，13 及以
 | [color_thief_dart](https://pub.dev/packages/color_thief_dart) | 封面主色提取 |
 | [gt3_flutter_plugin](https://pub.dev/packages/gt3_flutter_plugin) | 登录极验验证码 |
 | [window_manager](https://pub.dev/packages/window_manager) | 桌面窗口管理 |
-| [flutter_app_update](https://pub.dev/packages/flutter_app_update) · [permission_handler](https://pub.dev/packages/permission_handler) | Android 应用内更新与通知权限检查 |
+| [flutter_app_update](https://github.com/NaivG/flutter_app_update)（fork：修复 iOS SPM）· [permission_handler](https://pub.dev/packages/permission_handler) | Android 应用内更新与通知权限检查 |
 | [flutter_cache_manager](https://pub.dev/packages/flutter_cache_manager) | 缓存管理 |
 | [shared_preferences](https://pub.dev/packages/shared_preferences) | 跨平台本地存储 |
 | [dart_tui](https://pub.dev/packages/dart_tui) | 终端 UI 框架 |

@@ -86,7 +86,11 @@ dependencies:
       url: https://github.com/NaivG/snownlp.git # this should get latest 1.3.0 preformance update
   stop_watch_timer: ^3.2.2
   archive: ^4.2.0
-  flutter_app_update: ^3.2.4
+  # 上游 3.2.4 的 Swift Package Manager 支持不可用，使用 fork 的修复分支。
+  flutter_app_update:
+    git:
+      url: https://github.com/NaivG/flutter_app_update.git
+      ref: fix/spm-package-layout
   permission_handler: ^11.4.0
   jni: ^1.0.3 # for arm64 global_jni_env build fix (dart-lang/native#3498)
   tray_manager: ^0.7.0
@@ -167,16 +171,13 @@ dependency_overrides:
 # The following section is specific to Flutter packages.
 flutter:
 
-  # 临时禁用 Swift Package Manager：flutter_app_update 插件的 iOS 目录结构
-  # （嵌套的 ios/flutter_app_update/ + 仅 podspec、无 Package.swift）无法被
-  # Xcode 的 SPM resolver 识别，会在 SPM 集成阶段直接失败。
-  # 关闭 SPM 后回退到 CocoaPods：flutter_app_update 用 podspec 注册，链路通；
-  # 其它 iOS 插件也都提供 podspec，CocoaPods 链路不受影响。
-  # **NOTE**: CocoaPods 注册表 2026-12-02 只读、后续会禁止禁用 SPM——届时要么把
-  # flutter_app_update 换成支持 SPM 的等价物，要么用 path 覆盖一份裁掉 iOS 的本地
-  # 分支再开回这个开关。
+  # Swift Package Manager 已开回：flutter_app_update 走 fork 的修复分支
+  # （见 dependencies 里的 git 依赖），SPM 能正常解析。
+  # 仍有少数 iOS 插件只有 podspec（gt3_flutter_plugin / irondash_engine_context /
+  # super_native_extensions），它们继续走 CocoaPods，Flutter 会在 macOS 上按需生成
+  # ios/Podfile；其余 iOS 插件都自带 Package.swift。
   config:
-    enable-swift-package-manager: false
+    enable-swift-package-manager: true
 
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in

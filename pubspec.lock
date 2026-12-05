@@ -365,11 +365,12 @@ packages:
   flutter_app_update:
     dependency: "direct main"
     description:
-      name: flutter_app_update
-      sha256: "336a87c9b8f5c2f040ac314939f61a567e812a3ec3c066d8c99a524d95171d81"
-      url: "https://pub.dev"
-    source: hosted
-    version: "3.2.4"
+      path: "."
+      ref: "fix/spm-package-layout"
+      resolved-ref: "7dad337ec038baf205aa2284409a4e686c7c2de3"
+      url: "https://github.com/NaivG/flutter_app_update.git"
+    source: git
+    version: "3.2.5"
   flutter_cache_manager:
     dependency: "direct main"
     description:
@@ -1228,10 +1229,10 @@ packages:
     dependency: transitive
     description:
       name: test_api
-      sha256: "0a10344e901e5b2e63819567951cb6a06673ed6b84f40462188ff5a0c41f371f"
+      sha256: "2a122cbe059f8b610d3a5415f42e255b6c17b1f21eee1d960f31080237fb4f11"
       url: "https://pub.dev"
     source: hosted
-    version: "0.7.14"
+    version: "0.7.12"
   tray_manager:
     dependency: "direct main"
     description:
