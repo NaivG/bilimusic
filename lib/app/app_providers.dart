@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:bilimusic/core/audio/automix/automix_service.dart';
 import 'package:bilimusic/core/audio/automix/automix_service_impl.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_config.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_manager.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
 import 'package:bilimusic/core/network/passport_store.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
@@ -82,9 +84,41 @@ final apiServiceProvider = Provider<ApiService>((ref) {
   );
 });
 
-// TODO(audio-stream): 增加 AudioStreamManager（持有 LocalAudioServer、任务表与
-// 分片缓存预算），注入 PlayerCoordinator，并在 ref.onDispose 中关闭服务器、
-// 停止所有任务。
+// ==================== 长音频本地流 ====================
+
+/// 长音频分段缓冲管理器：持有 loopback HTTP 端点与分片任务表。
+///
+/// 只服务长音频（15 分钟以上）。短音频仍走 `getAudioUrl` 整份下载；OHOS 上
+/// loopback `HttpServer` 尚未验证，先不启用，播放链路会自然回退 direct URL。
+/// 缓存预算 / 转正 / 过期清理留给 M4。
+final audioStreamManagerProvider = Provider<AudioStreamManager?>((ref) {
+  if (!kAudioStreamPlaybackEnabled) {
+    debugPrint('[app_providers] 本地流播放已由编译开关关闭');
+    return null;
+  }
+  if (PlatformHelper.isOhos) {
+    debugPrint('[app_providers] OHOS 暂不启用本地流端点，长音频回退 direct URL');
+    return null;
+  }
+
+  final api = ref.watch(apiServiceProvider);
+  final manager = AudioStreamManager(
+    urlResolver: (music, qualityId, cid) async {
+      final resolved = await api.resolveRemoteStream(
+        music,
+        qualityId: qualityId,
+        cid: cid,
+      );
+      if (!resolved.isRemote) {
+        throw StateError('无法刷新音频流 URL');
+      }
+      return resolved.url;
+    },
+  );
+  ref.onDispose(manager.dispose);
+  return manager;
+});
+
 final notificationServiceProvider = Provider<NotificationService>((ref) {
   return NotificationService();
 });
@@ -284,6 +318,8 @@ final playerCoordinatorProvider = Provider<PlayerCoordinator>((ref) {
     notificationService: ref.watch(notificationServiceProvider),
     apiService: ref.watch(apiServiceProvider),
     roamingService: ref.watch(roamingServiceProvider),
+    // 长音频分段缓冲；null 表示开关关闭 / 平台暂不支持，播放走原有整份下载。
+    audioStreamManager: ref.watch(audioStreamManagerProvider),
     // 自动规划过渡点；服务内部算不出来时 PlayerCoordinator 回退固定 crossfade。
     automix: ref.watch(automixServiceProvider),
   );

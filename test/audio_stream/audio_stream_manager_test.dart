@@ -1,0 +1,236 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:bilimusic/core/audio/stream/audio_stream_manager.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_resolution.dart';
+import 'package:bilimusic/domain/artist.dart';
+import 'package:bilimusic/domain/music.dart';
+
+import 'support/fake_cdn_server.dart';
+
+Uint8List _payload(int length) =>
+    Uint8List.fromList(List<int>.generate(length, (i) => i % 251));
+
+Music _music() => Music(
+  id: 'BV1stream',
+  cid: '12345',
+  title: 'long track',
+  artist: const Artist(name: 'UP'),
+  album: '',
+  coverUrl: '',
+  audioUrl: '',
+  duration: const Duration(minutes: 20),
+);
+
+Future<Uint8List> _getBytes(HttpClient client, Uri uri, {String? range}) async {
+  final request = await client.getUrl(uri);
+  if (range != null) request.headers.set(HttpHeaders.rangeHeader, range);
+  final response = await request.close();
+  expect(response.statusCode, anyOf(HttpStatus.ok, HttpStatus.partialContent));
+  final builder = BytesBuilder(copy: false);
+  await for (final chunk in response) {
+    builder.add(chunk);
+  }
+  return builder.takeBytes();
+}
+
+Future<int> _statusOf(HttpClient client, Uri uri) async {
+  final request = await client.getUrl(uri);
+  final response = await request.close();
+  await response.drain<void>();
+  return response.statusCode;
+}
+
+void main() {
+  late Directory root;
+  late FakeCdnServer cdn;
+  late AudioStreamManager manager;
+  late HttpClient client;
+  late Uint8List bytes;
+  late AudioStreamResolution resolution;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('audio_stream_manager');
+    bytes = _payload(700 * 1024 + 123);
+    cdn = FakeCdnServer(bytes, bodyChunkSize: 16 * 1024);
+    await cdn.start();
+    manager = AudioStreamManager(
+      urlResolver: (music, qualityId, cid) async => cdn.uri.toString(),
+      directoryProvider: () async => root,
+      chunkSize: 64 * 1024,
+      log: (_) {},
+    );
+    client = HttpClient();
+    resolution = AudioStreamResolution.remote(
+      url: cdn.uri.toString(),
+      qualityId: '30280',
+      cid: '12345',
+      size: bytes.length,
+    );
+  });
+
+  tearDown(() async {
+    client.close(force: true);
+    await manager.dispose();
+    await cdn.close();
+    if (root.existsSync()) await root.delete(recursive: true);
+  });
+
+  test('open 返回 loopback 地址，完整读取后分片落盘；重开不再请求 CDN', () async {
+    final music = _music();
+    final session = await manager.open(music: music, resolution: resolution);
+
+    expect(session.url, startsWith('http://127.0.0.1:'));
+    expect(session.totalBytes, bytes.length);
+    expect(await _getBytes(client, Uri.parse(session.url)), bytes);
+
+    await session.task.completion;
+    expect(session.task.snapshot().cachedBytes, bytes.length);
+    final requestsBefore = cdn.requests.length;
+
+    await session.release();
+    expect(
+      await _statusOf(client, Uri.parse(session.url)),
+      HttpStatus.notFound,
+    );
+
+    // 分片目录还在：新 task 只扫盘，不重新从 CDN 拉。
+    final again = await manager.open(music: music, resolution: resolution);
+    expect(again.task.snapshot().cachedBytes, bytes.length);
+    expect(await _getBytes(client, Uri.parse(again.url)), bytes);
+    expect(cdn.requests.length, requestsBefore);
+
+    await again.release();
+  });
+
+  test('同一首歌并发打开共享 task，逐个 release 不影响另一个 token', () async {
+    final first = await manager.open(music: _music(), resolution: resolution);
+    final second = await manager.open(music: _music(), resolution: resolution);
+
+    expect(first.task, same(second.task));
+    expect(first.url, isNot(second.url));
+    expect(
+      await _getBytes(client, Uri.parse(first.url), range: 'bytes=0-1023'),
+      bytes.sublist(0, 1024),
+    );
+
+    await first.release();
+    expect(await _statusOf(client, Uri.parse(first.url)), HttpStatus.notFound);
+    expect(
+      await _getBytes(client, Uri.parse(second.url), range: 'bytes=0-1023'),
+      bytes.sublist(0, 1024),
+    );
+
+    await second.release();
+    expect(await _statusOf(client, Uri.parse(second.url)), HttpStatus.notFound);
+  });
+
+  test('下载中 release 保留完整分片，重开从第一个缺口继续', () async {
+    final slowBytes = _payload(4 * 1024 * 1024);
+    final slowCdn = FakeCdnServer(
+      slowBytes,
+      bodyChunkSize: 16 * 1024,
+      chunkDelay: const Duration(milliseconds: 5),
+    );
+    await slowCdn.start();
+    final slowRoot = await Directory.systemTemp.createTemp(
+      'audio_stream_resume',
+    );
+    final slowManager = AudioStreamManager(
+      urlResolver: (music, qualityId, cid) async => slowCdn.uri.toString(),
+      directoryProvider: () async => slowRoot,
+      chunkSize: 64 * 1024,
+      log: (_) {},
+    );
+    final slowResolution = AudioStreamResolution.remote(
+      url: slowCdn.uri.toString(),
+      qualityId: '30280',
+      cid: '12345',
+      size: slowBytes.length,
+    );
+
+    try {
+      final first = await slowManager.open(
+        music: _music(),
+        resolution: slowResolution,
+      );
+      for (var i = 0; i < 200; i++) {
+        if (first.task.snapshot().cachedChunks >= 2) break;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(first.task.snapshot().cachedChunks, greaterThan(0));
+      await first.release();
+
+      final cached = first.task.snapshot().cachedChunks;
+      expect(cached, lessThan(first.task.snapshot().chunkCount));
+
+      final requestsBefore = slowCdn.requests.length;
+      final again = await slowManager.open(
+        music: _music(),
+        resolution: slowResolution,
+      );
+      expect(
+        again.task.snapshot().cachedChunks,
+        greaterThanOrEqualTo(cached),
+        reason: '重开应直接恢复已有分片',
+      );
+
+      // 等待 pump 发出下一段请求；起点必须是第一个缺口，而不是 0。
+      for (var i = 0; i < 200; i++) {
+        if (slowCdn.requests.length > requestsBefore) break;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      final next = slowCdn.requests
+          .skip(requestsBefore)
+          .where((request) => request.method == 'GET')
+          .toList();
+      expect(next, isNotEmpty);
+      expect(next.first.start, cached * 64 * 1024);
+
+      await again.release();
+    } finally {
+      await slowManager.dispose();
+      await slowCdn.close();
+      if (slowRoot.existsSync()) await slowRoot.delete(recursive: true);
+    }
+  });
+
+  test('cacheKey 清洗文件名并带上实际音质', () {
+    final music = Music(
+      id: 'BV1/../x',
+      cid: '12:3',
+      title: 'bad',
+      artist: const Artist(),
+      album: '',
+      coverUrl: '',
+      audioUrl: '',
+    );
+    final key = AudioStreamManager.cacheKeyFor(
+      music,
+      const AudioStreamResolution.remote(
+        url: 'https://cdn.example.com/a',
+        qualityId: '30280',
+        cid: '12:3',
+        size: 1,
+      ),
+    );
+    expect(key, 'BV1_.._x_12_3_q30280');
+    expect(key, isNot(contains('/')));
+    expect(key, isNot(contains(':')));
+  });
+
+  test('非在线流不接受本地路径', () async {
+    await expectLater(
+      manager.open(
+        music: _music(),
+        resolution: const AudioStreamResolution.local(
+          path: '/tmp/a.m4a',
+          qualityId: '30280',
+        ),
+      ),
+      throwsArgumentError,
+    );
+  });
+}

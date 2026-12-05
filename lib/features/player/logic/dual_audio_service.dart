@@ -146,6 +146,13 @@ class DualAudioService {
   Function(Duration)? onPositionChanged;
   Function(AudioState)? onStateChanged;
 
+  /// 活跃播放器的流装载失败（mpv `end-file error`）。
+  ///
+  /// 参数是失败源的标识，与 [currentAudioUrl] 写入的值一致。播放器此时已经
+  /// 被置回 Idle；调用方可以据此切到 direct URL / 整份下载回退。只在
+  /// active 路、且不是 AutoMix 片段事务期间触发。
+  void Function(String source)? onActiveSourceError;
+
   /// 后端不可用时的占位模式：不创建 libmpv 播放器，播放器操作直接返回。
   ///
   /// OHOS 上由 `MpvAudioKitOhos.ensureInitialized()` 的结果决定；其它平台恒为 false。
@@ -571,6 +578,7 @@ class DualAudioService {
       '[DualAudioService] 装载失败 (${playerInfo.role}): ${error.message} '
       '(code=${error.code})',
     );
+    final failedSource = playerInfo.currentUrl;
     if (playerInfo.role == PlayerRole.standby) {
       playerInfo.isReady = false;
     } else if (_playerState.value is! PlayerIdle &&
@@ -578,6 +586,11 @@ class DualAudioService {
       // 与 playActive 的 catch 同一语义：回到 Idle，让 UI 可重试
       _playerState.value = PlayerIdle();
       onStateChanged?.call(AudioState.stopped);
+      // 回调放在状态落定之后：监听方可以立刻发起 direct URL 回退，
+      // UI 至少能看到一次 Idle -> Buffering，而不是停在旧状态。
+      if (failedSource != null) {
+        onActiveSourceError?.call(failedSource);
+      }
     }
   }
 
@@ -944,7 +957,7 @@ class DualAudioService {
 
   // ============ 播放控制方法 ============
 
-  /// 播放源是网络流还是本地文件路径（保留给回归测试用的纯判据）。
+  /// 播放源是网络流还是本地文件路径（回归测试与 AutoMix 跳过判据共用）。
   ///
   /// 判据用 `://` 而不是 `Uri.parse(...).scheme`：`C:\Users\...` 会被解析成
   /// "scheme = c"，据此判断必然误判。网络流（http/https/rtmp/content/asset…）
@@ -959,13 +972,12 @@ class DualAudioService {
   /// just_audio 时代它决定走 `setUrl` 还是 `setFilePath`（本地路径必须
   /// 绕开 setUrl 的百分号编码）；mpv 的 `open(Media(...))` 网络与本地统一入口，
   /// 生产代码不再分支，判据保留给单测。
-  @visibleForTesting
   static bool isRemoteSource(String source) => source.contains('://');
 
   /// 把播放源交给播放器：mpv 对网络 URL 与本地路径统一入口。
   ///
-  /// TODO(audio-stream): direct URL 回退需要携带 UA / Referer 的
-  /// `mpv.Media`；loopback 地址与本地路径仍直接 `Media(source)`。
+  /// [headers] 非空时用于 direct URL 回退（B 站 CDN 要 UA / Referer）；
+  /// loopback 地址与本地路径保持裸 `Media(source)`，不额外设置请求头。
   ///
   /// mpv_audio_kit 的 uri_resolver 只转换 `asset://` 与 Android `content://`，
   /// 其余——包括**裸文件系统路径**（`C:\...`、`/data/user/0/...`）——原样透传给
@@ -975,8 +987,17 @@ class DualAudioService {
   /// **历史包袱已卸下**：just_audio 的 `setUrl` 曾把本地路径百分号编码
   /// （`MIMI_music%20-%20%E3%80%90...%5D.m4a`）导致 `Cannot open file`，
   /// 那时需要 `setFilePath` 分支绕行；换 mpv 后这条约束消失，不再区分。
-  static Future<void> _setSource(mpv.PlayerApi player, String source) {
-    return player.open(mpv.Media(source));
+  static Future<void> _setSource(
+    mpv.PlayerApi player,
+    String source, {
+    Map<String, String> headers = const <String, String>{},
+  }) {
+    if (headers.isEmpty) {
+      return player.open(mpv.Media(source));
+    }
+    return player.open(
+      mpv.Media(source, httpHeaders: headers, httpChunkSize: 8 * 1024 * 1024),
+    );
   }
 
   /// 作废在途的 [playActive]：新切歌意图已出现，但新流还没取到。
@@ -998,8 +1019,22 @@ class DualAudioService {
     );
   }
 
-  /// 使用活跃播放器播放URL（或本地文件路径）
-  Future<void> playActive(String url) async {
+  /// 使用活跃播放器播放 URL（或本地文件路径）。
+  Future<void> playActive(String url) => _playActive(url);
+
+  /// 播放需要额外请求头的网络流（direct URL 回退）。
+  ///
+  /// loopback 流走 [playActive]：本机端点不需要 UA / Referer，也不能让
+  /// mpv 把 B 站请求头带到 127.0.0.1 上。
+  Future<void> playActiveNetwork(
+    String url, {
+    Map<String, String> headers = const <String, String>{},
+  }) => _playActive(url, headers: headers);
+
+  Future<void> _playActive(
+    String url, {
+    Map<String, String> headers = const <String, String>{},
+  }) async {
     // 新的播放请求优先于在途 crossfade / AutoMix 片段，让事务停在原处。
     final epoch = ++_playEpoch;
     _abortCrossfade();
@@ -1007,7 +1042,7 @@ class DualAudioService {
     try {
       debugPrint('[DualAudioService] 开始播放 $url');
       _playerState.value = PlayerBuffering();
-      await _setSource(_activePlayer.player, url);
+      await _setSource(_activePlayer.player, url, headers: headers);
       // 装载期间已有更新的播放请求 / stop：旧请求直接收手，别在它之后
       // 再写音量、currentUrl 或发起 play() 把新曲盖掉。
       if (epoch != _playEpoch) {
@@ -1062,8 +1097,19 @@ class DualAudioService {
     }
   }
 
-  /// 预加载音频到待命播放器（参数可能是网络 URL 或本地文件路径）
-  Future<void> preloadToStandby(String url) async {
+  /// 预加载音频到待命播放器（参数可能是网络 URL 或本地文件路径）。
+  Future<void> preloadToStandby(String url) => _preloadToStandby(url);
+
+  /// 预加载需要额外请求头的网络流，语义同 [preloadToStandby]。
+  Future<void> preloadToStandbyNetwork(
+    String url, {
+    Map<String, String> headers = const <String, String>{},
+  }) => _preloadToStandby(url, headers: headers);
+
+  Future<void> _preloadToStandby(
+    String url, {
+    Map<String, String> headers = const <String, String>{},
+  }) async {
     try {
       debugPrint('[DualAudioService] 开始预加载 $url');
       // 注意：不要修改_playerState，因为这是standby播放器，不应该影响UI显示的active状态
@@ -1075,7 +1121,7 @@ class DualAudioService {
 
       // 新装载开始：上一次预加载的 ready 立即作废，就绪信号只认这一次。
       _standbyPlayer.isReady = false;
-      await _setSource(_standbyPlayer.player, url);
+      await _setSource(_standbyPlayer.player, url, headers: headers);
       _standbyPlayer.currentUrl = url;
       // **不能**在这里置位 isReady——open() 返回时文件还没解码，照旧置位
       // 会让 crossfade 在静音里开始。isReady 改由就绪信号置位（seekCompleted /
