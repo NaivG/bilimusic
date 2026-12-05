@@ -419,7 +419,7 @@ flutter run           # 调试运行
 本项目采用 [GNU Affero General Public License v3.0](LICENSE) 许可证。
 
 ```text
-Copyright (C) 2026 NaivG and contributors.
+Copyright (C) 2025-2027 NaivG and contributors.
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU Affero General Public License as published by

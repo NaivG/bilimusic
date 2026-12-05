@@ -570,7 +570,7 @@ class SettingsPage extends ConsumerWidget {
             ),
             const SizedBox(height: BmTokens.s2),
             Text(
-              '© 2025-2026 NaivG.',
+              '© 2025-2027 NaivG and contributors.',
               style: type.caption.copyWith(color: colors.textTertiary),
             ),
           ],
