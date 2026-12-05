@@ -71,6 +71,8 @@ class OfflineTracksNotifier extends AsyncNotifier<List<OfflineTrack>> {
       }
     }
 
+    // TODO(audio-stream): 离线下载复用 AudioStreamTask（不随切歌取消），
+    // 完成后从分片目录转正，避免失败后整份重下。
     final audio = await ref
         .read(apiServiceProvider)
         .getAudioUrl(target, qualityId: qualityId);

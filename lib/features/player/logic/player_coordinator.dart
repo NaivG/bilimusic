@@ -422,6 +422,8 @@ class PlayerCoordinator {
       // 更新通知信息
       _notificationService.updateMediaInfo(detailedMusic);
 
+      // TODO(audio-stream): 长音频优先通过本地流任务播放；切歌时释放旧任务，
+      // 本地端点或任务失败时回退 direct URL / 整份下载。
       // 获取音频URL
       final audio = await _apiService.getAudioUrl(
         detailedMusic,
@@ -1099,6 +1101,8 @@ class PlayerCoordinator {
         detailedMusic = await _apiService.getVideoDetails(nextMusic.id);
       }
 
+      // TODO(audio-stream): 预加载下一首时复用本地流任务，只预取首块或
+      // 前 N MB，避免和正在播放的任务抢带宽。
       final audio = await _apiService.getAudioUrl(
         detailedMusic,
         qualityId: _settingsManager.audioQuality,

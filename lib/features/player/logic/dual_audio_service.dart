@@ -964,6 +964,9 @@ class DualAudioService {
 
   /// 把播放源交给播放器：mpv 对网络 URL 与本地路径统一入口。
   ///
+  /// TODO(audio-stream): direct URL 回退需要携带 UA / Referer 的
+  /// `mpv.Media`；loopback 地址与本地路径仍直接 `Media(source)`。
+  ///
   /// mpv_audio_kit 的 uri_resolver 只转换 `asset://` 与 Android `content://`，
   /// 其余——包括**裸文件系统路径**（`C:\...`、`/data/user/0/...`）——原样透传给
   /// loadfile。离线命名 `<歌手> - <标题> [cid].m4a`（空格/中文/方括号）

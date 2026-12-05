@@ -82,6 +82,9 @@ final apiServiceProvider = Provider<ApiService>((ref) {
   );
 });
 
+// TODO(audio-stream): 增加 AudioStreamManager（持有 LocalAudioServer、任务表与
+// 分片缓存预算），注入 PlayerCoordinator，并在 ref.onDispose 中关闭服务器、
+// 停止所有任务。
 final notificationServiceProvider = Provider<NotificationService>((ref) {
   return NotificationService();
 });
