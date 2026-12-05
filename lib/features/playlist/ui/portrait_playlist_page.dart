@@ -20,6 +20,8 @@ class PortraitPlaylistPage extends StatelessWidget {
   final VoidCallback onShufflePlay;
   final VoidCallback onToggleLike;
   final VoidCallback onAddToPlaylist;
+  final VoidCallback? onSaveAsPlaylist;
+  final VoidCallback onInsertPlaylist;
   final VoidCallback onExportEntries;
   final VoidCallback onImportEntries;
   final VoidCallback onOfflineCacheAll;
@@ -39,6 +41,8 @@ class PortraitPlaylistPage extends StatelessWidget {
     required this.onShufflePlay,
     required this.onToggleLike,
     required this.onAddToPlaylist,
+    this.onSaveAsPlaylist,
+    required this.onInsertPlaylist,
     required this.onExportEntries,
     required this.onImportEntries,
     required this.onOfflineCacheAll,
@@ -65,6 +69,8 @@ class PortraitPlaylistPage extends StatelessWidget {
         onShufflePlay: onShufflePlay,
         onToggleLike: onToggleLike,
         onAddToPlaylist: onAddToPlaylist,
+        onSaveAsPlaylist: onSaveAsPlaylist,
+        onInsertPlaylist: onInsertPlaylist,
         onExportEntries: onExportEntries,
         onImportEntries: onImportEntries,
         onOfflineCacheAll: onOfflineCacheAll,

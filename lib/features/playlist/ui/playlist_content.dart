@@ -22,6 +22,8 @@ class PlaylistContent extends ConsumerWidget {
     required this.onPlayAll,
     required this.onShufflePlay,
     required this.onAddToPlaylist,
+    this.onSaveAsPlaylist,
+    required this.onInsertPlaylist,
     required this.onExportEntries,
     required this.onImportEntries,
     required this.onOfflineCacheAll,
@@ -43,6 +45,12 @@ class PlaylistContent extends ConsumerWidget {
   final VoidCallback onPlayAll;
   final VoidCallback onShufflePlay;
   final VoidCallback onAddToPlaylist;
+
+  /// 仅临时曲目列表（多P视频等）提供：把当前列表另存成新歌单。
+  final VoidCallback? onSaveAsPlaylist;
+
+  /// 把当前列表插入到一个已有本地歌单。
+  final VoidCallback onInsertPlaylist;
   final VoidCallback onExportEntries;
   final VoidCallback onImportEntries;
   final VoidCallback onOfflineCacheAll;
@@ -77,6 +85,8 @@ class PlaylistContent extends ConsumerWidget {
               onShufflePlay: onShufflePlay,
               onToggleLike: onToggleLike,
               onAddToPlaylist: onAddToPlaylist,
+              onSaveAsPlaylist: onSaveAsPlaylist,
+              onInsertPlaylist: onInsertPlaylist,
               onExportEntries: onExportEntries,
               onImportEntries: onImportEntries,
               onOfflineCacheAll: onOfflineCacheAll,
