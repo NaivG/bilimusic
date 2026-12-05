@@ -6,10 +6,12 @@ import 'package:bilimusic/core/network/bili_exception.dart';
 import 'package:bilimusic/core/network/network_config.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
 import 'package:bilimusic/domain/artist.dart';
+import 'package:bilimusic/domain/audio_quality.dart';
 import 'package:bilimusic/domain/bili_fav_folder.dart';
 import 'package:bilimusic/domain/bili_fav_resource.dart';
 import 'package:bilimusic/domain/bili_following.dart';
 import 'package:bilimusic/domain/bili_item.dart';
+import 'package:bilimusic/domain/charge_info.dart';
 import 'package:bilimusic/domain/hot_song.dart';
 import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/domain/search_result.dart';
@@ -170,6 +172,31 @@ class ApiService {
   //  音频 URL
   // ====================================================================
 
+  /// 查询视频的充电专属状态（`/x/player/v2`）。
+  ///
+  /// 未解锁的充电视频，`playurl` 不会返回 `dash`，只给一段试看 MP4；这里
+  /// 用来区分「确实是充电专属」与「其它没有 DASH 的异常响应」。失败返回
+  /// null，调用方按非充电视频处理，不影响普通播放。
+  Future<ChargeInfo?> getChargeInfo(String bvid, String cid) async {
+    if (bvid.isEmpty || cid.isEmpty) return null;
+    try {
+      final data = await _client.get(
+        '/x/player/v2',
+        query: {'bvid': bvid, 'cid': cid},
+      );
+      if (data is Map<String, dynamic>) {
+        return ChargeInfo.fromPlayerV2(data);
+      }
+      if (data is Map) {
+        return ChargeInfo.fromPlayerV2(Map<String, dynamic>.from(data));
+      }
+      return null;
+    } on BiliException catch (e) {
+      debugPrint('[ApiService] getChargeInfo($bvid): $e');
+      return null;
+    }
+  }
+
   /// 获取可播放的音频路径，按「离线缓存 → 临时缓存 → 联网取流下载」顺序解析：
   ///
   /// 1. 离线缓存（`downloads` 表 + 磁盘文件）：命中且音质够用就直接返回本地路径，
@@ -184,6 +211,10 @@ class ApiService {
   /// [qualityId] 为 B 站音质代码：30216=64K / 30232=132K / 30280=192K /
   /// 30250=杜比全景声 / 30251=Hi-Res 无损（后两者需大会员账号）。
   /// 请求的音质在当前视频不可用时，回退到标准音质中最高的一档。
+  ///
+  /// 充电专属视频未解锁时没有 DASH，只返回一段试看 MP4（见
+  /// [_resolveChargePreview]）；此时 qualityId 为 [kPreviewQualityId]，
+  /// 播放链路据此提示「仅试听」并禁止写入离线目录。
   ///
   /// 返回 `(path, qualityId)`：qualityId 为实际命中的流音质代码——
   /// 在线挑选时是回退后真正命中的那一档，缓存命中时即请求音质（缓存 key 按请求音质区分），
@@ -239,6 +270,9 @@ class ApiService {
 
       final dash = (data as Map<String, dynamic>?)?['dash'];
       if (dash is! Map) {
+        // 未解锁的充电专属视频不会返回 dash，只有一段试看 MP4（durl）。
+        final preview = await _resolveChargePreview(data, music, cid);
+        if (preview != null) return preview;
         debugPrint('[ApiService] getAudioUrl(${music.id}): no dash audio');
         return (path: '', qualityId: '');
       }
@@ -280,6 +314,55 @@ class ApiService {
       debugPrint('Stack trace: $st');
       return (path: '', qualityId: '');
     }
+  }
+
+  /// 充电专属视频的试看回退。
+  ///
+  /// 未解锁账号请求 `playurl` 会得到 `code=0` 但没有 `dash`，只有单段
+  /// `durl`（MP4，带 AAC 音轨，B 站限制为前 10 分钟）。这里先确认
+  /// `player/v2` 判断确实是「充电专属且未解锁」，避免把其它 MP4-only 的
+  /// 异常响应当成试看流；试看文件单独用 `_preview` 缓存 key，不占用
+  /// 请求音质的 key。
+  ///
+  /// 返回 null 表示不是可播放的充电试看流，由调用方按无流处理。
+  Future<({String path, String qualityId})?> _resolveChargePreview(
+    Map<String, dynamic>? data,
+    Music music,
+    String cid,
+  ) async {
+    final audioUrl = _singleDurlUrl(data?['durl']);
+    if (audioUrl.isEmpty) return null;
+
+    final charge = await getChargeInfo(music.id, cid);
+    if (charge == null || !charge.isLocked) {
+      debugPrint('[ApiService] getAudioUrl(${music.id}): durl 不是未解锁的充电试看流，忽略');
+      return null;
+    }
+
+    final previewKey = '${music.id}_${cid}_preview';
+    final cached = await _musicCache.getFileFromCache(previewKey);
+    if (cached != null) {
+      return (path: cached.file.path, qualityId: kPreviewQualityId);
+    }
+
+    final file = await _musicCache.downloadFile(
+      audioUrl,
+      key: previewKey,
+      authHeaders: {
+        'User-Agent': NetworkConfig.userAgent,
+        'Referer': 'https://www.bilibili.com',
+      },
+    );
+    debugPrint('[ApiService] getAudioUrl(${music.id}): 充电专属，播放试看片段');
+    return (path: file.file.path, qualityId: kPreviewQualityId);
+  }
+
+  /// 单段 `durl` 的播放地址；多段（老视频/长视频）不做拼接，返回空串。
+  String _singleDurlUrl(dynamic raw) {
+    if (raw is! List || raw.length != 1) return '';
+    final first = raw.first;
+    if (first is! Map) return '';
+    return first['url']?.toString() ?? '';
   }
 
   /// 把 DASH 流字段统一成 String-key 的 map 列表（兼容单对象与数组两种形态）。

@@ -122,6 +122,27 @@ final actualQualityProvider = NotifierProvider<_ActualQualityWatcher, String>(
   _ActualQualityWatcher.new,
 );
 
+class _ChargePreviewNoticeWatcher extends Notifier<int> {
+  @override
+  int build() {
+    final vn = ref.read(_playerCoordinatorProvider).chargePreviewNotice;
+    vn.addListener(_onChanged);
+    ref.onDispose(() => vn.removeListener(_onChanged));
+    return vn.value;
+  }
+
+  void _onChanged() =>
+      state = ref.read(_playerCoordinatorProvider).chargePreviewNotice.value;
+}
+
+/// 充电试看提示的世代号：值变化即表示一首试看曲开始播放。
+///
+/// UI 只负责弹一次提示，不持有「是否试看」的业务判断；判断在取流层。
+final chargePreviewNoticeProvider =
+    NotifierProvider<_ChargePreviewNoticeWatcher, int>(
+      _ChargePreviewNoticeWatcher.new,
+    );
+
 /// 派生：当前正在播放的音乐（来自 PlayerCoordinator 内部的 playlist+index 组合）
 final currentMusicFromCoordinatorProvider = Provider<Music?>((ref) {
   final pc = ref.read(_playerCoordinatorProvider);

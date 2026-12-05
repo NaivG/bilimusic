@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
+import 'package:bilimusic/shared/ui/overlay/bm_toast.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
 import 'package:bilimusic/shared/utils/platform_helper.dart';
 import 'package:bilimusic/features/playlist/widgets/playlist_sheet.dart';
@@ -62,6 +63,12 @@ class _AppShellState extends ConsumerState<AppShell> {
 
   @override
   Widget build(BuildContext context) {
+    // 试看曲开始播放时提示一次；计数器保证连续两首试看也各提示一次。
+    ref.listen<int>(chargePreviewNoticeProvider, (previous, next) {
+      if (next == 0) return;
+      showBmToast(context, '该视频为充电专属，当前仅可试听片段；充电后可收听完整版');
+    });
+
     // 桌面端 PiP 模式优先渲染
     if (_pipService.isPipMode) {
       return const PlayerShortcuts(child: PipOverlay());

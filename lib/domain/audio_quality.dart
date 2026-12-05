@@ -10,7 +10,15 @@ enum AudioQualityKind {
 
   /// 杜比全景声。
   dolbyAtmos,
+
+  /// 充电专属视频的试看流（服务端只给 MP4，没有 DASH 音质码）。
+  preview,
 }
+
+/// 充电专属视频试看流的标记值。
+///
+/// 取流层->播放链路专用，不是 B 站音质代码。
+const String kPreviewQualityId = 'preview';
 
 /// 一个音质档位的展示信息。
 ///
@@ -67,6 +75,12 @@ class AudioQualityInfo {
     kind: AudioQualityKind.standard,
   );
 
+  static const AudioQualityInfo preview = AudioQualityInfo(
+    id: kPreviewQualityId,
+    label: '试听',
+    kind: AudioQualityKind.preview,
+  );
+
   /// 兜底档位（设置页默认值）。
   static const AudioQualityInfo fallback = hq192;
 
@@ -76,6 +90,7 @@ class AudioQualityInfo {
     '30280': hq192,
     '30232': sq132,
     '30216': he64,
+    kPreviewQualityId: preview,
   };
 
   /// 按音质代码取档位；未知代码返回 [fallback]。

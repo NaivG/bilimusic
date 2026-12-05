@@ -180,13 +180,19 @@ class TuiApi {
       m = item.pages.first;
     }
 
-    final data = await _client.get(
+    final data = (await _client.get(
       '/x/player/playurl',
       query: {'bvid': m.id, 'cid': m.cid, 'fnval': '16'},
-    );
-    final dash = (data as Map<String, dynamic>?)?['dash'];
+    )) as Map<String, dynamic>?;
+    final dash = data?['dash'];
     final audios = dash is Map ? dash['audio'] as List? : null;
     if (audios == null || audios.isEmpty) {
+      // 未解锁的充电专属视频没有 DASH，只给单段试看 MP4；mpv 能直接解音轨。
+      final durl = data?['durl'];
+      if (durl is List && durl.length == 1 && durl.first is Map) {
+        final url = (durl.first as Map)['url']?.toString() ?? '';
+        if (url.isNotEmpty) return m.copyWith(audioUrl: url);
+      }
       throw Exception('playurl 未返回 DASH 音频');
     }
     // dash.audio 的数组顺序不保证，按 id 取标准音质最高档

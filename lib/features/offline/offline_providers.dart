@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:bilimusic/app/app_providers.dart';
+import 'package:bilimusic/domain/audio_quality.dart';
 import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/features/offline/logic/offline_cache_index.dart';
 import 'package:bilimusic/features/offline/models/offline_track.dart';
@@ -75,6 +76,10 @@ class OfflineTracksNotifier extends AsyncNotifier<List<OfflineTrack>> {
         .getAudioUrl(target, qualityId: qualityId);
     if (audio.path.isEmpty) {
       throw StateError('无法获取音频流，请检查网络或稍后重试');
+    }
+    // 试看片段只有 10 分钟，写进离线目录会被当成完整曲目；直接拒绝。
+    if (audio.qualityId == kPreviewQualityId) {
+      throw StateError('该视频为充电专属，当前账号只能获取试看片段，无法下载完整音频');
     }
 
     final cid = svc.effectiveCid(target);

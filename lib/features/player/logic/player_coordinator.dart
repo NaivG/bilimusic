@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:bilimusic/domain/audio_quality.dart';
 import 'package:bilimusic/domain/play_mode.dart';
 import 'package:bilimusic/features/roam/models/roam_style.dart';
 import 'package:flutter/foundation.dart';
@@ -108,6 +109,12 @@ class PlayerCoordinator {
   /// 漫游的启停不只来自漫游入口：被控端收到遥控指令、本机「跟随此设备」
   /// 都会退出漫游，UI 必须能被动跟随，而不是靠调用方手动 setState。
   final ValueNotifier<bool> roamingNotifier = ValueNotifier<bool>(false);
+
+  /// 充电试看提示的世代号：每以试看流开始播放自增一次。
+  ///
+  /// 用计数器而不是消息字符串，连续两首试看曲也能各弹一次提示；
+  /// UI 监听 `chargePreviewNoticeProvider` 后显示固定文案。
+  final ValueNotifier<int> chargePreviewNotice = ValueNotifier<int>(0);
 
   PlayerCoordinator({
     required DualAudioService audioService,
@@ -448,7 +455,7 @@ class PlayerCoordinator {
       }
 
       // 实时音质：记录实际命中的流音质（回退后可能与请求的不同）
-      _audioService.setActualQuality(audio.qualityId);
+      _markActualQuality(audio.qualityId);
 
       // 添加到播放历史
       await _playlistService.addToPlayHistory(detailedMusic);
@@ -927,7 +934,7 @@ class PlayerCoordinator {
     // 听感已切到待命流；清预载状态时片段文件与第三播放器一并释放。
     final standbyQuality = _standbyQualityId;
     if (standbyQuality != null) {
-      _audioService.setActualQuality(standbyQuality);
+      _markActualQuality(standbyQuality);
     }
     _clearPreloadState();
 
@@ -996,7 +1003,7 @@ class PlayerCoordinator {
       // crossfade完成后清理；听感已切换为预加载流，实时音质随之更新
       final standbyQuality = _standbyQualityId;
       if (standbyQuality != null) {
-        _audioService.setActualQuality(standbyQuality);
+        _markActualQuality(standbyQuality);
       }
       _clearPreloadState();
       final currentMusic = _playlistService.currentMusic;
@@ -1381,7 +1388,7 @@ class PlayerCoordinator {
         // 更新预加载状态；听感已切换为预加载流，实时音质随之更新
         final standbyQuality = _standbyQualityId;
         if (standbyQuality != null) {
-          _audioService.setActualQuality(standbyQuality);
+          _markActualQuality(standbyQuality);
         }
         _clearPreloadState();
 
@@ -1727,6 +1734,17 @@ class PlayerCoordinator {
   /// 获取播放进度百分比
   double get progressPercentage => _audioService.progressPercentage;
 
+  /// 记录实际命中的流音质；试看流额外触发一次 UI 提示。
+  ///
+  /// 首次播放与 crossfade / 预加载换入都走这里，保证试看曲无论从哪条路径
+  /// 开始出声都会提示一次。
+  void _markActualQuality(String qualityId) {
+    _audioService.setActualQuality(qualityId);
+    if (qualityId == kPreviewQualityId) {
+      chargePreviewNotice.value++;
+    }
+  }
+
   /// 释放资源
   Future<void> dispose() async {
     _cancelPendingPlayIntent();
@@ -1743,6 +1761,7 @@ class PlayerCoordinator {
     _countdownTimer?.cancel();
     pauseAfterCurrentTrack.dispose();
     roamingNotifier.dispose();
+    chargePreviewNotice.dispose();
     // 释放 AutoMix 片段文件并收起第三播放器（best effort）。
     _clearPreloadState();
     await _audioService.dispose();
