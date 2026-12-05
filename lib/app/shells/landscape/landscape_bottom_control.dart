@@ -11,6 +11,7 @@ import 'package:bilimusic/features/player/widgets/landscape_volume_control.dart'
 import 'package:bilimusic/features/player/widgets/playback_buttons.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/features/roam/roam_providers.dart';
+import 'package:bilimusic/features/roam/ui/roam_info_dialog.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/shared/motion/bm_pressable.dart';
 import 'package:bilimusic/shared/motion/motion_tokens.dart';
@@ -85,6 +86,7 @@ class LandscapeBottomControl extends ConsumerWidget {
                           child: FittedBox(
                             fit: BoxFit.scaleDown,
                             child: _buildPlayControls(
+                              context,
                               ref,
                               colors,
                               playMode,
@@ -182,6 +184,7 @@ class LandscapeBottomControl extends ConsumerWidget {
   // ==================== Center Section ====================
 
   Widget _buildPlayControls(
+    BuildContext context,
     WidgetRef ref,
     BmColors colors,
     PlayMode playMode,
@@ -203,8 +206,11 @@ class LandscapeBottomControl extends ConsumerWidget {
           iconSize: smallSize * 0.78,
           iconColor: colors.textSecondary,
           hoverColor: colors.stateHover,
-          // 漫游时底层固定顺序播放，不允许切换
-          onTap: isRoaming ? null : commands.togglePlayMode,
+          semanticLabel: isRoaming ? '漫游设置' : '切换播放模式',
+          // 漫游时底层固定顺序播放；按钮改为「漫游设置」快捷入口
+          onTap: isRoaming
+              ? () => showRoamInfoDialog(context, ref)
+              : commands.togglePlayMode,
         ),
         const SizedBox(width: BmTokens.s3),
         PlaybackControlButton(

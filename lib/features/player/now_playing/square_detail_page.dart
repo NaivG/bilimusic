@@ -17,6 +17,7 @@ import 'package:bilimusic/features/player/widgets/long_audio_timeline.dart';
 import 'package:bilimusic/features/player/widgets/sleep_timer_sheet.dart';
 import 'package:bilimusic/features/lan_sync/lan_sync_providers.dart';
 import 'package:bilimusic/features/lan_sync/ui/sync_panel.dart';
+import 'package:bilimusic/features/roam/roam_providers.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/app/app_providers.dart';
@@ -471,6 +472,8 @@ class SquareDetailPage extends ConsumerWidget {
 
   void _showOptionsSheet(BuildContext context, WidgetRef ref) {
     final longAudio = isLongAudioDuration(duration ?? music.duration);
+    // 漫游中播放模式固定，按钮语义随宿主回调改为「漫游设置」快捷入口。
+    final isRoaming = ref.read(isRoamingProvider);
     showOptionsSheet(
       context,
       dense: true,
@@ -505,7 +508,7 @@ class SquareDetailPage extends ConsumerWidget {
         ),
         SheetAction(
           icon: playModeIcon,
-          label: '切换播放模式',
+          label: isRoaming ? '漫游设置' : '切换播放模式',
           onTap: onTogglePlayMode,
         ),
         if (longAudio)
