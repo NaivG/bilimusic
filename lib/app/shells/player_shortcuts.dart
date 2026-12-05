@@ -8,7 +8,7 @@ import 'package:bilimusic/features/player/models/player_state.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
 
 /// 桌面端全局播放快捷键响应壳。
-/// 
+///
 /// Space 播放 / 暂停，← / → 后退 / 前进 5 秒。
 ///
 /// 壳层始终保留一个焦点节点来接收按键。路由空闲时把焦点收回这里；输入框、
