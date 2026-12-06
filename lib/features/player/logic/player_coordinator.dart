@@ -569,7 +569,7 @@ class PlayerCoordinator {
       debugPrint('[PlayerCoordinator] 没有可用在线流，回退整份下载');
     }
 
-    // 本地流管理器不可用（OHOS / 编译开关关闭）：只能走旧的整份下载。
+    // 本地流管理器不可用（编译开关关闭）：只能走旧的整份下载。
     final audio = await _apiService.getAudioUrl(
       music,
       qualityId: _settingsManager.audioQuality,

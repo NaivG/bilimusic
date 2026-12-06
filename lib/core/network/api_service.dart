@@ -206,7 +206,7 @@ class ApiService {
   /// 3. `/x/player/playurl` 拿 DASH 流，只返回 `baseUrl` 与 `size`。
   ///
   /// 在线音频由 `PlayerCoordinator` 统一交给 `AudioStreamManager` 分段缓冲；
-  /// 只有管理器不可用（OHOS / 编译开关关闭）或显式离线下载时才走
+  /// 只有管理器不可用（编译开关关闭）或显式离线下载时才走
   /// [getAudioUrl] 整份下载。充电专属未解锁时没有 DASH，只返回一段试看
   /// MP4，本地下载后按 `qualityId == kPreviewQualityId` 返回。
   ///

@@ -89,15 +89,10 @@ final apiServiceProvider = Provider<ApiService>((ref) {
 
 /// 音频分段缓冲管理器：持有 loopback HTTP 端点与分片任务表。
 ///
-/// 在线音频（含短音频）统一走这里；OHOS 上 loopback `HttpServer` 尚未
-/// 验证，先不启用，播放链路会回退 `getAudioUrl` 整份下载。
+/// 在线音频（含短音频）统一走这里。
 final audioStreamManagerProvider = Provider<AudioStreamManager?>((ref) {
   if (!kAudioStreamPlaybackEnabled) {
     debugPrint('[app_providers] 本地流播放已由编译开关关闭');
-    return null;
-  }
-  if (PlatformHelper.isOhos) {
-    debugPrint('[app_providers] OHOS 暂不启用本地流端点，音频回退整份下载');
     return null;
   }
 
@@ -331,7 +326,7 @@ final playerCoordinatorProvider = Provider<PlayerCoordinator>((ref) {
     notificationService: ref.watch(notificationServiceProvider),
     apiService: ref.watch(apiServiceProvider),
     roamingService: ref.watch(roamingServiceProvider),
-    // 音频分段缓冲；null 表示开关关闭 / 平台暂不支持，播放走整份下载。
+    // 音频分段缓冲；null 表示编译开关关闭，播放走整份下载。
     audioStreamManager: ref.watch(audioStreamManagerProvider),
     // 自动规划过渡点；服务内部算不出来时 PlayerCoordinator 回退固定 crossfade。
     automix: ref.watch(automixServiceProvider),
