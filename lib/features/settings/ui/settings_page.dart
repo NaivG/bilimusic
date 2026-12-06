@@ -287,8 +287,10 @@ class SettingsPage extends ConsumerWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('AutoMix 仍是 Beta 功能，过渡点识别与片段生成可能存在问题。'
-                 '分析在本机后台进行，会间歇性占用 CPU，可能带来发热、耗电或卡顿。'),
+            Text(
+              'AutoMix 仍是 Beta 功能，过渡点识别与片段生成可能存在问题。'
+              '分析在本机后台进行，会间歇性占用 CPU，可能带来发热、耗电或卡顿。',
+            ),
           ],
         ),
         actions: [
