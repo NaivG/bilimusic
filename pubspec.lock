@@ -283,7 +283,7 @@ packages:
     description:
       path: "."
       ref: HEAD
-      resolved-ref: "093f7ba937345a1d706d4a63913c625a52f73e64"
+      resolved-ref: "5190ac17d910260a139cc7d26d02cf442b8a8235"
       url: "https://github.com/NaivG/desktop_lyrics.git"
     source: git
     version: "0.1.1"
