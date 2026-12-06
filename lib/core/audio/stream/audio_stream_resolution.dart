@@ -1,8 +1,7 @@
 /// 播放源的解析结果：本地文件或待分段的在线流。
 ///
-/// `ApiService.resolveStream` 只负责决定「从哪儿播」，不负责下载；长音频的
-/// 在线流交给 `AudioStreamManager`，离线 / 临时缓存与充电试看仍然直接返回
-/// 本地文件路径。
+/// `ApiService.resolveStream` 只负责决定「从哪儿播」，不负责下载；在线流交给
+/// `AudioStreamManager`，离线 / 临时缓存与充电试看仍然直接返回本地文件路径。
 library;
 
 /// 一首曲目在某一音质下的可播放源。

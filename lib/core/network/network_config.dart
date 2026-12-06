@@ -119,6 +119,18 @@ class NetworkConfig {
     return headers;
   }
 
+  /// 媒体 CDN（音频 / 视频 / 试看片段）的请求头：UA / Referer + **全量** Cookie。
+  ///
+  /// B 站音频 CDN 正常不校验认证，但 CDN 未命中回源主服务器时会检查
+  /// header + cookie。我们无法预知哪次请求会回源，所以每次都带全量 Cookie；
+  /// CDN 命中的请求多带一份无害。
+  static Map<String, String> mediaHeaders(Uri uri) {
+    final headers = baseHeaders(forUri: uri, accept: '*/*');
+    final cookie = _cookieJar.allCookieHeader;
+    if (cookie != null && cookie.isNotEmpty) headers['Cookie'] = cookie;
+    return headers;
+  }
+
   /// 给「不区分目标域名」的调用方用的一套固定请求头：封面 / 头像 / 歌单图等
   /// `cached_network_image` 的 `httpHeaders`。
   ///

@@ -48,7 +48,7 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
   String _streamCacheSize = '计算中...';
   String _totalCacheSize = '计算中...';
 
-  /// 长音频分片缓存是否在当前平台 / 开关下启用。
+  /// 音频分片缓存是否在当前平台 / 开关下启用。
   bool _hasStreamCache = false;
 
   /// 清空歌词缓存进行中（避免连点重复清空 + 重新搜索）。
@@ -305,7 +305,7 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
                       if (_hasStreamCache) ...[
                         _buildDivider(),
                         _buildInfoRow(
-                          '长音频缓冲',
+                          '音频缓冲',
                           '$_streamCacheSize / '
                               '${_formatBytes(AudioStreamCacheBudget.limitForMusicBudget(CacheBudget.mbToBytes(settings.musicCacheLimitMb)), 0)}',
                         ),
@@ -530,7 +530,7 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
   }
 
   void _clearCache() async {
-    final confirm = await _confirm('清除缓存', '确定要清除所有缓存吗？这将包括图片、音乐、歌词与长音频缓冲数据。');
+    final confirm = await _confirm('清除缓存', '确定要清除所有缓存吗？这将包括图片、音乐、歌词与音频缓冲数据。');
 
     if (confirm) {
       try {

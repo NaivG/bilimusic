@@ -1,7 +1,8 @@
-/// 长音频分段缓冲的灰度开关。
+/// 音频分段缓冲的总开关。
 ///
-/// M3 只对长音频（15 分钟及以上）启用；短音频仍走原有的
-/// 整份下载路径。需要整体回退时用：
+/// 在线播放（含短音频）统一走 `AudioStreamManager`；关闭后回退旧的
+/// `getAudioUrl` 整份下载。OHOS 等验证不了 loopback `HttpServer` 的平台也
+/// 走这条回退。需要整体回退时用：
 ///
 /// ```text
 /// flutter run --dart-define=BILIMUSIC_AUDIO_STREAM=false

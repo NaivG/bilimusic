@@ -397,8 +397,9 @@ class OfflineCacheService extends ChangeNotifier {
 
   /// 下载并写入离线目录，成功后记入 `downloads` 表。
   ///
-  /// [audioUrl] 应带 B 站签名的 `range` 查询参数（直接把 `baseUrl` 透传即可），
-  /// 请求头必须带 Referer/UA，否则 CDN 会返回 403。
+  /// [audioUrl] 应带 B 站签名的 `range` 查询参数（直接把 `baseUrl` 透传即可）；
+  /// 请求头统一走 `NetworkConfig.mediaHeaders`（UA / Referer / 全量 Cookie），
+  /// 否则 CDN 回源时会返回 403。
   ///
   /// [onProgress] 可选，用于调用方自己的进度展示；服务内部的 [progress] 快照
   /// 会自动维护（UI 可 watch 本 ChangeNotifier）。
@@ -446,10 +447,8 @@ class OfflineCacheService extends ChangeNotifier {
 
     try {
       final request = http.Request('GET', Uri.parse(audioUrl));
-      request.headers.addAll({
-        'User-Agent': NetworkConfig.userAgent,
-        'Referer': 'https://www.bilibili.com',
-      });
+      // CDN 未命中回源时会校验 header + cookie；统一带全量 Cookie。
+      request.headers.addAll(NetworkConfig.mediaHeaders(Uri.parse(audioUrl)));
       final response = await _http.send(request);
       if (response.statusCode != 200) {
         throw HttpException('HTTP ${response.statusCode}', uri: request.url);

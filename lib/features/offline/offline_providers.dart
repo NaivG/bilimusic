@@ -160,12 +160,17 @@ class OfflineTracksNotifier extends AsyncNotifier<List<OfflineTrack>> {
       throw StateError('该曲目正在下载中');
     }
 
-    AudioStreamSession? session;
+    AudioStreamDownload? download;
     StreamSubscription<AudioStreamTaskSnapshot>? snapshots;
     try {
       try {
-        session = await manager.open(music: music, resolution: resolution);
-        final task = session.task;
+        // 离线下载不需要 loopback 地址：直接用不发布的下载句柄，连端口
+        // 绑定失败都不影响。
+        download = await manager.acquireDownload(
+          music: music,
+          resolution: resolution,
+        );
+        final task = download.task;
         snapshots = task.snapshots.listen((snapshot) {
           svc.reportStreamingProgress(
             music: music,
@@ -182,24 +187,24 @@ class OfflineTracksNotifier extends AsyncNotifier<List<OfflineTrack>> {
         await task.ensureComplete();
       } on Object catch (error) {
         debugPrint('[Offline] 分段流下载失败，回退整份下载 ${music.title}: $error');
-        await session?.release();
-        session = null;
+        await download?.release();
+        download = null;
         return null;
       }
 
       final saved = await svc.persistFromStream(
         music: music,
-        source: session.task.readAllBytes(),
+        source: download.task.readAllBytes(),
         qualityId: resolution.qualityId,
       );
       // 离线目录已经拿到完整文件：释放时直接删分片，不再转正到音乐缓存。
-      await session.markExternallySaved();
+      await download.markExternallySaved();
       ref.invalidateSelf();
       if (saved != null) return saved;
       throw StateError('落盘失败，请检查离线目录是否可写');
     } finally {
       await snapshots?.cancel();
-      if (session != null) await session.release();
+      if (download != null) await download.release();
       svc.finishStreamingDownload(music);
     }
   }

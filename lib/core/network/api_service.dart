@@ -205,9 +205,10 @@ class ApiService {
   /// 2. 临时缓存（flutter_cache_manager，滚动回收）：命中即返回；
   /// 3. `/x/player/playurl` 拿 DASH 流，只返回 `baseUrl` 与 `size`。
   ///
-  /// 长音频的在线流由 `PlayerCoordinator` 交给 `AudioStreamManager` 分段缓冲；
-  /// 短音频仍然走 [getAudioUrl] 整份下载。充电专属未解锁时没有 DASH，只返回
-  /// 一段试看 MP4，本地下载后按 `qualityId == kPreviewQualityId` 返回。
+  /// 在线音频由 `PlayerCoordinator` 统一交给 `AudioStreamManager` 分段缓冲；
+  /// 只有管理器不可用（OHOS / 编译开关关闭）或显式离线下载时才走
+  /// [getAudioUrl] 整份下载。充电专属未解锁时没有 DASH，只返回一段试看
+  /// MP4，本地下载后按 `qualityId == kPreviewQualityId` 返回。
   ///
   /// [qualityId] 为 B 站音质代码：30216=64K / 30232=132K / 30280=192K /
   /// 30250=杜比全景声 / 30251=Hi-Res 无损（后两者需大会员账号）。
@@ -348,8 +349,9 @@ class ApiService {
   /// 在线挑选时是回退后真正命中的那一档，缓存命中时即请求音质（缓存 key 按请求音质区分），
   /// 离线命中时是**落盘时的实际音质**，失败时为空串。
   ///
-  /// 失败返回 `path: ''`。长音频播放不再走这里，而是由 [resolveStream] +
-  /// `AudioStreamManager` 边下边播；这里保留给短音频和整份下载回退。
+  /// 失败返回 `path: ''`。在线播放不再走这里，而是由 [resolveStream] +
+  /// `AudioStreamManager` 边下边播；这里保留给管理器不可用时的兜底、
+  /// 离线下载和充电试看。
   Future<({String path, String qualityId})> getAudioUrl(
     Music music, {
     String qualityId = '30280',
@@ -369,10 +371,8 @@ class ApiService {
       final file = await _musicCache.downloadFile(
         resolved.url,
         key: cacheKey,
-        authHeaders: {
-          'User-Agent': NetworkConfig.userAgent,
-          'Referer': 'https://www.bilibili.com',
-        },
+        // 音频 CDN 正常无认证，但未命中回源时会检查 Cookie；统一带全量。
+        authHeaders: NetworkConfig.mediaHeaders(Uri.parse(resolved.url)),
       );
       return (path: file.file.path, qualityId: resolved.qualityId);
     } on BiliException catch (e) {
@@ -435,10 +435,7 @@ class ApiService {
     final file = await _musicCache.downloadFile(
       audioUrl,
       key: previewKey,
-      authHeaders: {
-        'User-Agent': NetworkConfig.userAgent,
-        'Referer': 'https://www.bilibili.com',
-      },
+      authHeaders: NetworkConfig.mediaHeaders(Uri.parse(audioUrl)),
     );
     debugPrint('[ApiService] getAudioUrl(${music.id}): 充电专属，播放试看片段');
     return (path: file.file.path, qualityId: kPreviewQualityId);

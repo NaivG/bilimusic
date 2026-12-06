@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -55,6 +56,7 @@ void main() {
 
   AudioStreamManager makeManager({
     Future<bool> Function(String key, Stream<List<int>> bytes)? adopt,
+    Future<String?> Function(String key, Stream<List<int>> bytes)? materialize,
   }) {
     return AudioStreamManager(
       urlResolver: (music, qualityId, cid) async => cdn.uri.toString(),
@@ -62,6 +64,7 @@ void main() {
       chunkSize: 64 * 1024,
       // 默认不转正：保留分片，验证切歌后能续传。
       adoptToCache: adopt ?? (key, stream) async => false,
+      materializeToCache: materialize,
       log: (_) {},
     );
   }
@@ -113,6 +116,87 @@ void main() {
     expect(cdn.requests.length, requestsBefore);
 
     await again.release();
+  });
+
+  test('acquireDownload 等整首完成并给出本地文件，release 后删除分片', () async {
+    final materialized = <String, Uint8List>{};
+    final downloading = makeManager(
+      materialize: (key, stream) async {
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in stream) {
+          builder.add(chunk);
+        }
+        materialized[key] = builder.takeBytes();
+        final file = File(p.join(root.path, '$key.m4a'));
+        await file.writeAsBytes(materialized[key]!);
+        return file.path;
+      },
+    );
+    final music = _music();
+    final key = AudioStreamManager.cacheKeyFor(music, resolution);
+
+    try {
+      final download = await downloading.acquireDownload(
+        music: music,
+        resolution: resolution,
+      );
+      final path = await download.materialize();
+
+      expect(path, isNotNull);
+      expect(materialized[key], bytes);
+      expect(await File(path!).readAsBytes(), bytes);
+
+      await download.release();
+      expect(Directory(p.join(root.path, key)).existsSync(), isFalse);
+    } finally {
+      await downloading.dispose();
+    }
+  });
+
+  test('materialize 导出期间 release 会等导出结束再删分片', () async {
+    final gate = Completer<void>();
+    final started = Completer<void>();
+    final materialized = <String, Uint8List>{};
+    final downloading = makeManager(
+      materialize: (key, stream) async {
+        started.complete();
+        await gate.future;
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in stream) {
+          builder.add(chunk);
+        }
+        materialized[key] = builder.takeBytes();
+        final file = File(p.join(root.path, '$key.m4a'));
+        await file.writeAsBytes(materialized[key]!);
+        return file.path;
+      },
+    );
+    final music = _music();
+    final key = AudioStreamManager.cacheKeyFor(music, resolution);
+
+    try {
+      final download = await downloading.acquireDownload(
+        music: music,
+        resolution: resolution,
+      );
+      final materializing = download.materialize();
+      await started.future;
+
+      var released = false;
+      final release = download.release().then((_) => released = true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(released, isFalse, reason: '导出还没结束，不能先删分片');
+
+      gate.complete();
+      final path = await materializing;
+      await release;
+
+      expect(path, isNotNull);
+      expect(materialized[key], bytes);
+      expect(Directory(p.join(root.path, key)).existsSync(), isFalse);
+    } finally {
+      await downloading.dispose();
+    }
   });
 
   test('同一首歌并发打开共享 task，逐个 release 不影响另一个 token', () async {

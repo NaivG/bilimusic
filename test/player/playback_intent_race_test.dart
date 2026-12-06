@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:bilimusic/core/audio/stream/audio_stream_manager.dart';
 import 'package:bilimusic/core/audio/stream/audio_stream_resolution.dart';
+import 'package:bilimusic/core/audio/stream/local_audio_server.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
 import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/domain/artist.dart';
@@ -23,12 +24,12 @@ import 'package:bilimusic/features/roam/roaming_service.dart';
 import 'package:bilimusic/features/settings/settings_manager.dart';
 
 import '../audio_stream/support/fake_cdn_server.dart';
+import '../audio_stream/support/fake_range_fetcher.dart';
 
 /// 只记录「谁被交给了播放器」，不建 libmpv。
 class _FakeDualAudioService extends DualAudioService {
   final ValueNotifier<PlayMode> _mode = ValueNotifier(PlayMode.sequential);
   final List<String> played = [];
-  final List<({String url, Map<String, String> headers})> networkPlayed = [];
 
   @override
   ValueNotifier<PlayMode> get playMode => _mode;
@@ -62,15 +63,6 @@ class _FakeDualAudioService extends DualAudioService {
 
   @override
   Future<void> playActive(String url) async {
-    played.add(url);
-  }
-
-  @override
-  Future<void> playActiveNetwork(
-    String url, {
-    Map<String, String> headers = const <String, String>{},
-  }) async {
-    networkPlayed.add((url: url, headers: headers));
     played.add(url);
   }
 
@@ -395,62 +387,70 @@ void main() {
     await coordinator.dispose();
   });
 
-  test('长音频走本地流任务，播放器拿到 loopback URL', () async {
-    final bytes = Uint8List.fromList(
-      List<int>.generate(400 * 1024, (i) => i % 251),
-    );
-    final cdn = FakeCdnServer(bytes, bodyChunkSize: 16 * 1024);
-    await cdn.start();
-    final root = await Directory.systemTemp.createTemp('coordinator_stream');
-    final manager = AudioStreamManager(
-      urlResolver: (music, qualityId, cid) async => cdn.uri.toString(),
-      directoryProvider: () async => root,
-      chunkSize: 64 * 1024,
-      log: (_) {},
-    );
-
-    final music = _music('BVlong')
-        .copyWith(duration: const Duration(minutes: 20));
-    final playlist = _FakePlaylistService([music], 0);
-    final audio = _FakeDualAudioService();
-    final api = _FakeApiService()
-      ..streamResolution = AudioStreamResolution.remote(
-        url: cdn.uri.toString(),
-        qualityId: '30280',
-        cid: music.cid,
-        size: bytes.length,
+  test('短音频与长音频都走本地流任务，播放器拿到 loopback URL', () async {
+    for (final minutes in [3, 20]) {
+      final bytes = Uint8List.fromList(
+        List<int>.generate(400 * 1024, (i) => i % 251),
+      );
+      final cdn = FakeCdnServer(bytes, bodyChunkSize: 16 * 1024);
+      await cdn.start();
+      final root = await Directory.systemTemp.createTemp('coordinator_stream');
+      final manager = AudioStreamManager(
+        urlResolver: (music, qualityId, cid) async => cdn.uri.toString(),
+        directoryProvider: () async => root,
+        chunkSize: 64 * 1024,
+        log: (_) {},
       );
 
-    final coordinator = PlayerCoordinator(
-      audioService: audio,
-      audioEffectsService: AudioEffectsService(),
-      settingsManager: SettingsManager(),
-      playlistService: playlist,
-      notificationService: NotificationService(),
-      apiService: api,
-      roamingService: RoamingService(
-        client: BiliClient(),
+      final music = _music('BVstream$minutes')
+          .copyWith(duration: Duration(minutes: minutes));
+      final playlist = _FakePlaylistService([music], 0);
+      final audio = _FakeDualAudioService();
+      final api = _FakeApiService()
+        ..streamResolution = AudioStreamResolution.remote(
+          url: cdn.uri.toString(),
+          qualityId: '30280',
+          cid: music.cid,
+          size: bytes.length,
+        );
+
+      final coordinator = PlayerCoordinator(
+        audioService: audio,
+        audioEffectsService: AudioEffectsService(),
+        settingsManager: SettingsManager(),
         playlistService: playlist,
-      ),
-      audioStreamManager: manager,
-    );
+        notificationService: NotificationService(),
+        apiService: api,
+        roamingService: RoamingService(
+          client: BiliClient(),
+          playlistService: playlist,
+        ),
+        audioStreamManager: manager,
+      );
 
-    try {
-      await coordinator.playAtIndex(0);
+      try {
+        await coordinator.playAtIndex(0);
 
-      expect(api.resolveStreamCalls, 1);
-      expect(api.pending, isEmpty, reason: '长音频不该走整份下载');
-      expect(audio.played, hasLength(1));
-      expect(audio.played.single, startsWith('http://127.0.0.1:'));
-    } finally {
-      await coordinator.dispose();
-      await manager.dispose();
-      await cdn.close();
-      if (root.existsSync()) await root.delete(recursive: true);
+        expect(api.resolveStreamCalls, 1);
+        expect(api.pending, isEmpty, reason: '$minutes 分钟音频不该走整份下载');
+        expect(audio.played, hasLength(1));
+        expect(audio.played.single, startsWith('http://127.0.0.1:'));
+      } finally {
+        await coordinator.dispose();
+        await manager.dispose();
+        await cdn.close();
+        if (root.existsSync()) await root.delete(recursive: true);
+      }
     }
   });
 
-  test('本地流任务起不来时回退 direct URL，并携带 UA / Referer', () async {
+  test('本地流端点起不来时，用同一任务整份缓存后播放本地文件', () async {
+    final root = await Directory.systemTemp.createTemp('audio_fallback');
+    final payload = Uint8List.fromList(
+      List<int>.generate(300 * 1024, (i) => i % 251),
+    );
+    final fetcher = FakeRangeFetcher(payload, blockSize: 16 * 1024);
+
     final music = _music('BVfallback')
         .copyWith(duration: const Duration(minutes: 20));
     final playlist = _FakePlaylistService([music], 0);
@@ -460,12 +460,22 @@ void main() {
         url: 'https://cdn.example.com/audio.m4s',
         qualityId: '30280',
         cid: music.cid,
-        size: 1024,
+        size: payload.length,
       );
+    // 已关闭的服务器 publish 必然失败，模拟端口起不来。
+    final brokenServer = LocalAudioServer(log: (_) {});
+    await brokenServer.close();
     final manager = AudioStreamManager(
       urlResolver: (music, qualityId, cid) async =>
           'https://cdn.example.com/refreshed.m4s',
-      directoryProvider: () async => throw StateError('磁盘不可用'),
+      directoryProvider: () async => root,
+      server: brokenServer,
+      fetcherFactory: () => fetcher,
+      materializeToCache: (key, bytes) async {
+        final file = File('${root.path}${Platform.pathSeparator}$key.m4a');
+        await bytes.pipe(file.openWrite());
+        return file.path;
+      },
       log: (_) {},
     );
 
@@ -487,15 +497,15 @@ void main() {
       await coordinator.playAtIndex(0);
 
       expect(api.resolveStreamCalls, 1);
-      expect(api.pending, isEmpty, reason: 'direct URL 成功时不该整份下载');
-      expect(audio.played, ['https://cdn.example.com/audio.m4s']);
-      expect(audio.networkPlayed, hasLength(1));
-      final headers = audio.networkPlayed.single.headers;
-      expect(headers['Referer'], 'https://www.bilibili.com');
-      expect(headers['User-Agent'], isNotEmpty);
+      expect(api.pending, isEmpty, reason: '端口失败后不该再走旧下载器');
+      expect(audio.played, hasLength(1));
+      expect(audio.played.single, endsWith('.m4a'));
+      expect(audio.played.single, isNot(startsWith('http')));
+      expect(await File(audio.played.single).readAsBytes(), payload);
     } finally {
       await coordinator.dispose();
       await manager.dispose();
+      if (root.existsSync()) await root.delete(recursive: true);
     }
   });
 }

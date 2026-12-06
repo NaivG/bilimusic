@@ -198,7 +198,7 @@ class SizeBoundedCacheManager extends CacheManager {
   ///
   /// 长音频分段任务用这个入口：分片顺序读出、只写一次缓存文件，然后走
   /// 与下载相同的预算记账，避免“先拼临时文件、再 putFileStream”两次拷贝。
-  Future<void> putExternalStream(
+  Future<io.File> putExternalStream(
     String key,
     Stream<List<int>> source, {
     String fileExtension = 'm4a',
@@ -212,6 +212,7 @@ class SizeBoundedCacheManager extends CacheManager {
       maxAge: maxAge,
     );
     _noteWrite(file.path);
+    return file;
   }
 
   @override
