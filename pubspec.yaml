@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.12.0+360
+version: 1.12.1+390
 
 environment:
   sdk: ^3.13.0
@@ -41,7 +41,9 @@ dependencies:
   shared_preferences: ^2.5.3
   sqflite: ^2.4.2+1
   sqflite_common_ffi: ^2.4.0+3 # for Windows and Linux
-  flutter_riverpod: ^3.3.2
+  # Riverpod
+  # 暂时不升级到3.5.0（引入了material_ui和cupertino_ui），ohos-flutter没适配导致platform枚举原地爆炸
+  flutter_riverpod: 3.4.3
   http: ^1.5.0
   mpv_audio_kit: ^0.4.6
   audio_service: ^0.18.18
@@ -68,6 +70,10 @@ dependencies:
   audio_session: ^0.2.2
   rxdart: ^0.28.0
   flutter_lyric: ^4.1.0 # Apple Music 式切句 / 逐字动效 / 倒计时圆点
+  # 桌面悬浮歌词
+  desktop_lyrics:
+    git:
+      url: https://github.com/NaivG/desktop_lyrics.git
   dart_tui: ^2.0.0 # TUI 客户端,不参与 App UI
   ffi: ^2.2.0 # TUI 的 libmpv FFI 封装使用
   window_manager: ^0.4.3
@@ -83,10 +89,14 @@ dependencies:
       url: https://github.com/NaivG/lyrics_now.git
   snownlp: # 中文 NLP（分词/停用词/TextRank），音乐画像与推荐重排用
     git:
-      url: https://github.com/NaivG/snownlp.git
+      url: https://github.com/NaivG/snownlp.git # this should get latest 1.3.0 preformance update
   stop_watch_timer: ^3.2.2
   archive: ^4.2.0
-  flutter_app_update: ^3.2.4
+  # 上游 3.2.4 的 Swift Package Manager 支持不可用，使用 fork 的修复分支。
+  flutter_app_update:
+    git:
+      url: https://github.com/NaivG/flutter_app_update.git
+      ref: fix/spm-package-layout
   permission_handler: ^11.4.0
   jni: ^1.0.3 # for arm64 global_jni_env build fix (dart-lang/native#3498)
   tray_manager: ^0.7.0
@@ -103,6 +113,11 @@ dependencies:
   # 见 packages/mpv_audio_kit_ohos/README.md。
   mpv_audio_kit_ohos:
     path: packages/mpv_audio_kit_ohos
+
+  # AutoMix 引擎（纯 Dart：分析 + 配对规划 + EQ 过渡片段渲染）。
+  # 解码交给 libmpv 的 ao=pcm，见 packages/dart_automix/README.md。
+  dart_automix:
+    path: packages/dart_automix
 
   # audio_service 的 OHOS 平台实现。
   # 见 packages/audio_service_ohos/README.md。
@@ -162,16 +177,13 @@ dependency_overrides:
 # The following section is specific to Flutter packages.
 flutter:
 
-  # 临时禁用 Swift Package Manager：flutter_app_update 插件的 iOS 目录结构
-  # （嵌套的 ios/flutter_app_update/ + 仅 podspec、无 Package.swift）无法被
-  # Xcode 的 SPM resolver 识别，会在 SPM 集成阶段直接失败。
-  # 关闭 SPM 后回退到 CocoaPods：flutter_app_update 用 podspec 注册，链路通；
-  # 其它 iOS 插件也都提供 podspec，CocoaPods 链路不受影响。
-  # **NOTE**: CocoaPods 注册表 2026-12-02 只读、后续会禁止禁用 SPM——届时要么把
-  # flutter_app_update 换成支持 SPM 的等价物，要么用 path 覆盖一份裁掉 iOS 的本地
-  # 分支再开回这个开关。
+  # Swift Package Manager 已开回：flutter_app_update 走 fork 的修复分支
+  # （见 dependencies 里的 git 依赖），SPM 能正常解析。
+  # 仍有少数 iOS 插件只有 podspec（gt3_flutter_plugin / irondash_engine_context /
+  # super_native_extensions），它们继续走 CocoaPods，Flutter 会在 macOS 上按需生成
+  # ios/Podfile；其余 iOS 插件都自带 Package.swift。
   config:
-    enable-swift-package-manager: false
+    enable-swift-package-manager: true
 
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in

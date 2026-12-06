@@ -358,6 +358,361 @@ class _BmPageSwitcherState extends State<BmPageSwitcher>
   }
 }
 
+/// 保留式页面栈中的一帧。
+class BmPageStackEntry {
+  const BmPageStackEntry({required this.pageKey, required this.child});
+
+  /// 这一帧的稳定身份。key 不变时，无论 widget 实例换多少次，
+  /// Flutter 都会复用同一棵 Element 与 State。
+  final Key pageKey;
+
+  /// 这一帧的内容。
+  final Widget child;
+}
+
+/// 保留式页面栈：栈内每一帧都留在 Element 树上，只有当前页参与布局 /
+/// 绘制；被压住的页面用 [Offstage] 冻结（不布局、不绘制、ticker 停走），
+/// 返回时原样恢复 State、滚动位置与已加载数据。
+class BmPageStack extends StatefulWidget {
+  const BmPageStack({
+    super.key,
+    required this.pages,
+    this.kind = BmPageTransitionKind.tab,
+    this.direction = 1,
+  });
+
+  /// 从栈底到栈顶排列的页面帧。
+  final List<BmPageStackEntry> pages;
+
+  /// 本次栈变化的类型。
+  final BmPageTransitionKind kind;
+
+  /// +1 进入更深一层 / -1 返回。
+  final int direction;
+
+  @override
+  State<BmPageStack> createState() => _BmPageStackState();
+}
+
+class _BmPageStackState extends State<BmPageStack>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  /// 仍留在树上的页面（key → 最近一次构建的 widget）。
+  /// 已出栈但还在退场动画里的页面也在这里，动画结束后清理。
+  final Map<Key, Widget> _pages = <Key, Widget>{};
+
+  /// 当前栈（从底到顶）的绘制顺序。
+  List<Key> _order = const <Key>[];
+
+  Key? _currentKey;
+  Key? _previousKey;
+
+  BmPageTransitionKind _kind = BmPageTransitionKind.tab;
+  int _direction = 1;
+  bool _reduceMotion = false;
+  Curve _curve = BmMotion.standard;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: BmMotion.large,
+      value: 1,
+    )..addStatusListener(_onStatus);
+    _order = [for (final entry in widget.pages) entry.pageKey];
+    for (final entry in widget.pages) {
+      _pages[entry.pageKey] = entry.child;
+    }
+    _currentKey = _order.isEmpty ? null : _order.last;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = reduceMotionOf(context);
+  }
+
+  @override
+  void didUpdateWidget(covariant BmPageStack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final previousCurrent = _currentKey;
+    final nextOrder = <Key>[for (final entry in widget.pages) entry.pageKey];
+    for (final entry in widget.pages) {
+      _pages[entry.pageKey] = entry.child;
+    }
+    _order = nextOrder;
+    final nextCurrent = nextOrder.isEmpty ? null : nextOrder.last;
+
+    if (nextCurrent != previousCurrent) {
+      _previousKey = previousCurrent;
+      _kind = widget.kind;
+      _direction = widget.direction;
+      _currentKey = nextCurrent;
+      _prune();
+      _startTransition();
+    } else {
+      _currentKey = nextCurrent;
+      _prune();
+    }
+  }
+
+  /// 丢掉既不在当前栈里、也不是正在退场的那一页。
+  void _prune() {
+    final keep = _order.toSet();
+    final outgoing = _previousKey;
+    _pages.removeWhere((key, _) => !keep.contains(key) && key != outgoing);
+  }
+
+  void _startTransition() {
+    if (_previousKey == null || _currentKey == null) return;
+    _controller.stop();
+
+    if (_reduceMotion) {
+      _curve = BmMotion.linear;
+      _controller.duration = BmMotion.small;
+      _controller.forward(from: 0);
+      return;
+    }
+
+    switch (_kind) {
+      case BmPageTransitionKind.push:
+      case BmPageTransitionKind.pop:
+        _curve = SpringCurve.page();
+        _controller.duration = BmMotion.pageMax;
+      case BmPageTransitionKind.tab:
+        _curve = BmMotion.standard;
+        _controller.duration = BmMotion.large;
+      case BmPageTransitionKind.replace:
+        _curve = BmMotion.standard;
+        _controller.duration = BmMotion.medium;
+    }
+    _controller.forward(from: 0);
+  }
+
+  void _onStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed) return;
+    if (!mounted) return;
+    if (_controller.value != 1) _controller.value = 1;
+    if (_previousKey == null) return;
+    setState(() {
+      _previousKey = null;
+      _prune();
+    });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.bmColors;
+    final previous = _previousKey;
+    final current = _currentKey;
+    final animating = previous != null && current != null;
+
+    return ClipRect(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          final geometry = _geometry(_easedProgress(_controller.value));
+          final uncovered = animating ? _uncoveredBand(geometry) : null;
+
+          Widget buildLayer(Key key, {required bool outgoing}) {
+            final child = _pages[key];
+            if (child == null) return const SizedBox.shrink();
+
+            final isCurrent = key == current;
+            final visible = isCurrent || outgoing;
+            final offset = outgoing
+                ? geometry.outgoing
+                : (isCurrent ? geometry.incoming : Offset.zero);
+            final opacity = outgoing
+                ? geometry.outgoingOpacity
+                : (isCurrent ? geometry.incomingOpacity : 1.0);
+            final dim = outgoing ? geometry.dim : 0.0;
+
+            Rect? band;
+            if (animating && !_reduceMotion) {
+              if (_kind == BmPageTransitionKind.push && outgoing) {
+                band = uncovered;
+              }
+              if (_kind == BmPageTransitionKind.pop && isCurrent) {
+                band = uncovered;
+              }
+            }
+
+            return _buildLayer(
+              key,
+              child: child,
+              visible: visible,
+              interactive: isCurrent,
+              offset: offset,
+              opacity: opacity,
+              dimOpacity: dim,
+              colors: colors,
+              visibleBand: band,
+            );
+          }
+
+          final children = <Widget>[];
+          if (!animating) {
+            for (final key in _order) {
+              children.add(buildLayer(key, outgoing: false));
+            }
+          } else if (_kind == BmPageTransitionKind.pop) {
+            for (final key in _order) {
+              if (key == previous) continue;
+              children.add(buildLayer(key, outgoing: false));
+            }
+            children.add(buildLayer(previous, outgoing: true));
+          } else {
+            for (final key in _order) {
+              if (key == current || key == previous) continue;
+              children.add(buildLayer(key, outgoing: false));
+            }
+            children.add(buildLayer(previous, outgoing: true));
+            children.add(buildLayer(current, outgoing: false));
+          }
+
+          return Stack(
+            key: const Key('bm-page-stack'),
+            fit: StackFit.expand,
+            children: children,
+          );
+        },
+      ),
+    );
+  }
+
+  /// push / pop 由 [SpringCurve] 完成缓动；tab / replace 用标准曲线；
+  /// reduce motion 下退化为线性淡出。
+  double _easedProgress(double raw) => _curve.transform(raw);
+
+  _BmPageGeometry _geometry(double t) {
+    final d = _direction.toDouble();
+    if (_reduceMotion) {
+      return _BmPageGeometry(
+        incoming: Offset.zero,
+        outgoing: Offset.zero,
+        incomingOpacity: t,
+        outgoingOpacity: 1 - t,
+        dim: 0,
+      );
+    }
+
+    switch (_kind) {
+      case BmPageTransitionKind.tab:
+        return _BmPageGeometry(
+          incoming: Offset(0.04 * d * (1 - t), 0),
+          outgoing: Offset(-0.02 * d * t, 0),
+          incomingOpacity: t,
+          outgoingOpacity: 1 - t,
+          dim: 0,
+        );
+      case BmPageTransitionKind.push:
+        return _BmPageGeometry(
+          incoming: Offset(d * (1 - t), 0),
+          outgoing: Offset(-0.3 * d * t, 0),
+          incomingOpacity: 1,
+          outgoingOpacity: 1,
+          dim: t,
+        );
+      case BmPageTransitionKind.pop:
+        return _BmPageGeometry(
+          incoming: Offset(0.3 * d * (1 - t), 0),
+          outgoing: Offset(-d * t, 0),
+          incomingOpacity: 1,
+          outgoingOpacity: 1,
+          dim: t,
+        );
+      case BmPageTransitionKind.replace:
+        return _BmPageGeometry(
+          incoming: Offset.zero,
+          outgoing: Offset.zero,
+          incomingOpacity: t,
+          outgoingOpacity: 1 - t,
+          dim: 0,
+        );
+    }
+  }
+
+  /// 下层页面在过渡中的可见带（按页面宽归一，纵向铺满）。
+  Rect? _uncoveredBand(_BmPageGeometry geometry) {
+    if (_reduceMotion) return null;
+    final double? topDx = switch (_kind) {
+      BmPageTransitionKind.push => geometry.incoming.dx,
+      BmPageTransitionKind.pop => geometry.outgoing.dx,
+      BmPageTransitionKind.tab || BmPageTransitionKind.replace => null,
+    };
+    if (topDx == null) return null;
+    if (topDx >= 0) {
+      return Rect.fromLTRB(0, 0, topDx.clamp(0.0, 1.0).toDouble(), 1);
+    }
+    return Rect.fromLTRB((1 + topDx).clamp(0.0, 1.0).toDouble(), 0, 1, 1);
+  }
+
+  Widget _buildLayer(
+    Key key, {
+    required Widget child,
+    required bool visible,
+    required bool interactive,
+    required Offset offset,
+    required double opacity,
+    required double dimOpacity,
+    required BmColors colors,
+    Rect? visibleBand,
+  }) {
+    // 包装类型在每一帧保持不变，只切换属性。动画中途更换 widget 类型
+    // 会重建页面 Element，State / 滚动位置就丢了。
+    final overlay = colors.dim.withValues(alpha: colors.dim.a * dimOpacity);
+    Widget content = RepaintBoundary(child: child);
+    content = Stack(
+      fit: StackFit.expand,
+      children: [
+        content,
+        Positioned.fill(
+          child: IgnorePointer(child: ColoredBox(color: overlay)),
+        ),
+      ],
+    );
+    content = Opacity(opacity: opacity, child: content);
+    content = FractionalTranslation(translation: offset, child: content);
+    content = HeroMode(
+      enabled: interactive,
+      child: ExcludeFocus(
+        excluding: !interactive,
+        child: TickerMode(
+          enabled: interactive,
+          child: ExcludeSemantics(
+            excluding: !interactive,
+            child: IgnorePointer(ignoring: !interactive, child: content),
+          ),
+        ),
+      ),
+    );
+    content = Offstage(offstage: !visible, child: content);
+
+    // 外层永远是同一个 `ClipRect`（key 挂在它身上），防止页面重建状态丢失。
+    // 不需要裁可见带时用 `Clip.none`，不产生裁剪层。
+    return ClipRect(
+      key: key,
+      clipBehavior: visibleBand == null ? Clip.none : Clip.hardEdge,
+      clipper: visibleBand == null
+          ? null
+          : _BmPageBandClipper(
+              left: visibleBand.left,
+              right: visibleBand.right,
+            ),
+      child: content,
+    );
+  }
+}
+
 /// 按归一化横向区间裁剪页面：只保留 [left]..[right] 这条带。
 class _BmPageBandClipper extends CustomClipper<Rect> {
   const _BmPageBandClipper({required this.left, required this.right});

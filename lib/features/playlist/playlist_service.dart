@@ -436,7 +436,12 @@ class PlaylistService {
   }
 
   Future<void> _loadFavorites() async {
-    final rows = await _dbChecked.query('favorite');
+    // 新收藏插在最前，顺序与内存镜像一致：added_at 越大越靠前。
+    // 同一时间戳（旧版本迁移的整批数据）用 rowid 还原写入顺序。
+    final rows = await _dbChecked.query(
+      'favorite',
+      orderBy: 'added_at DESC, rowid ASC',
+    );
     _favorites.value = rows
         .map((r) => _decodeMusic(r['payload'] as String))
         .whereType<Music>()
@@ -816,16 +821,69 @@ class PlaylistService {
     }
   }
 
-  Future<void> addToFavorites(Music music) async {
-    final favorited = music.copyWith(isFavorite: true);
-    await _dbChecked.insert('favorite', {
-      'music_id': music.id,
-      'cid': music.cid,
-      'payload': jsonEncode(favorited.toJson()),
-      'added_at': DateTime.now().millisecondsSinceEpoch,
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
-    _favorites.value = [..._favorites.value, favorited];
-    await _propagateFavoriteFlag(favorited, true);
+  Future<void> addToFavorites(Music music) => addAllToFavorites([music]);
+
+  /// 批量收藏：整块插到收藏列表最前，保持 [musics] 的来源顺序。
+  ///
+  /// 与队列同一条判等规则（[Music.sameTrackAs]，空 cid 视为通配符）：同一首歌
+  /// 带着「先收藏时没有 cid、后来补上」的两份进来时只留一份。
+  Future<void> addAllToFavorites(List<Music> musics) async {
+    if (musics.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    final fresh = <Music>[];
+    for (final m in musics) {
+      final favorited = m.copyWith(isFavorite: true);
+      final at = fresh.indexWhere((e) => e.sameTrackAs(favorited));
+      if (at == -1) {
+        fresh.add(favorited);
+      } else if (fresh[at].cid.isEmpty && favorited.cid.isNotEmpty) {
+        // 同一批里先来的空 cid 版本被详细信息替换，位置不变。
+        fresh[at] = favorited;
+      }
+    }
+    if (fresh.isEmpty) return;
+
+    // 收藏表里已经被这些曲目（按 sameTrackAs）占了的行，先删掉旧行再插新行：
+    // (music_id, cid) 是主键，空 cid 与已回填 cid 会是两行。
+    final superseded = _favorites.value
+        .where((old) => fresh.any((m) => m.sameTrackAs(old)))
+        .toList();
+
+    await _dbChecked.transaction((txn) async {
+      for (final old in superseded) {
+        await txn.delete(
+          'favorite',
+          where: 'music_id = ? AND cid = ?',
+          whereArgs: [old.id, old.cid],
+        );
+      }
+      // added_at 必须严格大于表里已有的最大值：同毫秒内连收藏两首时，
+      // 并列时间戳会让加载排序把先收藏的排到前面。
+      final maxRow = await txn.rawQuery(
+        'SELECT MAX(added_at) AS mx FROM favorite',
+      );
+      final mx = (maxRow.first['mx'] as int?) ?? 0;
+      final base = now > mx ? now : mx + fresh.length;
+      for (var i = 0; i < fresh.length; i++) {
+        final m = fresh[i];
+        await txn.insert('favorite', {
+          'music_id': m.id,
+          'cid': m.cid,
+          'payload': jsonEncode(m.toJson()),
+          // 同一批用递减时间戳：加载按 added_at DESC 排序时正好还原传入顺序。
+          'added_at': base + fresh.length - i,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+    });
+
+    final rest = _favorites.value.where(
+      (m) => !fresh.any((added) => added.sameTrackAs(m)),
+    );
+    _favorites.value = [...fresh, ...rest];
+    for (final m in fresh) {
+      await _propagateFavoriteFlag(m, true);
+    }
   }
 
   Future<void> removeFromFavorites(Music music) async {
@@ -1063,23 +1121,28 @@ class PlaylistService {
       final existingKeys = existing
           .map((r) => '${r['music_id']}_${r['cid']}')
           .toSet();
-      final maxPosRow = await txn.rawQuery(
-        'SELECT COALESCE(MAX(position), -1) AS mx '
-        'FROM playlist_song WHERE playlist_id = ?',
-        [playlistId],
-      );
-      var pos = (maxPosRow.first['mx'] as int?) ?? -1;
-
+      final fresh = <Music>[];
       for (final m in newSongs) {
-        final key = m.key;
-        if (existingKeys.contains(key)) continue;
-        existingKeys.add(key);
-        pos += 1;
+        if (existingKeys.add(m.key)) fresh.add(m);
+      }
+      if (fresh.isEmpty) return;
+
+      // 封面跟原来那首（导入前 position 最靠前的一首）。
+      var coverUrl = await _headCoverOf(txn, playlistId);
+
+      // 新曲目整块插到最前：先给原有行让出位置，再按来源顺序写 0..n-1。
+      // 这样单曲添加落在第一位，而批量导入（收藏夹同步、推荐刷新）仍保持来源顺序。
+      await txn.rawUpdate(
+        'UPDATE playlist_song SET position = position + ? WHERE playlist_id = ?',
+        [fresh.length, playlistId],
+      );
+      for (var i = 0; i < fresh.length; i++) {
+        final m = fresh[i];
         await txn.insert('playlist_song', {
           'playlist_id': playlistId,
           'music_id': m.id,
           'cid': m.cid,
-          'position': pos,
+          'position': i,
           'payload': jsonEncode(m.toJson()),
           'added_at': DateTime.now().millisecondsSinceEpoch,
         });
@@ -1093,19 +1156,12 @@ class PlaylistService {
         );
         final count = (countRow.first['c'] as int?) ?? 0;
 
-        String? coverUrl;
-        if (!isSystemPlaylist(playlistId)) {
-          final firstRow = await txn.query(
-            'playlist_song',
-            where: 'playlist_id = ?',
-            whereArgs: [playlistId],
-            orderBy: 'position ASC',
-            limit: 1,
-          );
-          if (firstRow.isNotEmpty) {
-            final m = _decodeMusic(firstRow.first['payload'] as String);
-            if (m != null && m.safeCoverUrl.isNotEmpty) {
+        if (!isSystemPlaylist(playlistId) &&
+            (coverUrl == null || coverUrl.isEmpty)) {
+          for (final m in fresh) {
+            if (m.safeCoverUrl.isNotEmpty) {
               coverUrl = m.safeCoverUrl;
+              break;
             }
           }
         }
@@ -1114,7 +1170,9 @@ class PlaylistService {
           'song_count': count,
           'updated_at': DateTime.now().millisecondsSinceEpoch,
         };
-        if (coverUrl != null) update['cover_url'] = coverUrl;
+        if (coverUrl != null && coverUrl.isNotEmpty) {
+          update['cover_url'] = coverUrl;
+        }
 
         final updated = await txn.update(
           'playlist',
@@ -1130,6 +1188,22 @@ class PlaylistService {
       await _loadUserPlaylists();
     }
     return added > 0;
+  }
+
+  /// 歌单当前第一首曲目的封面（没有歌单封面时的兜底来源）。
+  Future<String?> _headCoverOf(DatabaseExecutor txn, String playlistId) async {
+    if (isSystemPlaylist(playlistId)) return null;
+    final rows = await txn.query(
+      'playlist_song',
+      columns: ['payload'],
+      where: 'playlist_id = ?',
+      whereArgs: [playlistId],
+      orderBy: 'position ASC',
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final m = _decodeMusic(rows.first['payload'] as String);
+    return m?.safeCoverUrl;
   }
 
   Future<bool> addSongToUserPlaylist(String playlistId, Music music) async {
@@ -1315,7 +1389,9 @@ class PlaylistService {
               if (withPlayedAt) {
                 row['played_at'] = now - i++;
               } else if (table == 'favorite') {
-                row['added_at'] = now;
+                // 备份里的收藏是「最新在前」的展示顺序，导入要还原它：
+                // added_at 递减，加载时按 DESC 排回来还是原样。
+                row['added_at'] = now - i++;
               }
               await txn.insert(
                 table,

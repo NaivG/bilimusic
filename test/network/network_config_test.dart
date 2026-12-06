@@ -114,6 +114,21 @@ void main() {
       expect(headers['User-Agent'], NetworkConfig.userAgent);
     });
 
+    test('mediaHeaders 带全量 Cookie，不按媒体域名过滤', () {
+      final jar = CookieJar(clock: () => fixedNow);
+      jar.set('SESSDATA', 'abc');
+      jar.set('cdn_token', 'xyz', domain: 'bilivideo.com');
+      NetworkConfig.configure(cookieJar: jar);
+
+      final headers = NetworkConfig.mediaHeaders(
+        Uri.parse('https://upos-sz-mirrorcos.bilivideo.com/a.m4s'),
+      );
+      expect(headers['Cookie'], contains('SESSDATA=abc'));
+      expect(headers['Cookie'], contains('cdn_token=xyz'));
+      expect(headers['Accept'], '*/*');
+      expect(headers['Referer'], 'https://www.bilibili.com/');
+    });
+
     test('没有 Cookie 时不写 Cookie 头（而不是发一个空串）', () {
       NetworkConfig.configure(cookieJar: CookieJar(clock: () => fixedNow));
       expect(

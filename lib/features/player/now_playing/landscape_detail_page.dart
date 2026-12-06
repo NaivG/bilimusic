@@ -1,21 +1,28 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_lyric/flutter_lyric.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/features/player/now_playing/album_section.dart';
+import 'package:bilimusic/features/player/now_playing/long_audio_landscape_column.dart';
+import 'package:bilimusic/features/lan_sync/lan_sync_providers.dart';
 import 'package:bilimusic/features/lyrics/widgets/lyric_section.dart';
 import 'package:bilimusic/features/lyrics/lyric_source.dart';
 import 'package:bilimusic/domain/music.dart' as model;
 import 'package:bilimusic/app/shells/navigation_providers.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
+import 'package:bilimusic/features/player/widgets/long_audio_bookmark_manager.dart';
+import 'package:bilimusic/features/playlist/playlist_providers.dart'
+    show currentIndexProvider, currentPlaylistProvider;
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/features/player/widgets/sleep_timer_sheet.dart';
-import 'package:bilimusic/features/lan_sync/lan_sync_providers.dart';
 import 'package:bilimusic/features/lan_sync/ui/sync_panel.dart';
 import 'package:bilimusic/shared/utils/dialog_helpers.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
 import 'package:bilimusic/shared/utils/share_helpers.dart';
 import 'package:bilimusic/shared/ui/stage/bm_stage_backdrop.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
 import 'package:bilimusic/shared/widgets/window_drag_area.dart';
 import 'package:bilimusic/app/app_providers.dart';
 
@@ -67,6 +74,7 @@ class LandscapeDetailPage extends ConsumerWidget {
     final fluid = ref.watch(
       settingsProvider.select((settings) => settings.fluidBackground),
     );
+    final longAudio = isLongAudioDuration(duration ?? music.duration);
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -90,43 +98,14 @@ class LandscapeDetailPage extends ConsumerWidget {
                   children: [
                     SizedBox(
                       width: MediaQuery.of(context).size.width * leftRatio,
-                      child: AlbumSection(
-                        coverUrl: music.coverUrl,
-                        title: music.title,
-                        artist: music.artist.displayName,
-                        album: music.album,
-                        duration: duration ?? Duration.zero,
-                        dominantColor: dominantColor,
-                        isFavorite: isFavorite,
-                        trackId: music.id,
-                        onFavoritePressed: onToggleFavorite,
-                        onSharePressed: onShare,
-                        isPlaying: isPlaying,
-                        playModeIcon: playModeIcon,
-                        onPlayPause: onTogglePlay,
-                        onPrevious: () => ref
-                            .read(playbackCommandsProvider.notifier)
-                            .playPrevious(),
-                        onNext: () => ref
-                            .read(playbackCommandsProvider.notifier)
-                            .playNext(),
-                        onPlayModeToggle: onTogglePlayMode,
-                        onPlaylist: onPlaylist,
-                      ),
+                      child: longAudio
+                          ? _buildLongAudioLeftColumn(context, ref)
+                          : _buildAlbumColumn(context, ref),
                     ),
                     Expanded(
-                      child: LyricSection(
-                        title: music.title,
-                        artist: music.artist.displayName,
-                        album: music.album,
-                        lyricController: lyricController,
-                        lyricSources: lyricSources,
-                        selectedLyricId: selectedLyricId,
-                        isLoadingLyrics: isLoadingLyrics,
-                        showHeader: false,
-                        onLyricSourceChanged: onLoadLyric,
-                        onLyricTap: onSeek,
-                      ),
+                      child: longAudio
+                          ? _buildLongAudioRightColumn(context, ref)
+                          : _buildLyricsColumn(context),
                     ),
                   ],
                 ),
@@ -135,6 +114,100 @@ class LandscapeDetailPage extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+
+  /// 普通歌曲：左栏专辑区（含自己的进度条），右栏歌词。
+  Widget _buildAlbumColumn(BuildContext context, WidgetRef ref) {
+    return AlbumSection(
+      coverUrl: music.coverUrl,
+      title: music.title,
+      artist: music.artist.displayName,
+      album: music.album,
+      duration: duration ?? Duration.zero,
+      dominantColor: dominantColor,
+      isFavorite: isFavorite,
+      trackId: music.id,
+      onFavoritePressed: onToggleFavorite,
+      onSharePressed: onShare,
+      isPlaying: isPlaying,
+      playModeIcon: playModeIcon,
+      onPlayPause: onTogglePlay,
+      onPrevious: () =>
+          ref.read(playbackCommandsProvider.notifier).playPrevious(),
+      onNext: () => ref.read(playbackCommandsProvider.notifier).playNext(),
+      onPlayModeToggle: onTogglePlayMode,
+      onPlaylist: onPlaylist,
+    );
+  }
+
+  /// 长音频左栏：封面 / 标题 / 5 键 / 音量。
+  ///
+  /// 除了拿掉进度块，其余完全复用 [AlbumSection]。
+  Widget _buildLongAudioLeftColumn(BuildContext context, WidgetRef ref) {
+    return Column(
+      children: [
+        Expanded(
+          child: AlbumSection(
+            coverUrl: music.coverUrl,
+            title: music.title,
+            artist: music.artist.displayName,
+            album: music.album,
+            duration: duration ?? Duration.zero,
+            dominantColor: dominantColor,
+            isFavorite: isFavorite,
+            trackId: music.id,
+            longAudio: true,
+            showSeekBlock: false,
+            onFavoritePressed: onToggleFavorite,
+            onSharePressed: onShare,
+            isPlaying: isPlaying,
+            playModeIcon: playModeIcon,
+            onPlayPause: onTogglePlay,
+            onPrevious: () =>
+                ref.read(playbackCommandsProvider.notifier).playPrevious(),
+            onNext: () =>
+                ref.read(playbackCommandsProvider.notifier).playNext(),
+            onPlayModeToggle: onTogglePlayMode,
+            onPlaylist: onPlaylist,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLongAudioRightColumn(BuildContext context, WidgetRef ref) {
+    final playlist = ref.watch(currentPlaylistProvider);
+    final index = ref.watch(currentIndexProvider);
+    return Padding(
+      padding: EdgeInsets.only(
+        right: LandscapeBreakpoints.getHorizontalPadding(context),
+        left: BmTokens.s2,
+      ),
+      child: LongAudioLandscapeColumn(
+        music: music,
+        duration: duration ?? Duration.zero,
+        qualityBadge: null,
+        onSeek: onSeek,
+        onOpenQueue: onPlaylist,
+        nextUp: nextUpTracks(playlist, index),
+        queueLength: playlist.length,
+      ),
+    );
+  }
+
+  Widget _buildLyricsColumn(BuildContext context) {
+    return LyricSection(
+      title: music.title,
+      artist: music.artist.displayName,
+      album: music.album,
+      lyricController: lyricController,
+      lyricSources: lyricSources,
+      selectedLyricId: selectedLyricId,
+      isLoadingLyrics: isLoadingLyrics,
+      showHeader: false,
+      onLyricSourceChanged: onLoadLyric,
+      onLyricTap: onSeek,
     );
   }
 
@@ -199,6 +272,7 @@ class LandscapeDetailPage extends ConsumerWidget {
   }
 
   void _showOptionsSheet(BuildContext context, WidgetRef ref) {
+    final longAudio = isLongAudioDuration(duration ?? music.duration);
     showOptionsSheet(
       context,
       actions: [
@@ -225,6 +299,13 @@ class LandscapeDetailPage extends ConsumerWidget {
           labelListenable: ref.read(sleepTimerServiceProvider).menuLabel,
           onTap: () => showSleepTimerSheet(context),
         ),
+        if (longAudio)
+          SheetAction(
+            icon: Icons.bookmarks_outlined,
+            iconColor: BmColors.markerGold,
+            label: '标记管理',
+            onTap: () => showLongAudioBookmarkManager(context, onSeek: onSeek),
+          ),
         SheetAction(
           icon: Icons.info_outline,
           label: '歌曲信息',

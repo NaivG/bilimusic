@@ -1,11 +1,21 @@
+import 'dart:async';
+import 'dart:ui' show Color;
+
+import 'package:desktop_lyrics/desktop_lyrics.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show FontWeight, TextAlign;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
 import 'package:bilimusic/domain/music.dart';
+import 'package:bilimusic/features/lyrics/lyric_progress_source.dart';
 import 'package:bilimusic/features/lyrics/lyric_source.dart';
 import 'package:bilimusic/app/app_providers.dart';
+import 'package:bilimusic/features/lyrics/logic/desktop_lyric_frame_resolver.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/features/lyrics/lyrics_service.dart';
+import 'package:bilimusic/features/settings/settings_manager.dart';
+import 'package:bilimusic/shared/utils/platform_helper.dart';
 
 /// 把 `LyricsService` 重新以 `ChangeNotifierProvider` 暴露,使 UI providers
 /// 在歌词缓存更新时自动重建(预热 / 切源完成都会触发 [ChangeNotifier.notifyListeners])。
@@ -131,3 +141,275 @@ final currentMusicLyricSourcesProvider = Provider<List<LyricSource>>((ref) {
   if (music == null) return const <LyricSource>[];
   return ref.read(lyricsServiceProvider).sourcesFor(music);
 });
+
+/// 桌面歌词的运行期开关。
+///
+/// 刻意不落盘：每次启动都从关闭开始，开关入口在横屏播放栏（音量左侧）。
+/// 持久化只留给锁定 / 位置这类需要跨启动延续的设置。
+final desktopLyricsEnabledProvider =
+    NotifierProvider<DesktopLyricsEnabled, bool>(DesktopLyricsEnabled.new);
+
+class DesktopLyricsEnabled extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void toggle() => state = !state;
+}
+
+/// 桌面歌词同步器。
+///
+/// 只负责“当前帧”的驱动：歌词文档来自 [currentMusicLyricsProvider]，播放位置
+/// 来自 [lyricProgressSourceProvider]，开关来自 [desktopLyricsEnabledProvider]，
+/// 样式 / 锁定 / 位置来自设置。原生窗口本身由组合根的
+/// [desktopLyricsControllerProvider] 持有。
+final desktopLyricsSyncProvider = NotifierProvider<DesktopLyricsSync, void>(
+  DesktopLyricsSync.new,
+);
+
+class DesktopLyricsSync extends Notifier<void> {
+  static const Duration _frameInterval = Duration(milliseconds: 33);
+  static const Duration _positionSaveInterval = Duration(seconds: 2);
+
+  Timer? _timer;
+  DesktopLyrics? _controller;
+  PlayerLyricProgressSource? _source;
+  SettingsManager? _settings;
+  LyricsPayload? _payload;
+  Music? _lastMusic;
+  LyricsPayload? _lastPayload;
+  DesktopLyricsConfig? _appliedConfig;
+  Future<void> _configWrites = Future<void>.value();
+  bool _enabled = false;
+  bool _clickThrough = true;
+  bool _emptyFrameSent = false;
+  bool _disposed = false;
+  DateTime _lastPositionSave = DateTime.fromMillisecondsSinceEpoch(0);
+
+  @override
+  void build() {
+    _disposed = false;
+    _controller = ref.watch(desktopLyricsControllerProvider);
+    _source = ref.watch(lyricProgressSourceProvider);
+    final manager = ref.read(settingsManagerProvider);
+    _settings = manager;
+    final wasEnabled = _enabled;
+    _enabled = ref.watch(desktopLyricsEnabledProvider);
+    _clickThrough = manager.desktopLyricsClickThrough;
+    // 关闭只是隐藏窗口，文本仍留在原生侧；趁控制器还处于 enabled 状态
+    // 先发一帧空白，避免下次打开时先闪出旧歌词。
+    if (wasEnabled && !_enabled) {
+      final controller = _controller;
+      if (controller != null) _clearFrame(controller);
+    }
+    // 直接听 SettingsManager：init() 是异步的，settingsProvider 在它完成前
+    // 可能已经用默认值建过；管理器自己的 notify 才是磁盘值的唯一可靠来源。
+    manager.addListener(_onSettingsChanged);
+
+    final music = ref.watch(currentMusicProvider);
+    final lyrics = ref.watch(currentMusicLyricsProvider).value;
+    final payload =
+        (music != null &&
+            lyrics != null &&
+            lyrics.songKey == LyricsService.songKeyOf(music))
+        ? lyrics
+        : null;
+    _payload = payload;
+
+    // 切歌 / 切歌词来源：先清掉原生窗口里上一份歌词，再应用配置并由定时器
+    // 重发新帧。新歌可能还在前奏（resolver 返回 null），不清空的话旧句子
+    // 会一直留到第一句歌词出现。
+    final contentChanged =
+        !_isSameMusic(_lastMusic, music) || !identical(_lastPayload, payload);
+    _lastMusic = music;
+    _lastPayload = payload;
+    if (contentChanged) {
+      final controller = _controller;
+      if (controller != null) _clearFrame(controller);
+    }
+    _applyConfig();
+    _syncTimer();
+
+    ref.onDispose(() {
+      _disposed = true;
+      _timer?.cancel();
+      _timer = null;
+      _appliedConfig = null;
+      _settings?.removeListener(_onSettingsChanged);
+      // 不要在这里调用 hide()：build 因切歌 / 换词重跑时，旧 build 延迟执行
+      // 的关闭会和下一轮 apply(enabled: true) 竞争，把刚恢复的显示配置覆盖掉，
+      // 结果就是切歌后桌面歌词不再出现。真正关闭由禁用时的 apply 和组合根
+      // 的 controller.dispose 负责。
+    });
+  }
+
+  /// 曲目身份是否未变。
+  ///
+  /// 曲中 `ensureCid` 回填 cid 会重建 Music、songKey 随之变化，但仍然是
+  /// 同一首曲子，不该清空桌面歌词；只有两边 cid 都非空且不同才算换歌。
+  bool _isSameMusic(Music? previous, Music? next) {
+    if (previous == null || next == null) return previous == next;
+    if (LyricsService.musicIdentityOf(previous) !=
+        LyricsService.musicIdentityOf(next)) {
+      return false;
+    }
+    if (previous.cid.isEmpty || next.cid.isEmpty) return true;
+    return previous.cid == next.cid;
+  }
+
+  void _onSettingsChanged() {
+    final manager = _settings;
+    if (manager == null) return;
+    _clickThrough = manager.desktopLyricsClickThrough;
+    _applyConfig();
+    _syncTimer();
+  }
+
+  String get _fontFamily {
+    if (PlatformHelper.isWindows) return 'Microsoft YaHei';
+    if (PlatformHelper.isMacOS) return 'PingFang SC';
+    return 'Noto Sans CJK SC';
+  }
+
+  void _applyConfig() {
+    final controller = _controller;
+    final settings = _settings;
+    if (controller == null || settings == null) return;
+
+    final x = settings.desktopLyricsX;
+    final y = settings.desktopLyricsY;
+    final hasPosition = x != null && y != null;
+    final config = DesktopLyricsConfig(
+      interaction: DesktopLyricsInteractionConfig(
+        enabled: _enabled,
+        clickThrough: _clickThrough,
+      ),
+      text: DesktopLyricsTextConfig(
+        fontSize: 34,
+        textColor: const Color(0xFFF7F7FF),
+        fontFamily: _fontFamily,
+        textAlign: TextAlign.center,
+        fontWeight: FontWeight.w600,
+        translationFontSize: 18,
+      ),
+      background: const DesktopLyricsBackgroundConfig(
+        opacity: 0.9,
+        backgroundColor: Color(0xCC101018),
+        backgroundRadius: 18,
+        backgroundPadding: 10,
+      ),
+      gradient: const DesktopLyricsGradientConfig(textGradientEnabled: false),
+      layout: DesktopLyricsLayoutConfig(
+        overlayWidth: 980,
+        // 固定高度：窗口常驻，不再随每句歌词/翻译的测量结果改尺寸。
+        // 148 可容纳 34px 主歌词 + 最多两行 18px 翻译及内边距。
+        overlayHeight: 148,
+        overlayX: hasPosition ? x.toDouble() : null,
+        overlayY: hasPosition ? y.toDouble() : null,
+        monitorName: settings.desktopLyricsMonitor.isEmpty
+            ? null
+            : settings.desktopLyricsMonitor,
+      ),
+    );
+    if (config == _appliedConfig) return;
+    _appliedConfig = config;
+    // 串行写配置：控制器只拿「已生效的配置」做去重，快速关→开时后一次
+    // apply 可能被前一次尚未落地的关闭配置误判成重复而直接丢弃，
+    // 原生窗口就再也不显示了。排队等前一次真正生效后再发下一次。
+    _configWrites = _configWrites
+        .then((_) async {
+          final target = _controller;
+          if (target == null) return;
+          await target.apply(config);
+        })
+        .catchError((Object error, StackTrace stack) {
+          debugPrint('desktop_lyrics apply failed: $error\n$stack');
+        });
+  }
+
+  void _syncTimer() {
+    final controller = _controller;
+    if (controller == null) return;
+
+    if (!_enabled) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    if (_timer == null) {
+      // 重新打开时原生窗口可能还保留着关闭前的句子，归零后首帧会重新发送
+      // （包括空白帧），避免新歌前奏期间旧词滞留。
+      _emptyFrameSent = false;
+      _timer = Timer.periodic(_frameInterval, (_) => _tick());
+    }
+  }
+
+  void _tick() {
+    if (_disposed || !_enabled) return;
+    final controller = _controller;
+    if (controller == null) return;
+
+    final source = _source;
+    final payload = _payload;
+    if (source == null || payload == null) {
+      _renderEmpty(controller);
+      return;
+    }
+
+    final frame = DesktopLyricFrameResolver.resolve(
+      document: payload.document,
+      position: source.position,
+    );
+    if (frame == null) {
+      _renderEmpty(controller);
+    } else {
+      _emptyFrameSent = false;
+      unawaited(controller.render(frame));
+    }
+    _maybeSavePosition(controller);
+  }
+
+  /// 清掉原生窗口里上一首 / 上一个来源的残留歌词。
+  ///
+  /// 控制器对相同帧会去重，所以显式发送空白帧后仍把 [_emptyFrameSent] 归零：
+  /// 后续即使又算出同一句也要重新发一次，保证「先清空、再重发」。
+  void _clearFrame(DesktopLyrics controller) {
+    _emptyFrameSent = false;
+    unawaited(
+      controller.render(const DesktopLyricsFrame.line(currentLine: '')),
+    );
+  }
+
+  void _renderEmpty(DesktopLyrics controller) {
+    if (_emptyFrameSent) return;
+    // 配置还没在原生侧启用时 render 会被控制器忽略；此时不能把“已清空”
+    // 当成事实，等下一帧配置生效后再补发，否则旧歌词会一直留着。
+    if (!controller.state.interaction.enabled) return;
+    _emptyFrameSent = true;
+    unawaited(
+      controller.render(const DesktopLyricsFrame.line(currentLine: '')),
+    );
+  }
+
+  void _maybeSavePosition(DesktopLyrics controller) {
+    if (_clickThrough) return;
+    final settings = _settings;
+    if (settings == null) return;
+
+    final now = DateTime.now();
+    if (now.difference(_lastPositionSave) < _positionSaveInterval) return;
+    _lastPositionSave = now;
+
+    unawaited(() async {
+      final position = await controller.getPosition();
+      if (position == null || !position.hasCustomPosition) return;
+      final x = position.x.round();
+      final y = position.y.round();
+      if (x == settings.desktopLyricsX &&
+          y == settings.desktopLyricsY &&
+          position.monitorName == settings.desktopLyricsMonitor) {
+        return;
+      }
+      await settings.setDesktopLyricsPosition(x, y, position.monitorName);
+    }());
+  }
+}

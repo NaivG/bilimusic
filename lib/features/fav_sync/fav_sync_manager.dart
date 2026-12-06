@@ -268,6 +268,9 @@ class FavSyncManager extends ChangeNotifier {
   }
 
   /// 遍历收藏夹所有分页资源，转换为 Music 并导入到歌单
+  ///
+  /// 新曲目会插到歌单最前（见 [PlaylistService.addSongsToPlaylist]），所以
+  /// 这里先跨页收齐再一次性写入：分页逐页写会让第 2 页排到第 1 页前面。
   Future<ImportResult> _collectAndImportSongs(
     int mediaId,
     String playlistId, {
@@ -278,6 +281,7 @@ class FavSyncManager extends ChangeNotifier {
     int successCount = 0;
     int failedCount = 0;
     int totalEstimated = 0;
+    final collected = <Music>[];
 
     while (true) {
       final resourcePage = await _api.fetchFolderResources(
@@ -291,25 +295,24 @@ class FavSyncManager extends ChangeNotifier {
       }
 
       // 转换资源为 Music 对象
-      final songs = <Music>[];
       for (final resource in resourcePage.resources) {
         if (resource.isPlayable) {
-          songs.add(_resourceToMusic(resource, playlistName));
+          collected.add(_resourceToMusic(resource, playlistName));
           successCount++;
         } else {
           failedCount++;
         }
       }
 
-      // 批量添加到歌单
-      if (songs.isNotEmpty) {
-        await _playlistService.addSongsToPlaylist(playlistId, songs);
-      }
-
       onProgress?.call(successCount + failedCount, totalEstimated, failedCount);
 
       if (!resourcePage.hasMore) break;
       page++;
+    }
+
+    // 批量添加到歌单
+    if (collected.isNotEmpty) {
+      await _playlistService.addSongsToPlaylist(playlistId, collected);
     }
 
     return ImportResult(successCount: successCount, failedCount: failedCount);

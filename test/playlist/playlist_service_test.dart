@@ -269,6 +269,168 @@ void main() {
     });
   });
 
+  group('新收藏插到第一位', () {
+    test('单首收藏落在收藏列表首位', () async {
+      final service = PlaylistService();
+      await service.initialize();
+
+      await service.addToFavorites(music(id: 'BV1', cid: '1'));
+      await service.addToFavorites(music(id: 'BV2', cid: '2'));
+
+      expect(service.favoritesSnapshot.map((m) => m.key).toList(), [
+        'BV2_2',
+        'BV1_1',
+      ]);
+    });
+
+    test('重复收藏同一首不会留下两条，也不会丢位', () async {
+      final service = PlaylistService();
+      await service.initialize();
+
+      await service.addToFavorites(music(id: 'BV1', cid: '1'));
+      await service.addToFavorites(music(id: 'BV2', cid: '2'));
+      await service.addToFavorites(music(id: 'BV1', cid: '1'));
+
+      expect(service.favoritesSnapshot.map((m) => m.key).toList(), [
+        'BV1_1',
+        'BV2_2',
+      ]);
+    });
+
+    test('批量收藏整块插到最前，且保持传入顺序', () async {
+      final service = PlaylistService();
+      await service.initialize();
+      await service.addToFavorites(music(id: 'BV0', cid: '0'));
+
+      await service.addAllToFavorites([
+        music(id: 'BV1', cid: '1'),
+        music(id: 'BV2', cid: '2'),
+        music(id: 'BV3', cid: '3'),
+      ]);
+
+      expect(service.favoritesSnapshot.map((m) => m.key).toList(), [
+        'BV1_1',
+        'BV2_2',
+        'BV3_3',
+        'BV0_0',
+      ]);
+    });
+
+    test('重启后仍按收藏时间倒序（新收藏在前）', () async {
+      final service = PlaylistService();
+      await service.initialize();
+      await service.addAllToFavorites([
+        music(id: 'BV1', cid: '1'),
+        music(id: 'BV2', cid: '2'),
+      ]);
+      await service.addToFavorites(music(id: 'BV3', cid: '3'));
+
+      final reloaded = PlaylistService();
+      await reloaded.initialize();
+
+      expect(reloaded.favoritesSnapshot.map((m) => m.key).toList(), [
+        'BV3_3',
+        'BV1_1',
+        'BV2_2',
+      ]);
+    });
+
+    test('批量收藏里空 cid 的同一首被详细信息吸收，只剩一条', () async {
+      final db = await openDb();
+      final service = PlaylistService();
+      await service.initialize();
+
+      await service.addAllToFavorites([
+        music(id: 'BV1'),
+        music(id: 'BV1', cid: '123'),
+        music(id: 'BV2', cid: '2'),
+      ]);
+
+      expect(service.favoritesSnapshot.map((m) => m.key).toList(), [
+        'BV1_123',
+        'BV2_2',
+      ]);
+      expect(await db.query('favorite'), hasLength(2));
+    });
+
+    test('收藏里已有的空 cid 条目被详细信息替换，不新增一条', () async {
+      final service = PlaylistService();
+      await service.initialize();
+
+      await service.addToFavorites(music(id: 'BV1'));
+      await service.addToFavorites(music(id: 'BV1', cid: '123'));
+
+      expect(service.favoritesSnapshot.map((m) => m.key).toList(), ['BV1_123']);
+    });
+  });
+
+  group('新歌插入歌单第一位', () {
+    Future<PlaylistService> withPlaylist() async {
+      final service = PlaylistService();
+      await service.initialize();
+      await service.createPlaylist(name: '测试歌单');
+      return service;
+    }
+
+    String playlistIdOf(PlaylistService service) =>
+        service.userPlaylistsSnapshot.single.id;
+
+    test('单曲添加落在首位，已有曲目顺序不变', () async {
+      final service = await withPlaylist();
+      final id = playlistIdOf(service);
+
+      await service.addSongsToPlaylist(id, [
+        music(id: 'BV1', cid: '1'),
+        music(id: 'BV2', cid: '2'),
+      ]);
+      await service.addSongToUserPlaylist(id, music(id: 'BV3', cid: '3'));
+
+      final songs = await service.loadPlaylistSongs(id);
+      expect(songs.map((m) => m.key).toList(), ['BV3_3', 'BV1_1', 'BV2_2']);
+    });
+
+    test('批量添加整块插到最前，块内保持来源顺序', () async {
+      final service = await withPlaylist();
+      final id = playlistIdOf(service);
+
+      await service.addSongsToPlaylist(id, [music(id: 'BV0', cid: '0')]);
+      await service.addSongsToPlaylist(id, [
+        music(id: 'BV1', cid: '1'),
+        music(id: 'BV2', cid: '2'),
+      ]);
+
+      final songs = await service.loadPlaylistSongs(id);
+      expect(songs.map((m) => m.key).toList(), ['BV1_1', 'BV2_2', 'BV0_0']);
+    });
+
+    test('已在歌单里的曲目重复添加不再插一份', () async {
+      final service = await withPlaylist();
+      final id = playlistIdOf(service);
+
+      await service.addSongsToPlaylist(id, [music(id: 'BV1', cid: '1')]);
+      await service.addSongsToPlaylist(id, [
+        music(id: 'BV1', cid: '1'),
+        music(id: 'BV2', cid: '2'),
+      ]);
+
+      final songs = await service.loadPlaylistSongs(id);
+      expect(songs.map((m) => m.key).toList(), ['BV2_2', 'BV1_1']);
+    });
+
+    test('添加后 song_count 与真实行数一致', () async {
+      final service = await withPlaylist();
+      final id = playlistIdOf(service);
+
+      await service.addSongsToPlaylist(id, [
+        music(id: 'BV1', cid: '1'),
+        music(id: 'BV2', cid: '2'),
+      ]);
+      await service.addSongsToPlaylist(id, [music(id: 'BV3', cid: '3')]);
+
+      expect(service.getPlaylistInfo(id)?.songCount, 3);
+    });
+  });
+
   group('删除播放历史', () {
     test('按曲目 key 同时清理内存与落盘行', () async {
       final db = await openDb();

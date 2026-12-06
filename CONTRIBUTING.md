@@ -108,7 +108,7 @@ CI 现状（`.github/workflows/`）：
 
 | 工作流 | 触发条件 | 做什么 |
 | --- | --- | --- |
-| `dart_analyze.yml` | push / PR 到 `dev` | 跑 `dart analyze --no-fatal-warnings`，再跑 `dart format .`；若格式化产生 diff，**由机器人以 `Format code for <sha>` 直接提交推回** |
+| `dart_analyze.yml` | push / PR 到 `dev` | 依次在根目录与**自带 `test/` 的子包**（目前只有 `packages/dart_automix`）跑 `flutter pub get`，再跑 `dart analyze --no-fatal-warnings` 和 `dart format .`；若格式化产生 diff，**由机器人以 `Format code for <sha>` 直接提交推回** |
 | `release_build.yml` | push 到 `main`、推送 `v*` 标签、手动触发 | 生成版本号 → 多平台构建（含 Vela RPK）→ 汇总发布 |
 
 ---
@@ -151,6 +151,13 @@ dart analyze --no-fatal-warnings     # CI 用的就是这条
 flutter test                         # 全量测试
 flutter build windows                # 至少构建你改动涉及的平台：windows|linux|apk|macos|ios
 ```
+
+> [!IMPORTANT]
+> 根目录的 `flutter pub get` **不会**给 `packages/` 下的 path 依赖生成 `.dart_tool/package_config.json`。
+> 只改过根目录时无所谓；但 `dart analyze` 会扫到 `packages/*/test/`，一旦某个子包缺自己那份配置，
+> 就会报 `Target of URI doesn't exist: 'package:test/test.dart'` 之类的 error。
+> 动过带测试的子包（目前只有 `packages/dart_automix`）时，先在那个目录里跑一次 `flutter pub get`
+> （纯 Dart 包用 `dart pub get` 也行），再回根目录分析。
 
 当前仓库基线与期望结果：
 

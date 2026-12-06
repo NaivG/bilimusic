@@ -1,18 +1,27 @@
 import 'dart:async';
 
+import 'package:desktop_lyrics/desktop_lyrics.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lyrics_now/lyrics_now.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:bilimusic/core/audio/automix/automix_service.dart';
+import 'package:bilimusic/core/audio/automix/automix_service_impl.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_cache.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_config.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_manager.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
 import 'package:bilimusic/core/network/passport_store.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
+import 'package:bilimusic/core/storage/database.dart';
 import 'package:bilimusic/core/storage/size_lru_cache.dart';
 import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/features/player/logic/audio_focus_service.dart';
 import 'package:bilimusic/features/player/logic/audio_effects_service.dart';
 import 'package:bilimusic/features/player/logic/dual_audio_service.dart';
+import 'package:bilimusic/features/player/logic/long_audio_store.dart';
 import 'package:bilimusic/features/player/logic/sleep_timer_service.dart';
 import 'package:bilimusic/features/lyrics/lyric_progress_source.dart';
 import 'package:bilimusic/features/lyrics/lyrics_service.dart';
@@ -45,6 +54,15 @@ import 'package:mpv_audio_kit_ohos/mpv_audio_kit_ohos.dart';
 
 // ==================== 基础无依赖服务 ====================
 
+/// sqflite 单例的 Provider 形态。
+///
+/// 仓库里 [AppDatabase.instance] 是进程级单例（播放列表 / 长音频 / 离线缓存
+/// 都直接读它）。这里包一层 Provider，是为了让需要 KV 的服务按既有
+/// `ref.watch` 风格取用，并在测试里用 `ProviderContainer(overrides:)` 换掉。
+final databaseServiceProvider = Provider<AppDatabase>(
+  (ref) => AppDatabase.instance,
+);
+
 /// 离线缓存服务。
 ///
 /// 是长生命周期服务，必须在这里创建：ApiService 依赖它做查表/落盘，
@@ -66,6 +84,40 @@ final apiServiceProvider = Provider<ApiService>((ref) {
     offlineResolver: (music, qualityId) =>
         offline.resolveLocal(music, qualityId: qualityId),
   );
+});
+
+// ==================== 音频流 ====================
+
+/// 音频分段缓冲管理器：持有 loopback HTTP 端点与分片任务表。
+///
+/// 在线音频（含短音频）统一走这里。
+final audioStreamManagerProvider = Provider<AudioStreamManager?>((ref) {
+  if (!kAudioStreamPlaybackEnabled) {
+    debugPrint('[app_providers] 本地流播放已由编译开关关闭');
+    return null;
+  }
+
+  final api = ref.watch(apiServiceProvider);
+  // 先建设置管理器，让 CacheBudget / AudioStreamCacheBudget 在启动清理前
+  // 就按用户的缓存上限初始化好，避免用默认预算误删分片。
+  ref.watch(settingsManagerProvider);
+  final manager = AudioStreamManager(
+    urlResolver: (music, qualityId, cid) async {
+      final resolved = await api.resolveRemoteStream(
+        music,
+        qualityId: qualityId,
+        cid: cid,
+      );
+      if (!resolved.isRemote) {
+        throw StateError('无法刷新音频流 URL');
+      }
+      return resolved.url;
+    },
+  );
+  // 启动后台清理 / 转正上次留下的分片；不阻塞 UI，失败只记日志。
+  unawaited(manager.initialize());
+  ref.onDispose(manager.dispose);
+  return manager;
 });
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {
@@ -90,6 +142,30 @@ final dualAudioServiceProvider = Provider<DualAudioService>((ref) {
   return svc;
 });
 
+// ==================== AutoMix ====================
+
+/// AutoMix 运行时：解码（第 3 个 mpv.Player + `ao=pcm`）→ isolate 分析 → 规划
+/// → 可选的 EQ 过渡片段渲染。
+///
+/// 服务本身常驻、无副作用；真正的开关是设置里的「AutoMix（Beta）」：
+/// PlayerCoordinator 只在 `SettingsManager.automixEnabled` 为 true 时调用
+/// `warmCurrent` / `prepareTransition` / `prepareSegment`，并在片段不可用时
+/// 回退固定 crossfade。关闭时不会创建第三播放器，也不会有任何分析 / 渲染。
+///
+/// OHOS 占位模式（libmpv 引导失败）下返回 null：它的解码器要新建一个
+/// mpv.Player，没有 libmpv 只会白建一个必然失败的实例、白挂一串错误日志。
+final automixServiceProvider = Provider<AutomixService?>((ref) {
+  // 占位标志与 dualAudioServiceProvider 同源（同一个实例），不另判平台。
+  if (ref.watch(dualAudioServiceProvider).isPlaceholder) {
+    debugPrint('[app_providers] 占位模式，不创建 AutoMix 服务');
+    return null;
+  }
+  final db = ref.watch(databaseServiceProvider);
+  final service = createAutomixService(kvGet: db.kvGet, kvSet: db.kvSet);
+  ref.onDispose(service.dispose);
+  return service;
+});
+
 // ==================== 音频效果 ====================
 
 /// 音频效果（DSP af 链）的独立状态与持久化仓库。
@@ -105,6 +181,18 @@ final audioEffectsServiceProvider = Provider<AudioEffectsService>((ref) {
   svc.initialize();
   ref.onDispose(svc.dispose);
   return svc;
+});
+
+// ==================== 长音频位置数据 ====================
+
+/// 长音频的续听 / 已听区间 / 标记仓库。
+///
+/// 启动时提前开库，避免第一首长音频进来卡磁盘 I/O。
+final longAudioStoreProvider = Provider<LongAudioStore>((ref) {
+  final store = LongAudioStore();
+  unawaited(store.initialize());
+  ref.onDispose(store.dispose);
+  return store;
 });
 
 // ==================== 持久化播放列表 ====================
@@ -147,6 +235,14 @@ final settingsManagerProvider = Provider<SettingsManager>((ref) {
     CacheBudget.imageLimitBytes = CacheBudget.clamp(
       CacheBudget.mbToBytes(mgr.imageCacheLimitMb),
     );
+    // 分片目录独立于 musicCacheManager，预算按音乐缓存的一半推导，
+    // 避免用户把音乐缓存调小后长音频连一个 seek 窗口都放不下。
+    AudioStreamCacheBudget.limitBytes =
+        AudioStreamCacheBudget.limitForMusicBudget(CacheBudget.musicLimitBytes);
+    AudioStreamCacheBudget.perTrackLimitBytes =
+        AudioStreamCacheBudget.trackLimitForGlobal(
+          AudioStreamCacheBudget.limitBytes,
+        );
   }
 
   syncCacheBudget();
@@ -231,6 +327,10 @@ final playerCoordinatorProvider = Provider<PlayerCoordinator>((ref) {
     notificationService: ref.watch(notificationServiceProvider),
     apiService: ref.watch(apiServiceProvider),
     roamingService: ref.watch(roamingServiceProvider),
+    // 音频分段缓冲；null 表示编译开关关闭，播放走整份下载。
+    audioStreamManager: ref.watch(audioStreamManagerProvider),
+    // 自动规划过渡点；服务内部算不出来时 PlayerCoordinator 回退固定 crossfade。
+    automix: ref.watch(automixServiceProvider),
   );
   pc.initialize();
   ref.onDispose(pc.dispose);
@@ -311,6 +411,18 @@ final lyricProgressSourceProvider = Provider<PlayerLyricProgressSource>((ref) {
   );
   ref.onDispose(source.dispose);
   return source;
+});
+
+/// 桌面悬浮歌词的原生控制器（Windows/Linux/macOS）。
+///
+/// 原生窗口是长生命周期资源，按组合根约定在这里创建、在容器释放时 dispose；
+/// 帧驱动与设置订阅放在 `features/lyrics/lyrics_providers.dart` 的
+/// `desktopLyricsSyncProvider` 里，避免组合根依赖 UI provider。
+final desktopLyricsControllerProvider = Provider<DesktopLyrics?>((ref) {
+  if (!PlatformHelper.isDesktop) return null;
+  final controller = DesktopLyrics();
+  ref.onDispose(controller.dispose);
+  return controller;
 });
 
 // ==================== 局域网同步 ====================

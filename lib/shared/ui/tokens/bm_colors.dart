@@ -9,6 +9,9 @@ import 'package:bilimusic/shared/theme/app_palette.dart';
 /// 透明度只用 [BmAlpha] 里的固定值。
 @immutable
 class BmColors extends ThemeExtension<BmColors> {
+  /// 长音频标记色（暖金），六个主题共用同一值 —— 见 [marker]。
+  static const Color markerGold = Color(0xFFE9C486);
+
   // ===== 表面 =====
   /// 页面底（暖纸白）。
   final Color bg;
@@ -63,6 +66,9 @@ class BmColors extends ThemeExtension<BmColors> {
 
   /// 舞台高亮（金）。少量强调：徽标点、进度高亮、当前舞台标签。
   final Color highlight;
+
+  /// 长音频标记色（暖金）。
+  final Color marker;
 
   // ===== 线与状态层 =====
   /// 0.5px 分割线。
@@ -119,6 +125,7 @@ class BmColors extends ThemeExtension<BmColors> {
     required this.accentSoftStrong,
     required this.accentBorder,
     required this.highlight,
+    required this.marker,
     required this.hairline,
     required this.lineStrong,
     required this.fillMuted,
@@ -174,6 +181,7 @@ class BmColors extends ThemeExtension<BmColors> {
       ),
       accentBorder: scheme.primary.withValues(alpha: BmAlpha.border),
       highlight: scheme.tertiary,
+      marker: markerGold,
       hairline: scheme.outlineVariant,
       lineStrong: scheme.outline,
       fillMuted: onSurface.withValues(alpha: BmAlpha.fillMuted),
@@ -225,6 +233,7 @@ class BmColors extends ThemeExtension<BmColors> {
     Color? accentSoftStrong,
     Color? accentBorder,
     Color? highlight,
+    Color? marker,
     Color? hairline,
     Color? lineStrong,
     Color? fillMuted,
@@ -265,6 +274,7 @@ class BmColors extends ThemeExtension<BmColors> {
       accentSoftStrong: accentSoftStrong ?? this.accentSoftStrong,
       accentBorder: accentBorder ?? this.accentBorder,
       highlight: highlight ?? this.highlight,
+      marker: marker ?? this.marker,
       hairline: hairline ?? this.hairline,
       lineStrong: lineStrong ?? this.lineStrong,
       fillMuted: fillMuted ?? this.fillMuted,
@@ -311,6 +321,7 @@ class BmColors extends ThemeExtension<BmColors> {
       accentSoftStrong: mix(accentSoftStrong, other.accentSoftStrong),
       accentBorder: mix(accentBorder, other.accentBorder),
       highlight: mix(highlight, other.highlight),
+      marker: mix(marker, other.marker),
       hairline: mix(hairline, other.hairline),
       lineStrong: mix(lineStrong, other.lineStrong),
       fillMuted: mix(fillMuted, other.fillMuted),

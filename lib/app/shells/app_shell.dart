@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:bilimusic/features/lyrics/lyrics_providers.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
+import 'package:bilimusic/shared/ui/overlay/bm_toast.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
 import 'package:bilimusic/shared/utils/platform_helper.dart';
 import 'package:bilimusic/features/playlist/widgets/playlist_sheet.dart';
 import 'package:bilimusic/features/player/pip/pip_overlay.dart';
 import 'package:bilimusic/features/player/pip/pip_service.dart';
 import 'package:bilimusic/app/shells/landscape_shell.dart';
+import 'package:bilimusic/app/shells/player_shortcuts.dart';
 import 'package:bilimusic/app/shells/portrait_shell.dart';
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
 
@@ -61,9 +64,19 @@ class _AppShellState extends ConsumerState<AppShell> {
 
   @override
   Widget build(BuildContext context) {
+    // 桌面歌词同步器无 UI，但需要常驻：在壳层 watch 一次，确保容器不会在
+    // 设置页未打开时把它回收。
+    ref.watch(desktopLyricsSyncProvider);
+
+    // 试看曲开始播放时提示一次；计数器保证连续两首试看也各提示一次。
+    ref.listen<int>(chargePreviewNoticeProvider, (previous, next) {
+      if (next == 0) return;
+      showBmToast(context, '该视频为充电专属，当前仅可试听片段；充电后可收听完整版');
+    });
+
     // 桌面端 PiP 模式优先渲染
     if (_pipService.isPipMode) {
-      return const PipOverlay();
+      return const PlayerShortcuts(child: PipOverlay());
     }
 
     final useLandscapeLayout = LandscapeBreakpoints.shouldUseLandscapeLayout(
@@ -82,26 +95,28 @@ class _AppShellState extends ConsumerState<AppShell> {
       });
     }
 
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && _pageManager.canPop) {
-          _pageManager.pop();
-        }
-      },
-      child: ListenableBuilder(
-        listenable: _pageManager,
-        builder: (context, child) {
-          final currentPage = _pageManager.currentPage;
-
-          // 横屏布局优先判断
-          if (useLandscapeLayout) {
-            return _buildLandscapeShell(currentPage);
+    return PlayerShortcuts(
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, result) {
+          if (!didPop && _pageManager.canPop) {
+            _pageManager.pop();
           }
-
-          // 竖屏布局
-          return _buildPortraitShell(currentPage);
         },
+        child: ListenableBuilder(
+          listenable: _pageManager,
+          builder: (context, child) {
+            final currentPage = _pageManager.currentPage;
+
+            // 横屏布局优先判断
+            if (useLandscapeLayout) {
+              return _buildLandscapeShell(currentPage);
+            }
+
+            // 竖屏布局
+            return _buildPortraitShell(currentPage);
+          },
+        ),
       ),
     );
   }

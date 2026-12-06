@@ -35,6 +35,9 @@ class Music {
   final List<Page> pages; // ⚠️ 已废弃，请使用 BiliItem.pages
   final bool isFavorite;
 
+  /// 稿件简介（view API 的 `data.desc`）。
+  final String description;
+
   /// 当前分P索引（用于多P视频）
   final int currentPageIndex;
 
@@ -54,6 +57,7 @@ class Music {
     this.isFavorite = false,
     this.currentPageIndex = 0,
     this.renderStyle = MusicRenderStyle.card,
+    this.description = '',
   });
 
   factory Music.fromJson(Map<String, dynamic> json) {
@@ -79,6 +83,7 @@ class Music {
       pages: pagesList,
       isFavorite: json['isFavorite'] ?? false,
       currentPageIndex: json['currentPageIndex'] ?? 0,
+      description: json['description']?.toString() ?? '',
       renderStyle: json['renderStyle'] != null
           ? MusicRenderStyle.values.firstWhere(
               (e) => e.name == json['renderStyle'],
@@ -102,6 +107,7 @@ class Music {
       'isFavorite': isFavorite,
       'currentPageIndex': currentPageIndex,
       'renderStyle': renderStyle.name,
+      if (description.isNotEmpty) 'description': description,
     };
   }
 
@@ -201,6 +207,7 @@ class Music {
     Artist? artist,
     String? album,
     String? coverUrl,
+    String? description,
   }) {
     return Music(
       id: id,
@@ -215,6 +222,7 @@ class Music {
       isFavorite: isFavorite ?? this.isFavorite,
       currentPageIndex: currentPageIndex ?? this.currentPageIndex,
       renderStyle: renderStyle ?? this.renderStyle,
+      description: description ?? this.description,
     );
   }
 

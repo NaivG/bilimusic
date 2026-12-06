@@ -5,10 +5,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:bilimusic/app/app_providers.dart';
 import 'package:bilimusic/features/player/logic/dual_audio_service.dart';
+import 'package:bilimusic/features/player/long_audio_providers.dart';
 import 'package:bilimusic/features/player/models/player_state.dart';
 import 'package:bilimusic/features/player/now_playing/album_section.dart';
+import 'package:bilimusic/features/player/now_playing/apple_cover.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/features/player/widgets/album_progress_bar.dart';
+import 'package:bilimusic/features/player/widgets/long_audio_timeline.dart';
 import 'package:bilimusic/shared/theme/theme_registry.dart';
 import 'package:bilimusic/shared/ui/stage/bm_audio_quality_badge.dart';
 import 'package:bilimusic/shared/utils/formatters.dart';
@@ -123,6 +126,125 @@ void main() {
       await _pumpSection(tester, size: const Size(390, 1200));
       expect(find.byType(SingleChildScrollView), findsNothing);
       expect(find.text(formatDuration(_duration)), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('长音频：进度块换成时间轴，封面让位后不溢出', (tester) async {
+      const longDuration = Duration(hours: 2, minutes: 4, seconds: 13);
+      final harness = await _pumpSection(
+        tester,
+        size: const Size(390, 844),
+        duration: longDuration,
+        trackId: 'BV1LONG',
+      );
+
+      // 旧进度条不在，时间轴在。
+      expect(find.byType(AlbumProgressBar), findsNothing);
+      expect(find.byType(LongAudioTimeline), findsOneWidget);
+
+      // 大读数 / 剩余 / 总长 / 刻度都出来了。
+      expect(find.text('01:05:12'), findsNothing, reason: '位置由 stub 决定');
+      expect(find.text('共 ${formatDuration(longDuration)}'), findsOneWidget);
+      expect(find.text('1:00'), findsOneWidget); // 30 分钟一格
+      expect(tester.takeException(), isNull);
+      expect(harness.commands.seeks, isEmpty);
+    });
+
+    testWidgets('长音频：封面让位给时间轴（比同尺寸歌曲封面小）', (tester) async {
+      final songCover = await _pumpSection(tester, size: const Size(390, 844));
+      final songSize = tester.getSize(find.byType(AppleMusicCover));
+
+      final longCover = await _pumpSection(
+        tester,
+        size: const Size(390, 844),
+        duration: const Duration(hours: 2),
+        trackId: 'BV1LONG',
+      );
+      final longSize = tester.getSize(find.byType(AppleMusicCover));
+
+      expect(
+        longSize.width,
+        lessThan(songSize.width),
+        reason: '时间轴比旧进度块高，封面必须让出这部分高度',
+      );
+      expect(songCover.commands.seeks, isEmpty);
+      expect(longCover.commands.seeks, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('长音频：音量行与歌曲停在同一高度，底部不多留空', (tester) async {
+      for (final size in <Size>[const Size(360, 679), const Size(412, 803)]) {
+        await _pumpSection(tester, size: size);
+        final songVolume = tester
+            .getCenter(find.byIcon(Icons.volume_up_rounded))
+            .dy;
+        final songBottomGap = size.height - songVolume;
+
+        await _pumpSection(
+          tester,
+          size: size,
+          duration: const Duration(hours: 2, minutes: 4, seconds: 13),
+          trackId: 'BV1LONG',
+        );
+        final longVolume = tester
+            .getCenter(find.byIcon(Icons.volume_up_rounded))
+            .dy;
+
+        expect(
+          longVolume,
+          closeTo(songVolume, 1.0),
+          reason: '长音频与歌曲的音量行应对齐，底部三键条上方不能多出一截空白',
+        );
+        expect(
+          size.height - longVolume,
+          closeTo(songBottomGap, 1.0),
+          reason: '两套版式的底部留白必须一致',
+        );
+        expect(tester.takeException(), isNull);
+      }
+    });
+
+    testWidgets('横屏左栏：进度块移到右栏后不再占左栏高度', (tester) async {
+      const size = Size(507, 838);
+      const longDuration = Duration(hours: 2, minutes: 4, seconds: 13);
+
+      // 长音频 + 左栏自画时间轴：封面为四行时间轴让位。
+      await _pumpSection(
+        tester,
+        size: size,
+        duration: longDuration,
+        trackId: 'BV1LONG',
+      );
+      final withBlockCover = tester.getSize(find.byType(AppleMusicCover)).width;
+
+      // 横屏右栏接管时间轴后，左栏不能再为它留高度。
+      await _pumpSection(
+        tester,
+        size: size,
+        duration: longDuration,
+        trackId: 'BV1LONG',
+        showSeekBlock: false,
+      );
+      final withoutBlockCover = tester
+          .getSize(find.byType(AppleMusicCover))
+          .width;
+      expect(find.byType(AlbumProgressBar), findsNothing);
+      expect(find.byType(LongAudioTimeline), findsNothing);
+
+      // 对照普通歌曲（同一可用宽高、自带进度块）的封面量度。
+      await _pumpSection(tester, size: size);
+      final songCover = tester.getSize(find.byType(AppleMusicCover)).width;
+
+      expect(
+        withoutBlockCover,
+        greaterThan(withBlockCover + 40),
+        reason: '隐藏的时间轴不应再压缩封面',
+      );
+      expect(
+        withoutBlockCover,
+        closeTo(songCover, songCover * 0.1),
+        reason: '横屏左栏应基本复用普通歌曲的封面尺寸',
+      );
       expect(tester.takeException(), isNull);
     });
 
@@ -312,6 +434,9 @@ Future<_Harness> _pumpSection(
   required Size size,
   PlayerState state = const PlayerPlaying(),
   String qualityId = '30280',
+  Duration duration = _duration,
+  String trackId = 'BV1TEST',
+  bool showSeekBlock = true,
 }) async {
   _applyViewSize(tester, size);
   final audio = _StubDualAudioService(
@@ -325,6 +450,8 @@ Future<_Harness> _pumpSection(
       overrides: [
         dualAudioServiceProvider.overrideWithValue(audio),
         playbackCommandsProvider.overrideWith(() => commands),
+        // 长音频分支读已听区间与标记：给它一个空状态即可，避免真的开库。
+        longAudioProvider.overrideWith(() => _StubLongAudio(duration)),
       ],
       child: MaterialApp(
         debugShowCheckedModeBanner: false,
@@ -337,8 +464,9 @@ Future<_Harness> _pumpSection(
               title: '夜航中的城市灯火与你温柔而漫长的告白',
               artist: '不才',
               album: '夜航星 · Single',
-              duration: _duration,
-              trackId: 'BV1TEST',
+              duration: duration,
+              trackId: trackId,
+              showSeekBlock: showSeekBlock,
               isPlaying: true,
               playModeIcon: Icons.repeat_rounded,
               onPlayPause: () {},
@@ -354,6 +482,20 @@ Future<_Harness> _pumpSection(
   );
   await _settleEntrance(tester);
   return _Harness(audio: audio, commands: commands);
+}
+
+/// 长音频状态替身：只给时长，不读盘、不落库。
+class _StubLongAudio extends LongAudioController {
+  _StubLongAudio(this._duration);
+
+  final Duration _duration;
+
+  @override
+  LongAudioState build() =>
+      LongAudioState(trackKey: 'BV1LONG_1', duration: _duration, loaded: true);
+
+  @override
+  void dismissResumeOffer() {}
 }
 
 /// 单独渲染进度区块，用于手势断言（不经过 AlbumSection 的布局与动画）。

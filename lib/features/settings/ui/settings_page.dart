@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/features/lan_sync/ui/sync_page.dart';
+import 'package:bilimusic/features/lyrics/lyrics_providers.dart';
 import 'package:bilimusic/features/settings/settings_manager.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/features/onboarding/ui/open_onboarding.dart';
@@ -141,7 +142,7 @@ class SettingsPage extends ConsumerWidget {
           ),
           _buildAudioGroup(ref, settings),
           _buildAppearanceGroup(ref, settings),
-          _buildLyricsGroup(settings, ref.read(settingsProvider.notifier)),
+          _buildLyricsGroup(ref, settings, ref.read(settingsProvider.notifier)),
           _buildDeviceGroup(ref, settings),
           _buildDataGroup(settings, ref.read(settingsProvider.notifier)),
           _buildAboutGroup(context),
@@ -175,7 +176,11 @@ class SettingsPage extends ConsumerWidget {
   ) {
     return BmSettingsGroup(
       title: '播放',
-      footer: '交叉淡入淡出仅对自动切歌生效；手动切歌不会触发。',
+      // footer 随 AutoMix 切换：开启时过渡由 AutoMix 片段承担，再写
+      // 交叉淡入淡出的生效范围会误导用户。
+      footer: settings.automixEnabled
+          ? 'AutoMix 仅对自动切歌生效；手动切歌不会触发。'
+          : '交叉淡入淡出仅对自动切歌生效；手动切歌不会触发。',
       children: [
         BmSettingsSwitchRow(
           title: '自动播放下一首',
@@ -184,13 +189,28 @@ class SettingsPage extends ConsumerWidget {
           onChanged: notifier.setAutoPlayNext,
         ),
         BmSettingsSwitchRow(
+          title: 'AutoMix（Beta）',
+          subtitle: '自动选小节过渡点，用分频段 EQ 片段完成过渡（与交叉淡入淡出互斥）',
+          icon: Icons.multitrack_audio_outlined,
+          value: settings.automixEnabled,
+          onChanged: (value) => _onAutomixChanged(context, notifier, value),
+        ),
+        BmSettingsSwitchRow(
           title: '交叉淡入淡出',
           subtitle: '歌曲自动切换时平滑过渡（仅自动切歌生效）',
           icon: Icons.graphic_eq_outlined,
           value: settings.crossfadeEnabled,
           onChanged: notifier.setCrossfadeEnabled,
         ),
-        if (settings.crossfadeEnabled) ...[
+        // AutoMix 与交叉淡入淡出互斥（互斥由 manager 的 setter 保证）：
+        // AutoMix 开启时隐藏 crossfade 的时长 / 预加载子项，改为一行说明。
+        if (settings.automixEnabled)
+          BmSettingsRow(
+            title: '过渡方式',
+            subtitle: '过渡由 AutoMix 生成的 EQ 片段承担；不可用时回退交叉淡入淡出。',
+            icon: Icons.swap_horiz_outlined,
+          )
+        else if (settings.crossfadeEnabled) ...[
           BmSettingsSwitchRow(
             title: '自动过渡（跟随歌曲时长）',
             subtitle: '过渡时长取歌曲时长的 3%（1–10 秒）',
@@ -246,6 +266,48 @@ class SettingsPage extends ConsumerWidget {
           ),
       ],
     );
+  }
+
+  /// AutoMix 开关：从关到开先弹窗，关闭直接生效。
+  Future<void> _onAutomixChanged(
+    BuildContext context,
+    SettingsNotifier notifier,
+    bool value,
+  ) async {
+    if (!value) {
+      await notifier.setAutomixEnabled(false);
+      return;
+    }
+
+    final confirmed = await showBmDialog<bool>(
+      context: context,
+      builder: (dialogContext) => BmDialog(
+        title: '开启 AutoMix（Beta）',
+        content: const Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'AutoMix 仍是 Beta 功能，过渡点识别与片段生成可能存在问题。'
+              '分析在本机后台进行，会间歇性占用 CPU，可能带来发热、耗电或卡顿。',
+            ),
+          ],
+        ),
+        actions: [
+          BmDialogAction(
+            label: '取消',
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+          ),
+          BmDialogAction(
+            label: '仍要开启',
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+    await notifier.setAutomixEnabled(true);
   }
 
   Widget _buildAudioGroup(WidgetRef ref, SettingsState settings) {
@@ -339,7 +401,12 @@ class SettingsPage extends ConsumerWidget {
     );
   }
 
-  Widget _buildLyricsGroup(SettingsState settings, SettingsNotifier notifier) {
+  Widget _buildLyricsGroup(
+    WidgetRef ref,
+    SettingsState settings,
+    SettingsNotifier notifier,
+  ) {
+    final desktopLyricsEnabled = ref.watch(desktopLyricsEnabledProvider);
     return BmSettingsGroup(
       title: '歌词',
       children: [
@@ -350,6 +417,14 @@ class SettingsPage extends ConsumerWidget {
           value: settings.showLyrics,
           onChanged: notifier.setShowLyrics,
         ),
+        if (PlatformHelper.isDesktop && desktopLyricsEnabled)
+          BmSettingsSwitchRow(
+            title: '锁定桌面歌词',
+            subtitle: '开启后点击穿透；关闭后可拖动调整位置',
+            icon: Icons.lock_outline,
+            value: settings.desktopLyricsClickThrough,
+            onChanged: notifier.setDesktopLyricsClickThrough,
+          ),
       ],
     );
   }
@@ -551,7 +626,7 @@ class SettingsPage extends ConsumerWidget {
             ),
             const SizedBox(height: BmTokens.s2),
             Text(
-              '© 2025-2026 NaivG.',
+              '© 2025-2027 NaivG and contributors.',
               style: type.caption.copyWith(color: colors.textTertiary),
             ),
           ],

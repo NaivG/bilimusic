@@ -1,0 +1,12 @@
+include: package:lints/recommended.yaml
+
+analyzer:
+  language:
+    strict-casts: false
+    strict-inference: false
+
+linter:
+  rules:
+    avoid_print: false
+    constant_identifier_names: false
+    non_constant_identifier_names: false

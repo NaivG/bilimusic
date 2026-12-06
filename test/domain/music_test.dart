@@ -53,4 +53,26 @@ void main() {
       expect(music('BV1', '123').sameTrackAs(music('BV1', '123')), isTrue);
     });
   });
+
+  group('Music.description（长音频简介）', () {
+    test('JSON 往返保留简介', () {
+      final source = music('BV1', '1').copyWith(description: '两小时暴雨白噪音。');
+      final round = Music.fromJson(source.toJson());
+      expect(round.description, '两小时暴雨白噪音。');
+    });
+
+    test('旧数据没有 description 字段时回退空串', () {
+      final json = music('BV1', '1').toJson()..remove('description');
+      expect(Music.fromJson(json).description, isEmpty);
+    });
+
+    test('空简介不写进 JSON（不撑大落盘体积）', () {
+      expect(music('BV1', '1').toJson().containsKey('description'), isFalse);
+    });
+
+    test('copyWith 不带 description 时保留原值', () {
+      final withDesc = music('BV1', '1').copyWith(description: '原文');
+      expect(withDesc.copyWith(title: '新标题').description, '原文');
+    });
+  });
 }

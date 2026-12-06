@@ -225,22 +225,22 @@ Widget applyShellChromeInset(
   );
 }
 
-/// 共享的页面切换容器：把 [ShellPageManager] 记录的动作与方向转交给
-/// [BmPageSwitcher]。
+/// 共享的页面栈容器：把 [ShellPageManager] 的整个非 detail 栈交给
+/// [BmPageStack]。
 ///
-/// 详见 [ShellPageManager.basePage]：当栈顶是 detail 时，调用方应该把
-/// KeyedSubtree 的 key 设为 `ShellPageManager.basePageKey`，使 detail 进入/离开
-/// 不会触发底层的过渡动画。
-Widget shellPageSwitcher({
-  required Key key,
-  required Widget child,
-  required BmPageTransitionKind kind,
-  required int direction,
+/// 每一帧都保留在自己的 Element 树里：从二级页面返回时，下层页面只是
+/// 从 offstage 解冻，不会重建 State / 滚动位置 / 已加载数据。detail 仍由
+/// [buildShellDetailLayer] 独立渲染，进出详情页不会触发底层过渡。
+Widget shellPageStack({
+  required ShellPageManager pageManager,
+  required Widget Function(ShellPageEntry entry) buildPage,
 }) {
-  return BmPageSwitcher(
-    pageKey: key,
-    kind: kind,
-    direction: direction,
-    child: child,
+  return BmPageStack(
+    pages: <BmPageStackEntry>[
+      for (final entry in pageManager.baseEntries)
+        BmPageStackEntry(pageKey: entry.pageKey, child: buildPage(entry)),
+    ],
+    kind: pageManager.lastTransitionKind,
+    direction: pageManager.lastTransitionDirection,
   );
 }

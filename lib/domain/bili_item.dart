@@ -124,6 +124,7 @@ class BiliItem {
         isFavorite: false,
         currentPageIndex: idx,
         renderStyle: MusicRenderStyle.card,
+        description: (data['desc']?.toString() ?? '').trim(),
       );
     }).toList();
 

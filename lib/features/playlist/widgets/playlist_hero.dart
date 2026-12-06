@@ -26,6 +26,8 @@ class PlaylistHero extends StatelessWidget {
     this.onShufflePlay,
     this.onToggleLike,
     this.onAddToPlaylist,
+    this.onSaveAsPlaylist,
+    this.onInsertPlaylist,
     this.onExportEntries,
     this.onImportEntries,
     this.onOfflineCacheAll,
@@ -43,6 +45,12 @@ class PlaylistHero extends StatelessWidget {
   final VoidCallback? onShufflePlay;
   final VoidCallback? onToggleLike;
   final VoidCallback? onAddToPlaylist;
+
+  /// 把临时曲目列表（多P视频等）另存为一个新的用户歌单。
+  final VoidCallback? onSaveAsPlaylist;
+
+  /// 把当前列表插入到一个已有本地歌单。
+  final VoidCallback? onInsertPlaylist;
   final VoidCallback? onExportEntries;
   final VoidCallback? onImportEntries;
   final VoidCallback? onOfflineCacheAll;
@@ -111,13 +119,30 @@ class PlaylistHero extends StatelessWidget {
     final noSongs = songs.isEmpty;
     return Menu(
       children: [
-        if (onAddToPlaylist != null) ...[
-          MenuAction(
-            title: '添加到播放列表',
-            image: MenuImage.icon(Icons.playlist_add),
-            attributes: MenuActionAttributes(disabled: noSongs),
-            callback: () => onAddToPlaylist?.call(),
-          ),
+        if (onAddToPlaylist != null ||
+            onSaveAsPlaylist != null ||
+            onInsertPlaylist != null) ...[
+          if (onAddToPlaylist != null)
+            MenuAction(
+              title: '添加到播放列表',
+              image: MenuImage.icon(Icons.playlist_add),
+              attributes: MenuActionAttributes(disabled: noSongs),
+              callback: () => onAddToPlaylist?.call(),
+            ),
+          if (onSaveAsPlaylist != null)
+            MenuAction(
+              title: '另存为歌单',
+              image: MenuImage.icon(Icons.save_as_outlined),
+              attributes: MenuActionAttributes(disabled: noSongs),
+              callback: () => onSaveAsPlaylist?.call(),
+            ),
+          if (onInsertPlaylist != null)
+            MenuAction(
+              title: '插入歌单',
+              image: MenuImage.icon(Icons.playlist_add_circle_outlined),
+              attributes: MenuActionAttributes(disabled: noSongs),
+              callback: () => onInsertPlaylist?.call(),
+            ),
           MenuSeparator(),
         ],
         MenuAction(

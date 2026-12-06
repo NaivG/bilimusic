@@ -6,6 +6,7 @@
 
 #include "generated_plugin_registrant.h"
 
+#include <desktop_lyrics/desktop_lyrics_plugin.h>
 #include <irondash_engine_context/irondash_engine_context_plugin.h>
 #include <mpv_audio_kit/mpv_audio_kit_plugin.h>
 #include <restart_app/restart_app_plugin.h>
@@ -15,6 +16,9 @@
 #include <window_manager/window_manager_plugin.h>
 
 void fl_register_plugins(FlPluginRegistry* registry) {
+  g_autoptr(FlPluginRegistrar) desktop_lyrics_registrar =
+      fl_plugin_registry_get_registrar_for_plugin(registry, "DesktopLyricsPlugin");
+  desktop_lyrics_plugin_register_with_registrar(desktop_lyrics_registrar);
   g_autoptr(FlPluginRegistrar) irondash_engine_context_registrar =
       fl_plugin_registry_get_registrar_for_plugin(registry, "IrondashEngineContextPlugin");
   irondash_engine_context_plugin_register_with_registrar(irondash_engine_context_registrar);

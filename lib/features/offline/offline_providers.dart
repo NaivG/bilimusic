@@ -1,10 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:bilimusic/app/app_providers.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_manager.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_resolution.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_task.dart';
+import 'package:bilimusic/domain/audio_quality.dart';
+import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/features/offline/logic/offline_cache_index.dart';
 import 'package:bilimusic/features/offline/models/offline_track.dart';
+import 'package:bilimusic/features/offline/services/offline_cache_service.dart';
 
 /// 当前进行中的下载进度（key → 进度）。
 ///
@@ -35,9 +43,10 @@ class OfflineTracksNotifier extends AsyncNotifier<List<OfflineTrack>> {
 
   /// 下载一首曲子到离线目录（**永久**保存，用户显式触发）。
   ///
-  /// 取流复用 `ApiService.getAudioUrl`（离线表 → 临时缓存 → 联网），它只负责
-  /// 给一个能播的本地路径、不碰永久目录；"落进离线目录 + 登记"由这里做。
-  /// 因此刚播过（已在临时缓存里）的歌再点下载是瞬间完成的改名，不会重新联网。
+  /// 长音频在线流优先复用 `AudioStreamManager` 的分段任务：下载自己持有
+  /// session，切歌只释放播放方的引用，不会打断下载；完成后分片顺序写进
+  /// 离线目录。分段流不可用时回退 `ApiService.getAudioUrl`（离线表 →
+  /// 临时缓存 → 整份联网下载），再走原来的改名落盘。
   ///
   /// 失败抛异常由 UI 提示。
   Future<OfflineTrack> download(Music music) async {
@@ -70,11 +79,24 @@ class OfflineTracksNotifier extends AsyncNotifier<List<OfflineTrack>> {
       }
     }
 
+    // 长音频优先复用分段流任务：它不随切歌取消（离线下载自己持有 session），
+    // 解析失败 / 网络失败再回退到原来的整份下载。
+    final streamed = await _downloadViaStream(
+      target,
+      qualityId: qualityId,
+      svc: svc,
+    );
+    if (streamed != null) return streamed;
+
     final audio = await ref
         .read(apiServiceProvider)
         .getAudioUrl(target, qualityId: qualityId);
     if (audio.path.isEmpty) {
       throw StateError('无法获取音频流，请检查网络或稍后重试');
+    }
+    // 试看片段只有 10 分钟，写进离线目录会被当成完整曲目；直接拒绝。
+    if (audio.qualityId == kPreviewQualityId) {
+      throw StateError('该视频为充电专属，当前账号只能获取试看片段，无法下载完整音频');
     }
 
     final cid = svc.effectiveCid(target);
@@ -94,6 +116,97 @@ class OfflineTracksNotifier extends AsyncNotifier<List<OfflineTrack>> {
     final fallback = await svc.find(target.id, cid);
     if (fallback != null) return fallback;
     throw StateError('落盘失败，请检查离线目录是否可写');
+  }
+
+  /// 尝试用分段流任务完成一次离线下载。
+  ///
+  /// 返回 null 表示“这条路走不通，调用方回退整份下载”；试看片段、重复下载
+  /// 这类不该回退的情况直接抛异常。
+  Future<OfflineTrack?> _downloadViaStream(
+    Music music, {
+    required String qualityId,
+    required OfflineCacheService svc,
+  }) async {
+    // 短音频整份下载只要几秒，没必要为它建分片目录；离线复用只跟长音频
+    // 灰度的范围保持一致。
+    if (!isLongAudioDuration(music.duration)) return null;
+    final manager = ref.read(audioStreamManagerProvider);
+    if (manager == null) return null;
+
+    final api = ref.read(apiServiceProvider);
+    AudioStreamResolution resolution;
+    try {
+      resolution = await api.resolveStream(music, qualityId: qualityId);
+    } on Object catch (error) {
+      debugPrint('[Offline] 解析音频流失败，回退整份下载 ${music.title}: $error');
+      return null;
+    }
+
+    if (resolution.isLocal) {
+      if (resolution.qualityId == kPreviewQualityId) {
+        throw StateError('该视频为充电专属，当前账号只能获取试看片段，无法下载完整音频');
+      }
+      final saved = await svc.persistFromFile(
+        music: music,
+        sourcePath: resolution.path,
+        qualityId: resolution.qualityId,
+      );
+      ref.invalidateSelf();
+      return saved;
+    }
+    if (!resolution.isRemote) return null;
+
+    if (!svc.beginStreamingDownload(music)) {
+      throw StateError('该曲目正在下载中');
+    }
+
+    AudioStreamDownload? download;
+    StreamSubscription<AudioStreamTaskSnapshot>? snapshots;
+    try {
+      try {
+        // 离线下载不需要 loopback 地址：直接用不发布的下载句柄，连端口
+        // 绑定失败都不影响。
+        download = await manager.acquireDownload(
+          music: music,
+          resolution: resolution,
+        );
+        final task = download.task;
+        snapshots = task.snapshots.listen((snapshot) {
+          svc.reportStreamingProgress(
+            music: music,
+            received: snapshot.cachedBytes,
+            total: snapshot.totalBytes,
+          );
+        });
+        final initial = task.snapshot();
+        svc.reportStreamingProgress(
+          music: music,
+          received: initial.cachedBytes,
+          total: initial.totalBytes,
+        );
+        await task.ensureComplete();
+      } on Object catch (error) {
+        debugPrint('[Offline] 分段流下载失败，回退整份下载 ${music.title}: $error');
+        await download?.release();
+        download = null;
+        return null;
+      }
+
+      final saved = await svc.persistFromStream(
+        music: music,
+        source: download.task.readAllBytes(),
+        qualityId: resolution.qualityId,
+      );
+      // 离线目录已经拿到完整文件：释放时直接删分片，不再转正到音乐缓存。
+      await download.markExternallySaved();
+      ref.invalidateSelf();
+      if (saved != null) return saved;
+      throw StateError('落盘失败，请检查离线目录是否可写');
+    } finally {
+      await snapshots?.cancel();
+      if (download != null) await download.release();
+      svc.finishStreamingDownload(music);
+    }
   }
 
   /// 批量下载一组曲目到离线目录（歌单「离线缓存全部」的入口）。

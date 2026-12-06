@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:bilimusic/app/app_providers.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_cache.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
+import 'package:bilimusic/core/storage/size_lru_cache.dart';
 import 'package:bilimusic/core/storage/storage_path_resolver.dart';
 import 'package:bilimusic/features/auth/user_providers.dart';
 import 'package:bilimusic/features/offline/offline_providers.dart';
@@ -43,7 +45,11 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
   String _musicCacheSize = '计算中...';
   String _imageCacheSize = '计算中...';
   String _lyricsCacheSize = '计算中...';
+  String _streamCacheSize = '计算中...';
   String _totalCacheSize = '计算中...';
+
+  /// 音频分片缓存是否在当前平台 / 开关下启用。
+  bool _hasStreamCache = false;
 
   /// 清空歌词缓存进行中（避免连点重复清空 + 重新搜索）。
   bool _lyricsBusy = false;
@@ -127,13 +133,20 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
     final musicSize = int.tryParse(sizes['music'] ?? '0') ?? 0;
     final imageSize = int.tryParse(sizes['image'] ?? '0') ?? 0;
     final lyricsSize = int.tryParse(sizes['lyrics'] ?? '0') ?? 0;
-    final totalSize = musicSize + imageSize + lyricsSize;
+
+    // 分片目录是独立预算，不在 musicCacheManager 的统计里。
+    final streamManager = ref.read(audioStreamManagerProvider);
+    if (streamManager != null) await streamManager.initialize();
+    final streamSize = await (streamManager?.cachedBytes() ?? Future.value(0));
+    final totalSize = musicSize + imageSize + lyricsSize + streamSize;
 
     if (mounted) {
       setState(() {
         _musicCacheSize = _formatBytes(musicSize, 2);
         _imageCacheSize = _formatBytes(imageSize, 2);
         _lyricsCacheSize = _formatBytes(lyricsSize, 2);
+        _streamCacheSize = _formatBytes(streamSize, 2);
+        _hasStreamCache = streamManager != null;
         _totalCacheSize = _formatBytes(totalSize, 2);
       });
     }
@@ -289,6 +302,14 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
                         '$_musicCacheSize / '
                             '${_formatCacheLimitMb(settings.musicCacheLimitMb)}',
                       ),
+                      if (_hasStreamCache) ...[
+                        _buildDivider(),
+                        _buildInfoRow(
+                          '音频缓冲',
+                          '$_streamCacheSize / '
+                              '${_formatBytes(AudioStreamCacheBudget.limitForMusicBudget(CacheBudget.mbToBytes(settings.musicCacheLimitMb)), 0)}',
+                        ),
+                      ],
                       _buildDivider(),
                       _buildInfoRow(
                         '图片缓存',
@@ -509,10 +530,14 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
   }
 
   void _clearCache() async {
-    final confirm = await _confirm('清除缓存', '确定要清除所有缓存吗？这将包括图片、音乐与歌词缓存数据。');
+    final confirm = await _confirm('清除缓存', '确定要清除所有缓存吗？这将包括图片、音乐、歌词与音频缓冲数据。');
 
     if (confirm) {
       try {
+        // 分片目录独立于音乐缓存，先清分片再清音乐缓存：clearCache 会等
+        // 启动清理跑完，避免刚清完又被一次转正重新写进音乐缓存。
+        // 正在播放 / 下载的那份由管理器保护。
+        await ref.read(audioStreamManagerProvider)?.clearCache();
         await imageCacheManager.emptyCache();
         await musicCacheManager.emptyCache();
         // 歌词多一层内存缓存（LyricsService 的 payload/sources/失败冷却），
@@ -734,6 +759,8 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
         await prefs.remove('recommendations_cache');
         await prefs.remove('guess_you_like_cache');
 
+        // 先清分片，避免启动清理把完整分片转正回刚清空的音乐缓存。
+        await ref.read(audioStreamManagerProvider)?.clearCache();
         await musicCacheManager.emptyCache();
         await imageCacheManager.emptyCache();
         // 只清磁盘层即可：这里马上要重启进程，内存层随进程一起没了。

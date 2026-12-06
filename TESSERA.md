@@ -14,7 +14,7 @@ Five parallel clients live in this repo. They share the Bilibili API protocol, b
 | Chrome extension (MV3) | `extension/manifest.json` | zero-build, plain JS |
 | OpenHarmony host | `ohos/entry/.../EntryAbility.ets` | shares `lib/`, built via `tool/ohos_build.ps1` |
 
-`packages/` holds path dependencies (not published to pub.dev): `audio_service_ohos`, `share_plus_ohos`, `mpv_audio_kit_ohos` (OHOS platform impls), `audio_session` and `file_picker` (whole-package vendored — the latter two also need matching `dependency_overrides` in `pubspec.yaml`).
+`packages/` holds path dependencies (not published to pub.dev): `audio_service_ohos`, `share_plus_ohos`, `mpv_audio_kit_ohos` (OHOS platform impls), `audio_session` and `file_picker` (whole-package vendored — the latter two also need matching `dependency_overrides` in `pubspec.yaml`), plus `dart_automix` (the pure-Dart AutoMix engine: analysis, pair planning, EQ transition segments).
 
 ## Commands
 
@@ -30,6 +30,7 @@ flutter build windows                # build the platform you touched
 - **Use `dart analyze --no-fatal-warnings`, not `flutter analyze`.** The repo carries a standing baseline of ~36 `info`-level lints (`prefer_final_fields`, `prefer_initializing_formals`, `deprecated_member_use`, `sized_box_for_whitespace`). `flutter analyze` exits 1 on those; `dart analyze --no-fatal-warnings` exits 0. Do not "fix" the unrelated baseline lints, but do not add new ones either.
 - **`dart format .` is not optional.** CI runs it and the bot auto-commits any diff back onto your branch as `Format code for <sha>` — unformatted code produces a stray bot commit on your PR.
 - **Run only the affected test directory** by default (`flutter test test/settings/`); a single file is `flutter test test/settings/title_meta_filter_test.dart`. Run the full `flutter test` before opening a PR.
+- **Sub-packages need their own `pub get` before `dart analyze`.** A root `flutter pub get` never writes `.dart_tool/package_config.json` for the `packages/` path dependencies, and `dart analyze` walks `packages/*/test/`, so a missing per-package config surfaces as `Target of URI doesn't exist: 'package:test/test.dart'` errors. Run `flutter pub get` (or `dart pub get` for the pure-Dart engine) inside `packages/dart_automix` first. CI does this in its `Install sub-package dependencies` step.
 
 Per-client verification (mandatory when you touch that client):
 
@@ -67,6 +68,7 @@ dart run tool/db_schema_check.dart [--downgrade]
 6. **Do not "simplify" the database placement/migration code** in `lib/core/storage/`. Two invariants must hold: `AppDatabase.database` is single-flight (`playlistService.initialize()` and `migrateFromPrefsOnce()` race), and a failed relocation must never return a location with no database. Update the `test/storage/` regression tests when you touch this code.
 7. **A version bump is a three-place edit**: `pubspec.yaml` (`version: x.y.z+build`), `assets/version.json` (`version` field plus a new `changelog` entry), and `lib/shared/utils/app_version.dart` (the display / boot-version constant). Changing only one breaks in-app update detection or the onboarding upgrade check.
 8. **Never disable lint rules project-wide.** `analysis_options.yaml` keeps `flutter_lints`; use line-level `// ignore:` for the rare exception.
+9. **AutoMix stays an opt-in peer of the crossfade path.** The two settings are mutually exclusive (`SettingsManager.setAutomixEnabled` / `setCrossfadeEnabled` serialize their writes). Every AutoMix failure — analysis, planning, segment render, segment player — must fall back to the fixed equal-power crossfade; AutoMix off must leave playback bit-identical to the non-AutoMix path. Its runtime lives in `lib/core/audio/automix/` and must stay pure Dart; the engine itself is `packages/dart_automix`.
 
 ### Gotchas that will bite you
 
@@ -74,7 +76,7 @@ dart run tool/db_schema_check.dart [--downgrade]
 - **Quit has one entry point: `AppLifecycleManager.quit()`** — tray → audio + media session → dispose the provider container → release the close-intercept → close the window. Container disposal already fires every `ref.onDispose`, so do not add per-service exit callbacks.
 - **The desktop database must not follow `Directory.current`.** `sqflite_common_ffi` defaults to a cwd-relative `.dart_tool/sqflite_common_ffi/databases`, which silently reads a different (empty) database depending on how the app was launched. Use the injected `AppDatabase.directoryResolver`.
 - **Branch on OHOS with `Platform.operatingSystem == 'ohos'`** in Dart code that compiles everywhere. Never import an OHOS-only symbol into shared code.
-- **Do not re-enable Swift Package Manager.** `pubspec.yaml` pins `flutter.config.enable-swift-package-manager: false` because `flutter_app_update`'s iOS layout breaks Xcode's SPM resolver; iOS goes through CocoaPods.
+- **`flutter_app_update` stays on the fork, and SPM is enabled.** `pubspec.yaml` depends on `NaivG/flutter_app_update` (`ref: fix/spm-package-layout`) and sets `flutter.config.enable-swift-package-manager: true`: upstream 3.2.4's `Package.swift` puts the target outside the package root (`azhon/flutter_app_update#25`), which Xcode's SPM resolver rejects. Going back to pub.dev means turning SPM off again. A few podspec-only plugins (`gt3_flutter_plugin`, `irondash_engine_context`, `super_native_extensions`) still resolve through CocoaPods alongside SPM.
 
 ## Conventions
 

@@ -11,6 +11,7 @@ import 'package:bilimusic/features/lyrics/lyrics_providers.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/features/roam/roam_providers.dart';
+import 'package:bilimusic/features/roam/ui/roam_info_dialog.dart';
 import 'package:bilimusic/features/lyrics/lyrics_service.dart';
 import 'package:bilimusic/features/player/now_playing/color_extractor.dart';
 import 'package:bilimusic/shared/utils/play_mode_icon.dart';
@@ -255,8 +256,14 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     final isPlaying = ps is PlayerPlaying;
     final icon = mode.iconFor(isRoaming: isRoaming);
 
-    void togglePlayMode() =>
-        ref.read(playbackCommandsProvider.notifier).togglePlayMode();
+    // 漫游时播放模式固定为顺序播放，按钮改为「漫游设置」快捷入口。
+    void togglePlayMode() {
+      if (isRoaming) {
+        showRoamInfoDialog(context, ref);
+        return;
+      }
+      ref.read(playbackCommandsProvider.notifier).togglePlayMode();
+    }
 
     if (LandscapeBreakpoints.isLandscapeMode(context)) {
       return LandscapeDetailPage(
@@ -306,6 +313,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           onLoadLyric: _loadLyric,
           onSeek: _seek,
           onTogglePlayMode: togglePlayMode,
+          onPlaylist: _showPlaylist,
         ),
       );
     }

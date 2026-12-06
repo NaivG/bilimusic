@@ -18,6 +18,13 @@ class SettingsManager extends ChangeNotifier {
   static const String KEY_AUTO_PLAY_NEXT = 'auto_play_next';
   static const String KEY_ALWAYS_SHOW_MINI_PLAYER = 'always_show_mini_player';
   static const String KEY_SHOW_LYRICS = 'show_lyrics';
+  // 桌面歌词（Windows/Linux/macOS 原生悬浮窗）。
+  // 开关本身是运行期内存状态；这里只保留锁定 / 位置等需要跨启动延续的设置。
+  static const String KEY_DESKTOP_LYRICS_CLICK_THROUGH =
+      'desktop_lyrics_click_through';
+  static const String KEY_DESKTOP_LYRICS_X = 'desktop_lyrics_x';
+  static const String KEY_DESKTOP_LYRICS_Y = 'desktop_lyrics_y';
+  static const String KEY_DESKTOP_LYRICS_MONITOR = 'desktop_lyrics_monitor';
   static const String KEY_FLUID_BACKGROUND = 'fluid_background';
   static const String KEY_BLUR_EFFECT = 'blur_effect'; // 新增毛玻璃取色效果设置项
   static const String KEY_AUDIO_QUALITY = 'audio_quality'; // 播放音质设置项
@@ -39,6 +46,10 @@ class SettingsManager extends ChangeNotifier {
   static const String KEY_CROSSFADE_DURATION = 'crossfade_duration';
   static const String KEY_CROSSFADE_AUTO = 'crossfade_auto';
   static const String KEY_PRELOAD_SECONDS = 'preload_seconds';
+
+  // AutoMix（Beta）设置键名：用分频段 EQ 片段完成自动切歌过渡。
+  // 与 crossfade 互斥，两个 setter 会先关对方再开自己。
+  static const String KEY_AUTOMIX_ENABLED = 'automix_enabled';
 
   // 漫游模式设置键名
   static const String KEY_ROAM_STYLE = 'roam_style';
@@ -71,6 +82,8 @@ class SettingsManager extends ChangeNotifier {
   static const bool DEFAULT_AUTO_PLAY_NEXT = true;
   static const bool DEFAULT_ALWAYS_SHOW_MINI_PLAYER = false;
   static const bool DEFAULT_SHOW_LYRICS = true;
+  // 锁定（点击穿透）默认开启，避免覆盖层挡住桌面点击。
+  static const bool DEFAULT_DESKTOP_LYRICS_CLICK_THROUGH = true;
   // 这两个效果是内存大户，默认切回关闭
   static const bool DEFAULT_FLUID_BACKGROUND = false;
   static const bool DEFAULT_BLUR_EFFECT = false;
@@ -90,6 +103,9 @@ class SettingsManager extends ChangeNotifier {
   static const int DEFAULT_CROSSFADE_DURATION = 3000; // 3秒
   static const bool DEFAULT_CROSSFADE_AUTO = false; // 自动过渡默认关闭
   static const int DEFAULT_PRELOAD_SECONDS = 10; // 剩10秒时预加载
+
+  // AutoMix（Beta）默认关闭：Beta 功能保持 opt-in。
+  static const bool DEFAULT_AUTOMIX_ENABLED = false;
 
   // 漫游模式默认值
   static const RoamStyle DEFAULT_ROAM_STYLE = RoamStyle.balanced;
@@ -126,10 +142,30 @@ class SettingsManager extends ChangeNotifier {
   // 设置值的内存缓存，避免频繁读取磁盘
   Map<String, dynamic> _cache = {};
 
+  // AutoMix / crossfade 两个互斥 setter 的串行链。
+  //
+  // 互斥检查读的是 `_cache`，而 `_cache` 要等 `_saveSetting` 里的
+  // `SharedPreferences` await 完成后才更新；两个 setter 并发进入时可能都
+  // 读到「对方为 false」而各自通过守卫，最终双 true。串行化之后，后一个
+  // 一定会看到前一个已经写入的内存值。
+  Future<void> _exclusiveSettingsChain = Future<void>.value();
+
+  Future<void> _runExclusiveSetting(Future<void> Function() task) {
+    final result = _exclusiveSettingsChain.then((_) => task());
+    _exclusiveSettingsChain = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
+  }
+
   /// 初始化设置管理器
   Future<void> init() async {
     await _migrateLegacyKeys();
     await _loadAllSettings();
+    // init 是异步的；在它完成前就读过 settingsProvider 的消费者（例如
+    // 启动期创建的桌面歌词同步器）需要一次通知才能拿到磁盘上的真实值。
+    notifyListeners();
   }
 
   /// 一次性迁移:旧的 `theme_mode`/`theme_color` 键值迁到 `appearance`/`theme`。
@@ -179,6 +215,13 @@ class SettingsManager extends ChangeNotifier {
         DEFAULT_ALWAYS_SHOW_MINI_PLAYER;
     _cache[KEY_SHOW_LYRICS] =
         prefs.getBool(KEY_SHOW_LYRICS) ?? DEFAULT_SHOW_LYRICS;
+    _cache[KEY_DESKTOP_LYRICS_CLICK_THROUGH] =
+        prefs.getBool(KEY_DESKTOP_LYRICS_CLICK_THROUGH) ??
+        DEFAULT_DESKTOP_LYRICS_CLICK_THROUGH;
+    _cache[KEY_DESKTOP_LYRICS_X] = prefs.getInt(KEY_DESKTOP_LYRICS_X);
+    _cache[KEY_DESKTOP_LYRICS_Y] = prefs.getInt(KEY_DESKTOP_LYRICS_Y);
+    _cache[KEY_DESKTOP_LYRICS_MONITOR] =
+        prefs.getString(KEY_DESKTOP_LYRICS_MONITOR) ?? '';
     _cache[KEY_FLUID_BACKGROUND] =
         prefs.getBool(KEY_FLUID_BACKGROUND) ?? DEFAULT_FLUID_BACKGROUND;
     _cache[KEY_BLUR_EFFECT] =
@@ -201,14 +244,22 @@ class SettingsManager extends ChangeNotifier {
         prefs.getString(KEY_AUDIO_DEVICE) ?? DEFAULT_AUDIO_DEVICE;
 
     // 加载Crossfade相关设置
-    _cache[KEY_CROSSFADE_ENABLED] =
+    final crossfadeEnabled =
         prefs.getBool(KEY_CROSSFADE_ENABLED) ?? DEFAULT_CROSSFADE_ENABLED;
+    _cache[KEY_CROSSFADE_ENABLED] = crossfadeEnabled;
     _cache[KEY_CROSSFADE_DURATION] =
         prefs.getInt(KEY_CROSSFADE_DURATION) ?? DEFAULT_CROSSFADE_DURATION;
     _cache[KEY_CROSSFADE_AUTO] =
         prefs.getBool(KEY_CROSSFADE_AUTO) ?? DEFAULT_CROSSFADE_AUTO;
     _cache[KEY_PRELOAD_SECONDS] =
         prefs.getInt(KEY_PRELOAD_SECONDS) ?? DEFAULT_PRELOAD_SECONDS;
+
+    // 加载 AutoMix 开关。它与 crossfade 互斥：正常路径下两个 setter 已保证
+    // 不会同时落成 true，这里只兜底手改 / 损坏的偏好文件——两者同时为 true
+    // 时让位给既有的交叉淡入淡出（它也是 AutoMix 不可用时的回退路径）。
+    _cache[KEY_AUTOMIX_ENABLED] =
+        (prefs.getBool(KEY_AUTOMIX_ENABLED) ?? DEFAULT_AUTOMIX_ENABLED) &&
+        !crossfadeEnabled;
 
     // 加载漫游模式设置
     _cache[KEY_ROAM_STYLE] =
@@ -306,6 +357,51 @@ class SettingsManager extends ChangeNotifier {
     _cache[KEY_SHOW_LYRICS] = value;
   }
 
+  /// 桌面歌词是否锁定（点击穿透）。
+  bool get desktopLyricsClickThrough =>
+      _cache[KEY_DESKTOP_LYRICS_CLICK_THROUGH] ??
+      DEFAULT_DESKTOP_LYRICS_CLICK_THROUGH;
+
+  /// 切换桌面歌词的点击穿透。关闭后用户可以拖动歌词窗口。
+  Future<void> setDesktopLyricsClickThrough(bool value) async {
+    await _saveSetting(KEY_DESKTOP_LYRICS_CLICK_THROUGH, value);
+    _cache[KEY_DESKTOP_LYRICS_CLICK_THROUGH] = value;
+  }
+
+  /// 上次保存的桌面歌词位置（逻辑像素，相对显示器工作区）。
+  int? get desktopLyricsX => _cache[KEY_DESKTOP_LYRICS_X] as int?;
+
+  /// 上次保存的桌面歌词纵坐标。
+  int? get desktopLyricsY => _cache[KEY_DESKTOP_LYRICS_Y] as int?;
+
+  /// 上次保存的桌面歌词所在显示器设备名。
+  String get desktopLyricsMonitor =>
+      _cache[KEY_DESKTOP_LYRICS_MONITOR] as String? ?? '';
+
+  /// 持久化桌面歌词位置。x/y 用整数逻辑像素，避免 SharedPreferences
+  /// 没有 double 写入分支。
+  Future<void> setDesktopLyricsPosition(
+    int x,
+    int y,
+    String monitorName,
+  ) async {
+    await _saveSetting(KEY_DESKTOP_LYRICS_X, x);
+    await _saveSetting(KEY_DESKTOP_LYRICS_Y, y);
+    await _saveSetting(KEY_DESKTOP_LYRICS_MONITOR, monitorName);
+  }
+
+  /// 清除保存的桌面歌词位置（回到默认底部居中）。
+  Future<void> clearDesktopLyricsPosition() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(KEY_DESKTOP_LYRICS_X);
+    await prefs.remove(KEY_DESKTOP_LYRICS_Y);
+    await prefs.remove(KEY_DESKTOP_LYRICS_MONITOR);
+    _cache.remove(KEY_DESKTOP_LYRICS_X);
+    _cache.remove(KEY_DESKTOP_LYRICS_Y);
+    _cache[KEY_DESKTOP_LYRICS_MONITOR] = '';
+    notifyListeners();
+  }
+
   /// 获取流体背景设置
   bool get fluidBackground =>
       _cache[KEY_FLUID_BACKGROUND] ?? DEFAULT_FLUID_BACKGROUND;
@@ -361,9 +457,18 @@ class SettingsManager extends ChangeNotifier {
       _cache[KEY_CROSSFADE_ENABLED] ?? DEFAULT_CROSSFADE_ENABLED;
 
   /// 设置是否启用Crossfade
-  Future<void> setCrossfadeEnabled(bool value) async {
-    await _saveSetting(KEY_CROSSFADE_ENABLED, value);
-    _cache[KEY_CROSSFADE_ENABLED] = value;
+  ///
+  /// 与 AutoMix（Beta）互斥：开启前先落盘关闭 AutoMix，保证任何一次
+  /// [notifyListeners] 时监听者都不会看到两者同时为 true。
+  Future<void> setCrossfadeEnabled(bool value) {
+    return _runExclusiveSetting(() async {
+      if (value && automixEnabled) {
+        await _saveSetting(KEY_AUTOMIX_ENABLED, false);
+        _cache[KEY_AUTOMIX_ENABLED] = false;
+      }
+      await _saveSetting(KEY_CROSSFADE_ENABLED, value);
+      _cache[KEY_CROSSFADE_ENABLED] = value;
+    });
   }
 
   /// 获取是否启用自动Crossfade（过渡位置与时长按曲目时长推导）
@@ -416,6 +521,28 @@ class SettingsManager extends ChangeNotifier {
 
     await _saveSetting(KEY_PRELOAD_SECONDS, finalValue);
     _cache[KEY_PRELOAD_SECONDS] = finalValue;
+  }
+
+  // ============ AutoMix（Beta）相关设置 ============
+
+  /// 获取是否启用 AutoMix（Beta）：自动选过渡点并用分频段 EQ 片段完成过渡。
+  bool get automixEnabled =>
+      _cache[KEY_AUTOMIX_ENABLED] ?? DEFAULT_AUTOMIX_ENABLED;
+
+  /// 设置是否启用 AutoMix（Beta）。
+  ///
+  /// 与交叉淡入淡出互斥：开启前先落盘关闭 crossfade，保证任何一次
+  /// [notifyListeners] 时监听者（播放侧按这两个 getter 分流）都不会看到
+  /// 两者同时为 true。两个 setter 共享一条串行链，避免并发写双 true。
+  Future<void> setAutomixEnabled(bool value) {
+    return _runExclusiveSetting(() async {
+      if (value && crossfadeEnabled) {
+        await _saveSetting(KEY_CROSSFADE_ENABLED, false);
+        _cache[KEY_CROSSFADE_ENABLED] = false;
+      }
+      await _saveSetting(KEY_AUTOMIX_ENABLED, value);
+      _cache[KEY_AUTOMIX_ENABLED] = value;
+    });
   }
 
   // ============ 漫游模式相关设置 ============

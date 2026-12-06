@@ -12,7 +12,10 @@ import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/features/playlist/playlist_entries_io.dart';
 import 'package:bilimusic/features/offline/ui/offline_batch_download_dialog.dart';
+import 'package:bilimusic/shared/ui/controls/bm_field.dart';
+import 'package:bilimusic/shared/ui/menu/bm_menu_row.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_dialog.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
 
 /// 播放列表页面
 /// 根据屏幕方向路由到竖屏或横屏布局
@@ -190,6 +193,146 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
     );
   }
 
+  /// 临时曲目列表添加「另存为歌单」落库出口。
+  ///
+  /// 真正的歌单页面本身已经持久化，不需要再把整张歌单复制一份。
+  bool get _canSaveAsPlaylist {
+    if (widget.songs == null) return false;
+    final playlistId = widget.playlistId;
+    if (playlistId == null) return true;
+    if (DefaultPlaylists.getById(playlistId) != null) return false;
+    return ref.read(playlistServiceProvider).getPlaylistInfo(playlistId) ==
+        null;
+  }
+
+  /// 把当前列表另存为一个新的本地歌单。
+  Future<void> _saveAsPlaylist() async {
+    if (!_canSaveAsPlaylist || _songs.isEmpty) {
+      _showSnack('当前列表没有可保存的歌曲');
+      return;
+    }
+
+    final sourceName =
+        _currentPlaylist?.displayName ?? widget.playlistName ?? '播放列表';
+    final defaultName = '$sourceName 副本';
+    final controller = TextEditingController(text: defaultName)
+      ..selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: defaultName.length,
+      );
+
+    final name = await showBmDialog<String>(
+      context: context,
+      builder: (dialogContext) => BmDialog(
+        title: '另存为歌单',
+        hasFields: true,
+        content: BmField(
+          controller: controller,
+          label: '歌单名称',
+          hintText: '请输入歌单名称',
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (value) {
+            final trimmed = value.trim();
+            if (trimmed.isNotEmpty) {
+              Navigator.of(dialogContext).pop(trimmed);
+            }
+          },
+        ),
+        actions: [
+          BmDialogAction(
+            label: '取消',
+            onPressed: () => Navigator.of(dialogContext).pop(),
+          ),
+          BmDialogAction(
+            label: '保存',
+            onPressed: () {
+              final trimmed = controller.text.trim();
+              if (trimmed.isNotEmpty) {
+                Navigator.of(dialogContext).pop(trimmed);
+              }
+            },
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (name == null || !mounted) return;
+
+    try {
+      final service = ref.read(playlistServiceProvider);
+      final playlist = await service.createPlaylist(name: name);
+      await service.addSongsToPlaylist(playlist.id, _songs);
+      if (!mounted) return;
+      _showSnack('已另存为歌单「$name」');
+    } catch (e) {
+      _showSnack('另存失败：$e');
+    }
+  }
+
+  /// 把当前列表插入到一个已有本地歌单（当前列表本身不变）。
+  Future<void> _insertPlaylist() async {
+    if (_songs.isEmpty) {
+      _showSnack('当前列表没有可插入的歌曲');
+      return;
+    }
+
+    // 当前页已经是一张本地歌单时，插进自己没有意义。
+    final targets = ref
+        .read(userPlaylistsProvider)
+        .where((playlist) => playlist.id != widget.playlistId)
+        .toList();
+    if (targets.isEmpty) {
+      _showSnack('还没有可插入的本地歌单，请先新建一个');
+      return;
+    }
+
+    final target = await showBmDialog<Playlist>(
+      context: context,
+      builder: (dialogContext) => BmDialog(
+        title: '插入歌单',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final playlist in targets)
+              BmMenuRow(
+                title: playlist.name,
+                leading: const Icon(Icons.queue_music_rounded),
+                shortcut: '${playlist.songCount} 首',
+                height: BmTokens.touchScreen,
+                onTap: () => Navigator.of(dialogContext).pop(playlist),
+              ),
+          ],
+        ),
+        actions: [
+          BmDialogAction(
+            label: '取消',
+            onPressed: () => Navigator.of(dialogContext).pop(),
+          ),
+        ],
+      ),
+    );
+    if (target == null || !mounted) return;
+
+    try {
+      final service = ref.read(playlistServiceProvider);
+      final before = (await service.loadPlaylistSongs(target.id)).length;
+      await service.addSongsToPlaylist(target.id, _songs);
+      final after = (await service.loadPlaylistSongs(target.id)).length;
+      if (!mounted) return;
+
+      final added = after - before;
+      _showSnack(
+        added > 0
+            ? '已插入 $added 首到歌单「${target.name}」'
+            : '歌曲都已在「${target.name}」中',
+      );
+    } catch (e) {
+      _showSnack('插入失败：$e');
+    }
+  }
+
   bool get _canImportEntries => widget.playlistId != 'history';
 
   /// 整张歌单是否已收藏：全部曲目都在「我喜欢的音乐」里。
@@ -210,14 +353,19 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
     final count = _songs.length;
 
     try {
-      for (final music in _songs) {
-        if (liked) {
+      // 逐首收藏会把每首都提到最前，整张歌单进收藏后顺序会倒过来。
+      // 未收藏的那部分一次性批量写入，收藏顺序与歌单顺序一致。
+      if (liked) {
+        for (final music in _songs) {
           if (favoriteKeys.contains(music.key)) {
             await commands.removeFromFavorites(music);
           }
-        } else if (!favoriteKeys.contains(music.key)) {
-          await commands.addToFavorites(music);
         }
+      } else {
+        final missing = _songs
+            .where((music) => !favoriteKeys.contains(music.key))
+            .toList();
+        await ref.read(playlistServiceProvider).addAllToFavorites(missing);
       }
     } catch (e) {
       _showSnack('收藏操作失败：$e');
@@ -334,14 +482,16 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
     final playlistId = widget.playlistId;
 
     if (playlistId == 'favorites') {
-      var added = 0;
+      // 一次性写入：逐首收藏会把每首都提到最前，导入顺序被翻过来。
+      final fresh = <Music>[];
+      final seen = <String>{};
       for (final music in imported) {
-        if (service.isFavorite(music)) continue;
-        await service.addToFavorites(music);
-        added++;
+        if (service.isFavorite(music) || !seen.add(music.key)) continue;
+        fresh.add(music);
       }
+      await service.addAllToFavorites(fresh);
       _syncSongs(service.favoritesSnapshot);
-      return added;
+      return fresh.length;
     }
 
     if (playlistId == 'recommended') {
@@ -519,6 +669,8 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
         onShufflePlay: _shufflePlay,
         onToggleLike: _toggleLike,
         onAddToPlaylist: _addAllToPlaylist,
+        onSaveAsPlaylist: _canSaveAsPlaylist ? _saveAsPlaylist : null,
+        onInsertPlaylist: _insertPlaylist,
         onExportEntries: _exportEntries,
         onImportEntries: _importEntries,
         onOfflineCacheAll: _offlineCacheAll,
@@ -540,6 +692,8 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
       onShufflePlay: _shufflePlay,
       onToggleLike: _toggleLike,
       onAddToPlaylist: _addAllToPlaylist,
+      onSaveAsPlaylist: _canSaveAsPlaylist ? _saveAsPlaylist : null,
+      onInsertPlaylist: _insertPlaylist,
       onExportEntries: _exportEntries,
       onImportEntries: _importEntries,
       onOfflineCacheAll: _offlineCacheAll,

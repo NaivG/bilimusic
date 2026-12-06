@@ -169,6 +169,9 @@ class PlaylistCommands extends Notifier<void> {
 
   Future<void> addToFavorites(Music music) => _ps.addToFavorites(music);
 
+  Future<void> addAllToFavorites(List<Music> musics) =>
+      _ps.addAllToFavorites(musics);
+
   Future<void> removeFromFavorites(Music music) =>
       _ps.removeFromFavorites(music);
 

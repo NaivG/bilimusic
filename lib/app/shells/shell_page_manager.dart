@@ -42,13 +42,33 @@ class ShellPageEntry {
   final Map<String, dynamic> args;
 
   /// playlist 页专属的导航代数：[ShellPageManager.goToPlaylist] 每次自增
-  /// （含同页重复点击），用于让 AnimatedSwitcher 区分不同 push 实例、
-  /// 重建页面并触发入场动画；返回上一帧时 key 变回上一帧的代数，
-  /// 底层页面随之正确重建。其余页面的 key 用页面名，不依赖该值。
+  /// （含同页重复点击），用于区分不同的 push 实例；返回上一帧时复用
+  /// 上一帧自己的代数，歌单 A / B 各自保留独立状态。
   final int navGen;
 
-  ShellPageEntry(this.page, {Map<String, dynamic>? args, this.navGen = 0})
-    : args = args == null ? const {} : Map.unmodifiable(args);
+  /// 非根帧的唯一序号。页面栈按它区分同一页面类型的多次 push
+  /// （搜索结果、UP 主、设置子页……），从而让每一帧各自保留 State。
+  final int id;
+
+  /// 根 Tab 帧（初始页与 [ShellPageManager.goToTab] 创建）。根帧使用
+  /// 页面名做稳定 key：重复点击同一个 tab 不重建；从二级页面点 tab
+  /// 回来时，仍留在栈里的根页面也能复用原来的滚动位置与状态。
+  final bool isRootTab;
+
+  ShellPageEntry(
+    this.page, {
+    Map<String, dynamic>? args,
+    this.navGen = 0,
+    this.id = 0,
+    this.isRootTab = false,
+  }) : args = args == null ? const {} : Map.unmodifiable(args);
+
+  /// 页面在壳层页面栈中的稳定身份。
+  Key get pageKey {
+    if (isRootTab) return ValueKey('tab-${page.name}');
+    if (page == ShellPage.playlist) return ValueKey('playlist-$navGen');
+    return ValueKey('${page.name}-$id');
+  }
 }
 
 class ShellPageManager extends ChangeNotifier {
@@ -56,15 +76,20 @@ class ShellPageManager extends ChangeNotifier {
 
   static final ShellPageManager instance = ShellPageManager._();
 
-  final List<ShellPageEntry> _stack = [ShellPageEntry(ShellPage.home)];
+  final List<ShellPageEntry> _stack = [
+    ShellPageEntry(ShellPage.home, isRootTab: true),
+  ];
 
   /// 每次 [goToPlaylist] 自增，写入对应帧的 [ShellPageEntry.navGen]。
   int _playlistNavGen = 0;
 
+  /// 非根帧的序号来源，保证同一页面类型的多次 push 各有独立 key。
+  int _nextEntryId = 0;
+
   BmPageTransitionKind _lastTransitionKind = BmPageTransitionKind.tab;
   int _lastTransitionDirection = 1;
 
-  /// 最近一次栈变化的类型，供壳层的 [BmPageSwitcher] 选择过渡几何。
+  /// 最近一次栈变化的类型，供壳层的 [BmPageStack] 选择过渡几何。
   BmPageTransitionKind get lastTransitionKind => _lastTransitionKind;
 
   /// 最近一次栈变化的方向：+1 进入更深一层，-1 返回。
@@ -85,13 +110,17 @@ class ShellPageManager extends ChangeNotifier {
 
   ShellPage get basePage => baseEntry.page;
 
-  /// 底层页面在 [BmPageSwitcher] 中使用的 key：
-  /// playlist 页用帧的 navGen 区分实例——重复点击同一歌单会重建并触发
-  /// 入场动画，从歌单 B 返回歌单 A 也会重建回 A 的内容；
-  /// 其余页面沿用页面名（tab 间来回切换不丢元素、不重载）。
-  Key get basePageKey => basePage == ShellPage.playlist
-      ? ValueKey('playlist-${baseEntry.navGen}')
-      : ValueKey(basePage.name);
+  /// 页面栈里所有需要常驻的帧（从底到顶，排除独立渲染的 detail 层）。
+  ///
+  /// [BmPageStack] 按这张列表把每一帧都留在 Element 树上：被压住的页面
+  /// 只是 offstage 冻结，返回时原样恢复 State / 滚动位置，不再重建。
+  List<ShellPageEntry> get baseEntries => [
+    for (final entry in _stack)
+      if (entry.page != ShellPage.detail) entry,
+  ];
+
+  /// 底层页面在页面栈容器中使用的 key。
+  Key get basePageKey => baseEntry.pageKey;
 
   /// 侧边栏歌单项的高亮依据：栈顶是 playlist 页时返回其 playlistId
   /// （'favorites' / 'history' / 用户歌单 id 与侧边栏条目一一对应）；
@@ -126,7 +155,7 @@ class ShellPageManager extends ChangeNotifier {
   }
 
   void push(ShellPage page, {Map<String, dynamic>? args}) {
-    _stack.add(ShellPageEntry(page, args: args));
+    _stack.add(ShellPageEntry(page, args: args, id: ++_nextEntryId));
     _record(BmPageTransitionKind.push, 1);
     notifyListeners();
   }
@@ -153,7 +182,7 @@ class ShellPageManager extends ChangeNotifier {
     if (_stack.isNotEmpty) {
       _stack.removeLast();
     }
-    _stack.add(ShellPageEntry(page, args: args));
+    _stack.add(ShellPageEntry(page, args: args, id: ++_nextEntryId));
     _record(BmPageTransitionKind.replace, 0);
     notifyListeners();
   }
@@ -172,8 +201,8 @@ class ShellPageManager extends ChangeNotifier {
     final oldIndex = selectedTabIndex;
     _stack
       ..clear()
-      ..add(ShellPageEntry(page));
-    // 同一 tab 重按时 basePageKey 不变，BmPageSwitcher 不会播动画；
+      ..add(ShellPageEntry(page, isRootTab: true));
+    // 同一 tab 重按时根帧 key 不变，页面栈不会播动画、也不会重建；
     // 方向仍记录为 +1，保持「最近动作」可解释。
     _record(BmPageTransitionKind.tab, index >= oldIndex ? 1 : -1);
     notifyListeners();
@@ -194,6 +223,7 @@ class ShellPageManager extends ChangeNotifier {
           'playlistName': playlistName,
         },
         navGen: _playlistNavGen,
+        id: ++_nextEntryId,
       ),
     );
     _record(BmPageTransitionKind.push, 1);

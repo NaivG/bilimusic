@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/domain/play_mode.dart';
+import 'package:bilimusic/features/lyrics/lyrics_providers.dart';
 import 'package:bilimusic/features/player/models/player_state.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/features/player/widgets/crossfade_indicator.dart';
@@ -11,6 +12,7 @@ import 'package:bilimusic/features/player/widgets/landscape_volume_control.dart'
 import 'package:bilimusic/features/player/widgets/playback_buttons.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/features/roam/roam_providers.dart';
+import 'package:bilimusic/features/roam/ui/roam_info_dialog.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/shared/motion/bm_pressable.dart';
 import 'package:bilimusic/shared/motion/motion_tokens.dart';
@@ -21,6 +23,7 @@ import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_typography.dart';
 import 'package:bilimusic/shared/utils/animations.dart';
 import 'package:bilimusic/shared/utils/play_mode_icon.dart';
+import 'package:bilimusic/shared/utils/platform_helper.dart';
 import 'package:bilimusic/shared/widgets/music_cover.dart';
 
 /// 横屏模式底部播放器控制栏 - Theater 设计语言
@@ -85,6 +88,7 @@ class LandscapeBottomControl extends ConsumerWidget {
                           child: FittedBox(
                             fit: BoxFit.scaleDown,
                             child: _buildPlayControls(
+                              context,
                               ref,
                               colors,
                               playMode,
@@ -182,6 +186,7 @@ class LandscapeBottomControl extends ConsumerWidget {
   // ==================== Center Section ====================
 
   Widget _buildPlayControls(
+    BuildContext context,
     WidgetRef ref,
     BmColors colors,
     PlayMode playMode,
@@ -203,8 +208,11 @@ class LandscapeBottomControl extends ConsumerWidget {
           iconSize: smallSize * 0.78,
           iconColor: colors.textSecondary,
           hoverColor: colors.stateHover,
-          // 漫游时底层固定顺序播放，不允许切换
-          onTap: isRoaming ? null : commands.togglePlayMode,
+          semanticLabel: isRoaming ? '漫游设置' : '切换播放模式',
+          // 漫游时底层固定顺序播放；按钮改为「漫游设置」快捷入口
+          onTap: isRoaming
+              ? () => showRoamInfoDialog(context, ref)
+              : commands.togglePlayMode,
         ),
         const SizedBox(width: BmTokens.s3),
         PlaybackControlButton(
@@ -248,6 +256,7 @@ class LandscapeBottomControl extends ConsumerWidget {
   Widget _buildRightControls(WidgetRef ref, BmColors colors, Music? music) {
     // 收藏态：跟随当前歌曲（无歌曲时按钮置灰不可点）
     final isFav = music != null && ref.watch(isFavoriteProvider(music));
+    final desktopLyricsEnabled = ref.watch(desktopLyricsEnabledProvider);
 
     return Row(
       mainAxisAlignment: MainAxisAlignment.end,
@@ -263,6 +272,16 @@ class LandscapeBottomControl extends ConsumerWidget {
                     .toggleFavorite(music),
         ),
         const SizedBox(width: BmTokens.s1),
+        if (PlatformHelper.isDesktop) ...[
+          BmIconButton(
+            icon: Icons.lyrics_outlined,
+            tooltip: desktopLyricsEnabled ? '关闭桌面歌词' : '打开桌面歌词',
+            active: desktopLyricsEnabled,
+            onPressed: () =>
+                ref.read(desktopLyricsEnabledProvider.notifier).toggle(),
+          ),
+          const SizedBox(width: BmTokens.s1),
+        ],
         const LandscapeVolumeControl(),
       ],
     );

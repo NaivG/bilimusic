@@ -2,6 +2,7 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_lyric/flutter_lyric.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:bilimusic/shared/widgets/auto_appbar.dart';
@@ -9,7 +10,11 @@ import 'package:bilimusic/features/lyrics/widgets/lyric_section.dart';
 import 'package:bilimusic/features/lyrics/lyric_source.dart';
 import 'package:bilimusic/features/player/now_playing/album_section.dart';
 import 'package:bilimusic/features/player/now_playing/now_playing_action_bar.dart';
+import 'package:bilimusic/features/player/long_audio_providers.dart';
+import 'package:bilimusic/features/player/widgets/long_audio_bookmark_manager.dart';
+import 'package:bilimusic/features/player/widgets/long_audio_bookmark_sheet.dart';
 import 'package:bilimusic/domain/bili_image.dart';
+import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/domain/music.dart' as model;
 import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/features/player/widgets/sleep_timer_sheet.dart';
@@ -20,7 +25,9 @@ import 'package:bilimusic/app/app_providers.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/shared/theme/app_tokens.dart';
+import 'package:bilimusic/shared/ui/overlay/bm_toast.dart';
 import 'package:bilimusic/shared/ui/stage/bm_stage_backdrop.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
 import 'package:bilimusic/shared/utils/dialog_helpers.dart';
 import 'package:bilimusic/shared/utils/share_helpers.dart';
 
@@ -259,6 +266,9 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
   }
 
   Widget _buildAlbumView(BuildContext context) {
+    final longAudio = isLongAudioDuration(
+      widget.duration ?? widget.music.duration,
+    );
     return SafeArea(
       bottom: false,
       child: AlbumSection(
@@ -282,6 +292,7 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
         onNext: () => ref.read(playbackCommandsProvider.notifier).playNext(),
         onPlayModeToggle: widget.onTogglePlayMode,
         onPlaylist: widget.onPlaylist,
+        longAudio: longAudio,
       ),
     );
   }
@@ -314,6 +325,13 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
   }
 
   Widget _buildActionBar() {
+    final longAudio = isLongAudioDuration(
+      widget.duration ?? widget.music.duration,
+    );
+    final bookmarks = longAudio
+        ? ref.watch(longAudioProvider.select((s) => s.bookmarks.length))
+        : 0;
+
     return SafeArea(
       top: false,
       minimum: const EdgeInsets.only(bottom: 2),
@@ -324,9 +342,53 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
           onSync: () => showSyncPanel(context),
           onTimer: () => showSleepTimerSheet(context),
           onToggleLyrics: _toggleLyrics,
+          bookmarkMode: longAudio,
+          bookmarkCount: bookmarks,
+          onBookmarkTap: longAudio ? _bookmarkNow : null,
+          onBookmarkLongPress: longAudio ? _bookmarkWithNote : null,
         ),
       ),
     );
+  }
+
+  /// 单击标记键：立刻在当前时间落点，不打断播放，轻震 + toast。
+  Future<void> _bookmarkNow() async {
+    final at = await addBookmarkAtCurrentPosition(
+      ref,
+      position: ref.read(positionProvider),
+    );
+    if (!mounted) return;
+    if (at == null) return;
+    HapticFeedback.selectionClick();
+    showBmToast(context, '已标记 ${_formatPoint(at)}');
+  }
+
+  /// 长按标记键：打开备注弹层，保存后再落点。
+  Future<void> _bookmarkWithNote() async {
+    final position = ref.read(positionProvider);
+    final duration = widget.duration ?? widget.music.duration ?? Duration.zero;
+    final note = await showLongAudioBookmarkSheet(
+      context,
+      at: position,
+      title: widget.music.title,
+      remaining: duration - position,
+    );
+    if (!mounted || note == null) return;
+    final bookmark = await ref
+        .read(longAudioProvider.notifier)
+        .addBookmark(position, note: note);
+    if (!mounted || bookmark == null) return;
+    HapticFeedback.selectionClick();
+    showBmToast(context, '已标记 ${_formatPoint(bookmark.at)}');
+  }
+
+  String _formatPoint(Duration at) {
+    final h = at.inHours;
+    String two(int n) => n.toString().padLeft(2, '0');
+    if (h > 0) {
+      return '$h:${two(at.inMinutes % 60)}:${two(at.inSeconds % 60)}';
+    }
+    return '${at.inMinutes}:${two(at.inSeconds % 60)}';
   }
 
   /// 封面从播放面板的大封面移动到歌词页 hero 的完整过程。
@@ -461,6 +523,9 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
   }
 
   void _showOptionsSheet(BuildContext context) {
+    final longAudio = isLongAudioDuration(
+      widget.duration ?? widget.music.duration,
+    );
     showOptionsSheet(
       context,
       actions: [
@@ -493,6 +558,14 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
           label: widget.showLyrics ? '隐藏歌词' : '显示歌词',
           onTap: widget.onToggleShowLyrics,
         ),
+        if (longAudio)
+          SheetAction(
+            icon: Icons.bookmarks_outlined,
+            iconColor: BmColors.markerGold,
+            label: '标记管理',
+            onTap: () =>
+                showLongAudioBookmarkManager(context, onSeek: widget.onSeek),
+          ),
         SheetAction(
           icon: Icons.info_outline,
           label: '歌曲信息',

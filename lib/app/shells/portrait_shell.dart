@@ -63,12 +63,28 @@ class _PortraitShellState extends ConsumerState<PortraitShell> {
     super.dispose();
   }
 
+  bool _isMainTab(ShellPage page) {
+    return page == ShellPage.home ||
+        page == ShellPage.discover ||
+        page == ShellPage.profile ||
+        page == ShellPage.settings;
+  }
+
   /// 是否显示底部导航栏
-  bool get _showBottomBar {
-    return widget.currentPage == ShellPage.home ||
-        widget.currentPage == ShellPage.discover ||
-        widget.currentPage == ShellPage.profile ||
-        widget.currentPage == ShellPage.settings;
+  bool get _showBottomBar => _isMainTab(widget.currentPage);
+
+  /// 页面自己的底部让位高度。
+  ///
+  /// 页面栈会保留每一帧，因此这里按「该帧自己的页面类型」计算，而不是
+  /// 统一用当前页的值。
+  double _chromeInsetFor(ShellPage page, bool alwaysShowMiniPlayer) {
+    if (_isMainTab(page)) return BmTokens.portraitBottomBudget;
+    if (page == ShellPage.detail ||
+        page == ShellPage.roamOnboarding ||
+        page == ShellPage.login) {
+      return 0;
+    }
+    return alwaysShowMiniPlayer ? BmTokens.miniPlayerOnlyBottomBudget : 0;
   }
 
   /// 是否显示悬浮迷你播放器。
@@ -128,14 +144,7 @@ class _PortraitShellState extends ConsumerState<PortraitShell> {
         : BmTokens.dockBottom + safeBottom;
     // 页面铺到屏幕底，由浮动 chrome 盖在上面；滚动内容按这段高度留白，
     // 这样内容能从 Dock / 迷你条下面滚过去，最后一项仍能滚到它们上方。
-    final double chromeInset;
-    if (_showBottomBar) {
-      chromeInset = BmTokens.portraitBottomBudget;
-    } else if (showMiniPlayer) {
-      chromeInset = BmTokens.miniPlayerOnlyBottomBudget;
-    } else {
-      chromeInset = 0;
-    }
+    // 每个页面帧按自己的类型取值，见 [_chromeInsetFor]。
 
     return Scaffold(
       appBar: widget.isPcPlatform
@@ -156,15 +165,13 @@ class _PortraitShellState extends ConsumerState<PortraitShell> {
               notification,
               enabled: miniPlayerCanAutoHide,
             ),
-            child: shellPageSwitcher(
-              key: widget.pageManager.basePageKey,
-              kind: widget.pageManager.lastTransitionKind,
-              direction: widget.pageManager.lastTransitionDirection,
-              // 让位包在页面内层：过渡期旧页保持自己的底距，两页互不干扰。
-              child: applyShellChromeInset(
+            child: shellPageStack(
+              pageManager: widget.pageManager,
+              buildPage: (entry) => applyShellChromeInset(
                 context,
-                bottom: chromeInset,
-                child: _buildPageContent(widget.pageManager.baseEntry),
+                bottom: _chromeInsetFor(entry.page, alwaysShowMiniPlayer),
+                // 让位包在页面内层：过渡期旧页保持自己的底距，两页互不干扰。
+                child: _buildPageContent(entry),
               ),
             ),
           ),

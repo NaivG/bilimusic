@@ -114,4 +114,48 @@ void main() {
     expect(up!.mid, 36081646);
     expect(up.name, '洛天依');
   });
+
+  testWidgets('系统返回关闭详情层只弹详情，不连带搜索页', (tester) async {
+    final manager = ShellPageManager.instance;
+    addTearDown(() {
+      while (manager.canPop) {
+        manager.pop();
+      }
+    });
+
+    manager.push(ShellPage.searchResults, args: {'query': '洛天依'});
+    manager.push(ShellPage.detail);
+
+    final container = ProviderContainer(
+      overrides: [apiServiceProvider.overrideWithValue(_CountingApiService())],
+    );
+    addTearDown(container.dispose);
+    await container.read(searchResultsProvider.notifier).search('洛天依');
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          // 复刻 AppShell 的全局返回处理：整条路由只有这一个 PopScope。
+          home: PopScope(
+            canPop: false,
+            onPopInvokedWithResult: (didPop, result) {
+              if (!didPop) manager.pop();
+            },
+            child: const SearchResultsOverlay(query: '洛天依'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(
+      manager.currentPage,
+      ShellPage.searchResults,
+      reason: '关闭详情层只应弹出栈顶的 detail 帧，搜索结果页必须保留',
+    );
+  });
 }
