@@ -6,6 +6,7 @@
 library;
 
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
@@ -50,6 +51,35 @@ abstract interface class ChunkStore {
 
   /// 目录里所有文件的总字节数（包括 `.part`）。
   Future<int> diskBytes();
+
+  /// 写入「整首已完成」标记。只用于下次启动时转正 / 清理，不参与覆盖判断。
+  Future<void> markComplete(int totalBytes);
+
+  /// 读取完成标记里的总字节数；没有标记或内容非法时返回 `null`。
+  Future<int?> completedTotalBytes();
+
+  /// 标记分片已经被外部消费（例如离线目录已经拿到完整文件）。
+  ///
+  /// 下次启动扫描时看到它就直接删除，不再转正到音乐缓存。
+  Future<void> markExported();
+
+  /// 是否已经有外部消费标记。
+  Future<bool> isExported();
+}
+
+/// [ChunkStore] 的整首顺序读取：按块读出 `totalBytes` 对应的全部字节。
+extension ChunkStoreReadAll on ChunkStore {
+  /// 顺序读出整首音频。调用方必须保证所有块都已完整落盘。
+  Stream<List<int>> readAll(int totalBytes, int chunkSize) async* {
+    if (totalBytes <= 0 || chunkSize <= 0) {
+      throw ArgumentError('totalBytes/chunkSize 必须为正');
+    }
+    final chunkCount = (totalBytes + chunkSize - 1) ~/ chunkSize;
+    for (var index = 0; index < chunkCount; index++) {
+      final length = min(chunkSize, totalBytes - index * chunkSize);
+      yield await read(index, 0, length);
+    }
+  }
 }
 
 /// 每块一个文件的默认后端。
@@ -64,6 +94,15 @@ final class DirectoryChunkStore implements ChunkStore {
 
   static final RegExp _binPattern = RegExp(r'^chunk_(\d+)\.bin$');
   static final RegExp _partPattern = RegExp(r'^chunk_(\d+)\.bin\.part$');
+
+  /// 「整首完成」标记，内容是总字节数。不属于覆盖位图。
+  static const String completeFileName = '.complete';
+
+  /// 「已被外部消费」标记。启动清理时直接删除目录。
+  static const String exportedFileName = '.exported';
+
+  /// 最近一次访问时间标记。目录治理按它做 LRU，避免用文件 mtime 误判。
+  static const String accessFileName = '.access';
 
   String _name(int index) => 'chunk_${index.toString().padLeft(6, '0')}.bin';
 
@@ -225,5 +264,42 @@ final class DirectoryChunkStore implements ChunkStore {
       }
     }
     return total;
+  }
+
+  @override
+  Future<void> markComplete(int totalBytes) async {
+    if (totalBytes <= 0) {
+      throw ArgumentError.value(totalBytes, 'totalBytes', '必须为正');
+    }
+    await directory.create(recursive: true);
+    await File(_path(completeFileName))
+        .writeAsString('$totalBytes', flush: true);
+  }
+
+  @override
+  Future<int?> completedTotalBytes() async {
+    final file = File(_path(completeFileName));
+    try {
+      if (!await file.exists()) return null;
+      final value = int.tryParse((await file.readAsString()).trim());
+      return value != null && value > 0 ? value : null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> markExported() async {
+    await directory.create(recursive: true);
+    await File(_path(exportedFileName)).writeAsString('1', flush: true);
+  }
+
+  @override
+  Future<bool> isExported() async {
+    try {
+      return await File(_path(exportedFileName)).exists();
+    } on FileSystemException {
+      return false;
+    }
   }
 }

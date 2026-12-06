@@ -190,9 +190,29 @@ class SizeBoundedCacheManager extends CacheManager {
     );
   }
 
-  // 说明：这里只挂了「下载」这一条写入口（downloadFile / getFileStream）。
-  // 音乐与图片缓存都只走下载，没有地方调 putFile / putFileStream——那两个
-  // 入口的返回类型是 `package:file` 的 File，为它加一条直接依赖不划算。
+  // 说明：普通下载走 downloadFile / getFileStream；长音频转正走下面
+  // putExternalStream（内部调用 putFileStream）。两个入口都要经过
+  // _noteWrite，才能让大小预算覆盖到所有写盘路径。
+
+  /// 把外部已经生成好的字节流转正进音乐缓存。
+  ///
+  /// 长音频分段任务用这个入口：分片顺序读出、只写一次缓存文件，然后走
+  /// 与下载相同的预算记账，避免“先拼临时文件、再 putFileStream”两次拷贝。
+  Future<void> putExternalStream(
+    String key,
+    Stream<List<int>> source, {
+    String fileExtension = 'm4a',
+    Duration maxAge = _keepForever,
+  }) async {
+    final file = await super.putFileStream(
+      key,
+      source,
+      key: key,
+      fileExtension: fileExtension,
+      maxAge: maxAge,
+    );
+    _noteWrite(file.path);
+  }
 
   @override
   Future<FileInfo> downloadFile(

@@ -111,6 +111,9 @@ void main() {
       overrides: [
         offlineCacheServiceProvider.overrideWithValue(service),
         apiServiceProvider.overrideWithValue(api),
+        // 这个文件专门守「整份下载 / 临时缓存改名」的旧链路；
+        // 分段流下载的接线见 offline_stream_download_test.dart。
+        audioStreamManagerProvider.overrideWithValue(null),
       ],
     );
     addTearDown(container.dispose);

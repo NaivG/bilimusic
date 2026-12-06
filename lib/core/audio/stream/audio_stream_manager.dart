@@ -4,7 +4,8 @@
 ///   * 持有唯一的 [LocalAudioServer]（懒启动）；
 ///   * 按 `(bvid, cid, quality)` 管理分片目录与 [AudioStreamTask]；
 ///   * 把 task 发布成 mpv 可访问的 loopback URL；
-///   * 切歌时只取消任务、保留已完成分片，下次打开直接续传。
+///   * 切歌时只取消任务、保留已完成分片，下次打开直接续传；
+///   * 用 [AudioStreamCache] 做过期 / 预算治理，完整任务转正进音乐缓存。
 ///
 /// 它不决定「用不用流」：是否把长音频交给这里由 `PlayerCoordinator` 判断。
 /// 服务器绑定失败 / 任务不可用时，[open] 抛异常，调用方回退 direct URL。
@@ -20,11 +21,13 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'package:bilimusic/core/audio/stream/audio_stream_cache.dart';
 import 'package:bilimusic/core/audio/stream/audio_stream_resolution.dart';
 import 'package:bilimusic/core/audio/stream/audio_stream_task.dart';
 import 'package:bilimusic/core/audio/stream/chunk_store.dart';
 import 'package:bilimusic/core/audio/stream/local_audio_server.dart';
 import 'package:bilimusic/core/network/network_config.dart';
+import 'package:bilimusic/core/storage/cache_manager.dart';
 import 'package:bilimusic/domain/music.dart';
 
 /// URL 过期后重新取流。`qualityId` / `cid` 与首次打开时一致。
@@ -72,6 +75,12 @@ final class AudioStreamSession {
 
   /// 幂等释放。重复调用共享同一次清理。
   Future<void> release() => _releaseFuture ??= _manager._release(this);
+
+  /// 离线目录已经拿到完整文件：释放时直接删除分片，不再转正到音乐缓存。
+  Future<void> markExternallySaved() async {
+    _entry.skipPromotion = true;
+    await task.markExported();
+  }
 }
 
 /// 长音频流任务管理器（进程级单例，由 `app_providers` 持有）。
@@ -80,14 +89,25 @@ final class AudioStreamManager {
     required AudioStreamUrlResolver urlResolver,
     Future<Directory> Function()? directoryProvider,
     LocalAudioServer? server,
+    AudioStreamCache? cache,
+    Future<bool> Function(String key, Stream<List<int>> bytes)? adoptToCache,
     this.chunkSize = AudioStreamTask.defaultChunkSize,
+    this.maxCacheBytesPerTrack,
     this.log,
-  }) : _urlResolver = urlResolver,
+  }) : assert(chunkSize > 0),
+       assert(maxCacheBytesPerTrack == null || maxCacheBytesPerTrack > 0),
+       _urlResolver = urlResolver,
        _directoryProvider = directoryProvider ?? _defaultRoot,
        _server = server ?? LocalAudioServer(log: log ?? _defaultStreamLog),
-       _ownsServer = server == null {
-    assert(chunkSize > 0);
-  }
+       _ownsServer = server == null,
+       _adoptToCache = adoptToCache ?? _defaultAdopt,
+       _cache =
+           cache ??
+           AudioStreamCache(
+             rootProvider: directoryProvider ?? _defaultRoot,
+             chunkSize: chunkSize,
+             log: log ?? _defaultStreamLog,
+           );
 
   /// 请求 CDN 时统一的 UA / Referer。direct URL 回退也复用它。
   static const Map<String, String> requestHeaders = <String, String>{
@@ -98,6 +118,9 @@ final class AudioStreamManager {
   /// 分块大小；最后一块按 total 截断。
   final int chunkSize;
 
+  /// 单曲空闲 fill 预算；`null` 时读 [AudioStreamCacheBudget.perTrackLimitBytes]。
+  final int? maxCacheBytesPerTrack;
+
   /// 诊断日志；不会打印带签名的 CDN URL 与 loopback token。
   final void Function(String message)? log;
 
@@ -105,6 +128,9 @@ final class AudioStreamManager {
   final Future<Directory> Function() _directoryProvider;
   final LocalAudioServer _server;
   final bool _ownsServer;
+  final AudioStreamCache _cache;
+  final Future<bool> Function(String key, Stream<List<int>> bytes)
+  _adoptToCache;
 
   final Map<String, _AudioStreamEntry> _entries = <String, _AudioStreamEntry>{};
   final Map<String, Future<_AudioStreamEntry>> _opening =
@@ -115,11 +141,118 @@ final class AudioStreamManager {
   final Map<String, Future<void>> _cleanup = <String, Future<void>>{};
 
   bool _disposed = false;
+  Future<void>? _initialized;
+  Future<void>? _maintaining;
+  DateTime? _lastMaintain;
+
+  /// 已经释放、但 HTTP reader 还没退出的 key。不能参与清理 / 淘汰，
+  /// 否则 Linux/Android 上可能删掉下一块还没来得及打开的文件。
+  final Set<String> _busyKeys = <String>{};
+
+  Set<String> get _protectedKeys => <String>{..._entries.keys, ..._busyKeys};
 
   /// 分片目录的父目录，默认 `<临时目录>/audio_stream`。
   static Future<Directory> _defaultRoot() async {
     final base = await getTemporaryDirectory();
     return Directory(p.join(base.path, 'audio_stream'));
+  }
+
+  /// 启动期清一次分片目录：过期 / 半块 / 空目录，转正上次留下的完整分片，
+  /// 最后按全局预算淘汰。失败只记日志，不影响播放。
+  Future<void> initialize() => _initialized ??= _initializeImpl();
+
+  Future<void> _initializeImpl() async {
+    if (_disposed) return;
+    try {
+      await _cache.maintain(protectedKeys: _protectedKeys, adopt: _adoptTrack);
+      _log('分片缓存初始化完成');
+    } on Object catch (error) {
+      _log('分片缓存初始化失败: $error');
+    }
+  }
+
+  /// 手动治理一次；设置页清理 / 预算变化后调用。
+  ///
+  /// 与启动清理一样会尝试转正完整的分片；失败就保留，下次再试。
+  Future<void> maintain() => _maintaining ??= _maintainImpl(adopt: true);
+
+  /// 每次释放后的例行清理：只做过期 / 预算 / 半块，不重复尝试大文件转正。
+  ///
+  /// 完整任务在 [_finalizeEntry] 已经试过一次转正；如果那次失败（磁盘满 /
+  /// 文件被占用），这里再拷一遍只会雪上加霜，留给下次启动的 initialize。
+  Future<void> _maintainCleanup() =>
+      _maintaining ??= _maintainImpl(adopt: false);
+
+  Future<void> _maintainImpl({required bool adopt}) async {
+    if (_disposed) return;
+    try {
+      await _cache.maintain(
+        protectedKeys: _protectedKeys,
+        adopt: adopt ? _adoptTrack : null,
+      );
+    } on Object catch (error) {
+      _log('分片缓存清理失败: $error');
+    } finally {
+      _maintaining = null;
+      _lastMaintain = DateTime.now();
+    }
+  }
+
+  /// 分片目录当前占用（含 `.part`），只用于设置页展示。
+  Future<int> cachedBytes() => _cache.usageBytes();
+
+  /// 删除所有不在播放 / 下载中的分片目录。
+  ///
+  /// 先等启动清理跑完，避免它正在转正时又被清掉，或在清空后重新把文件
+  /// 转正进音乐缓存。
+  Future<void> clearCache() async {
+    await initialize();
+    await _cache.clear(protectedKeys: _protectedKeys);
+  }
+
+  /// 默认的转正落点：音乐临时缓存，命中则视为已经转正。
+  static Future<bool> _defaultAdopt(String key, Stream<List<int>> bytes) async {
+    final existing = await musicCacheManager.getFileFromCache(key);
+    if (existing != null) {
+      // 缓存索引可能留下已不存在的文件；这时不能把分片当成“已转正”删掉。
+      var exists = false;
+      try {
+        exists = await File(existing.file.path).exists();
+      } on FileSystemException {
+        exists = false;
+      }
+      if (exists) return true;
+      await musicCacheManager.removeFile(key);
+    }
+    await musicCacheManager.putExternalStream(key, bytes);
+    return true;
+  }
+
+  Future<bool> _adoptTrack(AudioStreamCacheTrack track) {
+    final total = track.completedTotalBytes;
+    if (total == null) return Future<bool>.value(false);
+    final store = DirectoryChunkStore(track.directory);
+    return _adopt(track.key, store.readAll(total, chunkSize));
+  }
+
+  Future<bool> _adopt(String key, Stream<List<int>> bytes) async {
+    try {
+      return await _adoptToCache(key, bytes);
+    } on Object catch (error) {
+      _log('转正 $key 失败: $error');
+      return false;
+    }
+  }
+
+  void _scheduleMaintain() {
+    final now = DateTime.now();
+    final last = _lastMaintain;
+    if (last != null && now.difference(last) < const Duration(seconds: 30)) {
+      return;
+    }
+    if (_maintaining != null) return;
+    _lastMaintain = now;
+    unawaited(_maintainCleanup());
   }
 
   /// 分片目录名 / 任务 key：`bvid_cid_q<quality>`，清洗掉文件名非法字符。
@@ -149,6 +282,8 @@ final class AudioStreamManager {
     final key = cacheKeyFor(music, resolution);
     final entry = await _entryFor(key, music, resolution);
     entry.refs++;
+    // 目录治理按访问时间做 LRU；失败不影响播放。
+    unawaited(_cache.touch(key));
 
     try {
       final published = await _server.publish(
@@ -226,13 +361,16 @@ final class AudioStreamManager {
       throw StateError('AudioStreamManager 已 dispose');
     }
     final directory = Directory(p.join(root.path, key));
+    final store = DirectoryChunkStore(directory);
     final cid = resolution.cid.isNotEmpty ? resolution.cid : music.cid;
+    final perTrackLimit =
+        maxCacheBytesPerTrack ?? AudioStreamCacheBudget.perTrackLimitBytes;
     // 第一次直接用调用方刚解析出的 URL（不再打一遍 playurl）；之后 403/410
     // 才通过 urlResolver 重新取流。
     var usedInitialUrl = false;
     final task = AudioStreamTask(
       key: key,
-      store: DirectoryChunkStore(directory),
+      store: store,
       urlProvider: () {
         if (!usedInitialUrl) {
           usedInitialUrl = true;
@@ -243,6 +381,7 @@ final class AudioStreamManager {
       headers: requestHeaders,
       totalBytes: resolution.size > 0 ? resolution.size : null,
       chunkSize: chunkSize,
+      maxCacheBytes: perTrackLimit > 0 ? perTrackLimit : null,
       log: log ?? _defaultStreamLog,
     );
 
@@ -258,7 +397,7 @@ final class AudioStreamManager {
       throw StateError('AudioStreamManager 已 dispose');
     }
 
-    final entry = _AudioStreamEntry(key, task, directory);
+    final entry = _AudioStreamEntry(key, task, store);
     _entries[key] = entry;
     _log('created $key (total=${resolution.size})');
     return entry;
@@ -290,12 +429,59 @@ final class AudioStreamManager {
           // cancel 只停止下载；已完成分片留在磁盘上，下次 open 扫描后续传。
           await entry.task.cancel();
           await entry.task.dispose();
+          await _finalizeEntry(entry);
         })
         .whenComplete(() {
           if (identical(_cleanup[key], next)) _cleanup.remove(key);
         });
     _cleanup[key] = next;
     return next;
+  }
+
+  /// 任务停止写盘后的收尾：完整任务转正，外部已消费的任务直接删，未完成
+  /// 的保留分片等待续传。
+  Future<void> _finalizeEntry(_AudioStreamEntry entry) async {
+    final task = entry.task;
+    try {
+      if (entry.skipPromotion) {
+        // 播放器可能还开着响应；等它们退出再删，超时就留给下次启动。
+        await task.waitForReaders(timeout: const Duration(seconds: 2));
+        if (task.activeReaders > 0) {
+          _busyKeys.add(entry.key);
+          return;
+        }
+        await entry.store.delete();
+        _log('已删除外部消费的分片 ${entry.key}');
+        return;
+      }
+
+      if (task.state != AudioStreamTaskState.complete) {
+        // 没下完：保留分片，下次 open 从缺口续传。
+        await _cache.touch(entry.key);
+        return;
+      }
+
+      await task.waitForReaders();
+      final adopted = await _adopt(entry.key, task.readAllBytes());
+      if (task.activeReaders > 0) {
+        // 转正已经完成，但旧响应还在读分片；保留目录，等进程结束再删。
+        _busyKeys.add(entry.key);
+        return;
+      }
+      if (adopted) {
+        try {
+          await entry.store.delete();
+          _log('已转正并删除分片 ${entry.key}');
+        } on FileSystemException catch (error) {
+          // Windows 上文件可能还被 mpv 打开：保留目录，下次启动再删。
+          _log('删除已转正分片 ${entry.key} 失败: $error');
+        }
+      }
+    } on Object catch (error) {
+      _log('收尾 ${entry.key} 失败: $error');
+    } finally {
+      _scheduleMaintain();
+    }
   }
 
   /// 关闭服务器并停止所有任务。未完成的分片保留。
@@ -335,12 +521,15 @@ final class AudioStreamManager {
 }
 
 final class _AudioStreamEntry {
-  _AudioStreamEntry(this.key, this.task, this.directory);
+  _AudioStreamEntry(this.key, this.task, this.store);
 
   final String key;
   final AudioStreamTask task;
-  final Directory directory;
+  final DirectoryChunkStore store;
 
-  /// 引用计数：active 与 standby 可以共享同一个 task。
+  /// 引用计数：active、standby 与离线下载可以共享同一个 task。
   int refs = 0;
+
+  /// 离线目录已经拿到完整文件：释放时删除分片，不转正到音乐缓存。
+  bool skipPromotion = false;
 }

@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:bilimusic/core/audio/automix/automix_service.dart';
 import 'package:bilimusic/core/audio/automix/automix_service_impl.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_cache.dart';
 import 'package:bilimusic/core/audio/stream/audio_stream_config.dart';
 import 'package:bilimusic/core/audio/stream/audio_stream_manager.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
@@ -102,6 +103,9 @@ final audioStreamManagerProvider = Provider<AudioStreamManager?>((ref) {
   }
 
   final api = ref.watch(apiServiceProvider);
+  // 先建设置管理器，让 CacheBudget / AudioStreamCacheBudget 在启动清理前
+  // 就按用户的缓存上限初始化好，避免用默认预算误删分片。
+  ref.watch(settingsManagerProvider);
   final manager = AudioStreamManager(
     urlResolver: (music, qualityId, cid) async {
       final resolved = await api.resolveRemoteStream(
@@ -115,6 +119,8 @@ final audioStreamManagerProvider = Provider<AudioStreamManager?>((ref) {
       return resolved.url;
     },
   );
+  // 启动后台清理 / 转正上次留下的分片；不阻塞 UI，失败只记日志。
+  unawaited(manager.initialize());
   ref.onDispose(manager.dispose);
   return manager;
 });
@@ -234,6 +240,14 @@ final settingsManagerProvider = Provider<SettingsManager>((ref) {
     CacheBudget.imageLimitBytes = CacheBudget.clamp(
       CacheBudget.mbToBytes(mgr.imageCacheLimitMb),
     );
+    // 分片目录独立于 musicCacheManager，预算按音乐缓存的一半推导，
+    // 避免用户把音乐缓存调小后长音频连一个 seek 窗口都放不下。
+    AudioStreamCacheBudget.limitBytes =
+        AudioStreamCacheBudget.limitForMusicBudget(CacheBudget.musicLimitBytes);
+    AudioStreamCacheBudget.perTrackLimitBytes =
+        AudioStreamCacheBudget.trackLimitForGlobal(
+          AudioStreamCacheBudget.limitBytes,
+        );
   }
 
   syncCacheBudget();

@@ -113,6 +113,7 @@ final class AudioStreamTask implements AudioStreamSource {
     int? totalBytes,
     this.chunkSize = defaultChunkSize,
     this.maxRunChunks = 16,
+    this.maxCacheBytes,
     this.maxRetries = 3,
     this.maxUrlRefreshes = 3,
     this.retryDelay = const Duration(milliseconds: 200),
@@ -123,6 +124,7 @@ final class AudioStreamTask implements AudioStreamSource {
     this.log,
   }) : assert(chunkSize > 0),
        assert(maxRunChunks > 0),
+       assert(maxCacheBytes == null || maxCacheBytes > 0),
        assert(maxRetries >= 0),
        assert(maxUrlRefreshes >= 0),
        assert(readAheadChunks > 0),
@@ -147,6 +149,12 @@ final class AudioStreamTask implements AudioStreamSource {
 
   /// 一次连续请求最多覆盖多少块（默认 16 块 = 8 MiB）。
   final int maxRunChunks;
+
+  /// 空闲 fill 最多缓存多少字节；`null` 表示不限。
+  ///
+  /// 只限制 fill scan，不限制播放器 demand：单曲超过预算时，seek 到更远的
+  /// 位置仍然会立刻拉当前窗口，只是空闲时不再继续往后补。
+  final int? maxCacheBytes;
 
   /// 单个 run 连续无进展的重试上限。
   final int maxRetries;
@@ -190,13 +198,21 @@ final class AudioStreamTask implements AudioStreamSource {
   bool _cancelled = false;
   bool _disposed = false;
 
+  /// 离线下载 / 转正要求整首完成：临时解除单曲 fill 预算。
+  bool _fullDownload = false;
+
+  /// 当前打开着的 `readRange` 数量。转正 / 删除分片前要等它们退出。
+  int _activeReaders = 0;
+  Completer<void>? _readersDrained;
+
+  final StreamController<AudioStreamTaskSnapshot> _snapshotController =
+      StreamController<AudioStreamTaskSnapshot>.broadcast();
+
   List<StoredChunk> _stored = const <StoredChunk>[];
 
   /// 还不知道 total 时已经提交的块：index -> 实际长度。
   final Map<int, int> _preTotalChunks = <int, int>{};
 
-  // TODO(audio-stream): 接入单曲/全局缓存预算；超限后停止 fill scan，
-  // 只按 demand 拉取。
   _Demand? _demand;
   _ActiveFetch? _active;
   final Map<int, Set<Completer<void>>> _waiters = <int, Set<Completer<void>>>{};
@@ -222,6 +238,12 @@ final class AudioStreamTask implements AudioStreamSource {
   AudioStreamTaskState get state => _state;
 
   bool get isTotalKnown => _knownTotal != null;
+
+  /// 当前打开着的 [readRange] 数量（LocalAudioServer 每个响应算一个）。
+  int get activeReaders => _activeReaders;
+
+  /// 进度快照流。收到事件时字段已更新，供离线下载等观察方使用。
+  Stream<AudioStreamTaskSnapshot> get snapshots => _snapshotController.stream;
 
   /// 打开磁盘目录、恢复已完成块并启动 pump。幂等。
   Future<void> start() {
@@ -288,35 +310,52 @@ final class AudioStreamTask implements AudioStreamSource {
   /// `AudioStreamSource` 的按范围读取：遇到洞就等，绝不跳过字节。
   @override
   Stream<List<int>> readRange(int start, int end) async* {
-    _validateRange(start, end);
-    await this.start();
-    _throwIfTerminal();
-    final total = await _awaitTotal();
-    if (start >= total) {
-      throw RangeError.range(start, 0, total - 1, 'start');
-    }
-    final cappedEnd = min(end, total - 1);
-    final lastChunk = cappedEnd ~/ chunkSize;
-    var pos = start;
-
-    while (pos <= cappedEnd) {
+    _beginRead();
+    try {
+      _validateRange(start, end);
+      await this.start();
       _throwIfTerminal();
-      final index = pos ~/ chunkSize;
-      final chunkStart = index * chunkSize;
-      final chunkEnd = min(chunkStart + chunkSize, total) - 1;
+      final total = await _awaitTotal();
+      if (start >= total) {
+        throw RangeError.range(start, 0, total - 1, 'start');
+      }
+      final cappedEnd = min(end, total - 1);
+      final lastChunk = cappedEnd ~/ chunkSize;
+      var pos = start;
 
-      // 只把 reader 当前位置前后的一小段变成 demand；mpv 可能一口气请求
-      // `0-`，不能让它把整首音频都当成紧急需求。
-      final windowLast = min(index + readAheadChunks - 1, lastChunk);
-      _registerDemand(index, windowLast, replace: true);
+      while (pos <= cappedEnd) {
+        _throwIfTerminal();
+        final index = pos ~/ chunkSize;
+        final chunkStart = index * chunkSize;
+        final chunkEnd = min(chunkStart + chunkSize, total) - 1;
 
-      await _waitForChunk(index);
-      _throwIfTerminal();
+        // 只把 reader 当前位置前后的一小段变成 demand；mpv 可能一口气请求
+        // `0-`，不能让它把整首音频都当成紧急需求。
+        final windowLast = min(index + readAheadChunks - 1, lastChunk);
+        _registerDemand(index, windowLast, replace: true);
 
-      final length = min(cappedEnd, chunkEnd) - pos + 1;
-      yield await _store.read(index, pos - chunkStart, length);
-      pos += length;
+        await _waitForChunk(index);
+        _throwIfTerminal();
+
+        final length = min(cappedEnd, chunkEnd) - pos + 1;
+        yield await _store.read(index, pos - chunkStart, length);
+        pos += length;
+      }
+    } finally {
+      _endRead();
     }
+  }
+
+  void _beginRead() {
+    _activeReaders++;
+  }
+
+  void _endRead() {
+    if (_activeReaders > 0) _activeReaders--;
+    if (_activeReaders != 0) return;
+    final drained = _readersDrained;
+    _readersDrained = null;
+    if (drained != null && !drained.isCompleted) drained.complete();
   }
 
   /// 切歌：取消在途请求、停止 pump、清掉 `.part`，但保留所有已完成块。
@@ -344,19 +383,26 @@ final class AudioStreamTask implements AudioStreamSource {
       _totalCompleter.completeError(const AudioStreamCancelledException());
     }
     if (!_completion.isCompleted) _completion.complete();
+    _emitSnapshot();
     _log('cancelled');
   }
 
   /// 释放 task。不会删除磁盘上的分片。
   ///
-  /// TODO(audio-stream): 完成后拼接分片并转正到音乐缓存；预算与过期清理
-  /// 交给上层管理器。
+  /// 完整任务会补写完成标记，供下次启动转正；预算与过期清理由
+  /// `AudioStreamManager` 和 `AudioStreamCache` 负责。
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
     await cancel();
+    if (_state == AudioStreamTaskState.complete) {
+      await _persistCompleteMarker();
+    }
     if (_ownsFetcher) {
       await _fetcher.close();
+    }
+    if (!_snapshotController.isClosed) {
+      await _snapshotController.close();
     }
   }
 
@@ -375,6 +421,72 @@ final class AudioStreamTask implements AudioStreamSource {
       totalRevision: _totalRevision,
       lastError: _lastError,
     );
+  }
+
+  /// 不管单曲预算，把整首拉到完成（离线下载 / 转正用）。
+  ///
+  /// 失败时抛 [AudioStreamFailedException]，被切歌 / 取消时抛
+  /// [AudioStreamCancelledException]。已完成的任务直接返回。
+  Future<void> ensureComplete() async {
+    await start();
+    _throwIfTerminal();
+    if (_state == AudioStreamTaskState.complete) return;
+
+    _fullDownload = true;
+    _kickPump();
+    await _completion.future;
+
+    if (_state == AudioStreamTaskState.complete) return;
+    if (_state == AudioStreamTaskState.failed) {
+      throw _lastError ?? const AudioStreamFailedException('音频流已失败');
+    }
+    throw const AudioStreamCancelledException();
+  }
+
+  /// 顺序读出整首音频；只有所有块都完成时才可用。
+  Stream<List<int>> readAllBytes() async* {
+    final total = _knownTotal;
+    final coverage = _coverage;
+    if (total == null ||
+        coverage == null ||
+        !coverage.isComplete ||
+        _state != AudioStreamTaskState.complete) {
+      throw StateError('音频流尚未完整下载，不能导出');
+    }
+    yield* _store.readAll(total, chunkSize);
+  }
+
+  /// 等待 [readRange] 的读取方全部退出，最多等 [timeout]。
+  ///
+  /// 删除 / 转正分片前调用；超时返回而不是抛异常，调用方保留目录即可。
+  Future<void> waitForReaders({
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    if (_activeReaders == 0) return;
+    final drained = _readersDrained ??= Completer<void>();
+    try {
+      await drained.future.timeout(timeout);
+    } on TimeoutException {
+      // 还有连接没断：保留分片，下次启动再处理。
+    }
+  }
+
+  /// 标记分片已经被外部消费（离线目录已经拿到完整文件）。
+  Future<void> markExported() async {
+    try {
+      await _store.markExported();
+    } on Object catch (error) {
+      _log('写外部消费标记失败: $error');
+    }
+  }
+
+  /// 是否有外部消费标记。
+  Future<bool> isExported() async {
+    try {
+      return await _store.isExported();
+    } on Object {
+      return false;
+    }
   }
 
   // ── 总长度 / 覆盖位图 ────────────────────────────────────────────────────
@@ -420,6 +532,7 @@ final class AudioStreamTask implements AudioStreamSource {
       '恢复 ${coverage.coveredCount} 块',
     );
     _refreshContentPtr();
+    _emitSnapshot();
     if (coverage.isComplete) _markComplete();
   }
 
@@ -437,6 +550,7 @@ final class AudioStreamTask implements AudioStreamSource {
     _log('total 对账: $old -> $total');
     _failOutOfRangeWaiters();
     _refreshContentPtr();
+    _emitSnapshot();
     if (coverage.isComplete) _markComplete();
   }
 
@@ -633,9 +747,19 @@ final class AudioStreamTask implements AudioStreamSource {
       }
     }
 
+    // 单曲预算只限制空闲 fill；播放器 demand 已经在上面优先返回。
+    if (_fillBudgetReached(coverage)) return null;
+
     final gap = coverage.firstGap(_contentPtr);
     if (gap == null) return null;
     return _uncoveredRun(coverage, gap, coverage.chunkCount - 1);
+  }
+
+  bool _fillBudgetReached(Coverage coverage) {
+    if (_fullDownload) return false;
+    final limit = maxCacheBytes;
+    if (limit == null || limit <= 0) return false;
+    return coverage.coveredBytes >= limit;
   }
 
   void _kickPump() {
@@ -692,6 +816,7 @@ final class AudioStreamTask implements AudioStreamSource {
     final coverage = _coverage;
     if (coverage == null) return _knownTotal == null;
     if (_demand != null) return true;
+    if (_fillBudgetReached(coverage)) return false;
     return coverage.firstGap(_contentPtr) != null;
   }
 
@@ -1061,6 +1186,7 @@ final class AudioStreamTask implements AudioStreamSource {
     if (_coverage!.mark(index)) {
       _contentPtr = index + 1;
       _notifyChunk(index);
+      _emitSnapshot();
     }
   }
 
@@ -1085,6 +1211,8 @@ final class AudioStreamTask implements AudioStreamSource {
       }
     }
     if (!_completion.isCompleted) _completion.complete();
+    unawaited(_persistCompleteMarker());
+    _emitSnapshot();
     _log(
       'complete ${_coverage?.coveredBytes ?? 0}/'
       '${_coverage?.totalBytes ?? 0}B',
@@ -1105,7 +1233,24 @@ final class AudioStreamTask implements AudioStreamSource {
       _totalCompleter.completeError(error, stack);
     }
     if (!_completion.isCompleted) _completion.complete();
+    _emitSnapshot();
     _log('failed: $error');
+  }
+
+  Future<void> _persistCompleteMarker() async {
+    final total = _knownTotal;
+    if (total == null || total <= 0) return;
+    try {
+      await _store.markComplete(total);
+    } on Object catch (error) {
+      // 标记只影响下次启动能否直接转正，不影响播放。
+      _log('写完成标记失败: $error');
+    }
+  }
+
+  void _emitSnapshot() {
+    if (_snapshotController.isClosed) return;
+    _snapshotController.add(snapshot());
   }
 
   void _log(String message) => log?.call('[AudioStreamTask $key] $message');

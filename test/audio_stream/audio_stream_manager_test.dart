@@ -2,9 +2,11 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 import 'package:bilimusic/core/audio/stream/audio_stream_manager.dart';
 import 'package:bilimusic/core/audio/stream/audio_stream_resolution.dart';
+import 'package:bilimusic/core/audio/stream/chunk_store.dart';
 import 'package:bilimusic/domain/artist.dart';
 import 'package:bilimusic/domain/music.dart';
 
@@ -51,17 +53,25 @@ void main() {
   late Uint8List bytes;
   late AudioStreamResolution resolution;
 
+  AudioStreamManager makeManager({
+    Future<bool> Function(String key, Stream<List<int>> bytes)? adopt,
+  }) {
+    return AudioStreamManager(
+      urlResolver: (music, qualityId, cid) async => cdn.uri.toString(),
+      directoryProvider: () async => root,
+      chunkSize: 64 * 1024,
+      // 默认不转正：保留分片，验证切歌后能续传。
+      adoptToCache: adopt ?? (key, stream) async => false,
+      log: (_) {},
+    );
+  }
+
   setUp(() async {
     root = await Directory.systemTemp.createTemp('audio_stream_manager');
     bytes = _payload(700 * 1024 + 123);
     cdn = FakeCdnServer(bytes, bodyChunkSize: 16 * 1024);
     await cdn.start();
-    manager = AudioStreamManager(
-      urlResolver: (music, qualityId, cid) async => cdn.uri.toString(),
-      directoryProvider: () async => root,
-      chunkSize: 64 * 1024,
-      log: (_) {},
-    );
+    manager = makeManager();
     client = HttpClient();
     resolution = AudioStreamResolution.remote(
       url: cdn.uri.toString(),
@@ -194,6 +204,100 @@ void main() {
       await slowManager.dispose();
       await slowCdn.close();
       if (slowRoot.existsSync()) await slowRoot.delete(recursive: true);
+    }
+  });
+
+  test('完整任务释放时转正到音乐缓存并删除分片目录', () async {
+    final promoted = <String, Uint8List>{};
+    final promoting = makeManager(
+      adopt: (key, stream) async {
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in stream) {
+          builder.add(chunk);
+        }
+        promoted[key] = builder.takeBytes();
+        return true;
+      },
+    );
+    final music = _music();
+    final key = AudioStreamManager.cacheKeyFor(music, resolution);
+
+    try {
+      final session = await promoting.open(
+        music: music,
+        resolution: resolution,
+      );
+      expect(await _getBytes(client, Uri.parse(session.url)), bytes);
+      await session.task.completion.timeout(const Duration(seconds: 5));
+
+      await session.release();
+
+      expect(promoted[key], bytes);
+      expect(Directory(p.join(root.path, key)).existsSync(), isFalse);
+    } finally {
+      await promoting.dispose();
+    }
+  });
+
+  test('标记外部消费后释放只删分片，不转正到音乐缓存', () async {
+    var promoteCalled = false;
+    final promoting = makeManager(
+      adopt: (key, stream) async {
+        promoteCalled = true;
+        return true;
+      },
+    );
+    final music = _music();
+    final key = AudioStreamManager.cacheKeyFor(music, resolution);
+
+    try {
+      final session = await promoting.open(
+        music: music,
+        resolution: resolution,
+      );
+      await expectLater(session.task.ensureComplete(), completes);
+      await session.markExternallySaved();
+      await session.release();
+
+      expect(promoteCalled, isFalse);
+      expect(Directory(p.join(root.path, key)).existsSync(), isFalse);
+    } finally {
+      await promoting.dispose();
+    }
+  });
+
+  test('initialize 扫描上次留下的完整分片并转正', () async {
+    final music = _music();
+    final key = AudioStreamManager.cacheKeyFor(music, resolution);
+    final directory = Directory(p.join(root.path, key));
+    await directory.create(recursive: true);
+    final store = DirectoryChunkStore(directory);
+    const chunkSize = 64 * 1024;
+    final chunkCount = (bytes.length + chunkSize - 1) ~/ chunkSize;
+    for (var index = 0; index < chunkCount; index++) {
+      final start = index * chunkSize;
+      final end = (start + chunkSize).clamp(0, bytes.length);
+      await store.put(index, bytes.sublist(start, end));
+    }
+    await store.markComplete(bytes.length);
+
+    final promoted = <String, Uint8List>{};
+    final scanning = makeManager(
+      adopt: (key, stream) async {
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in stream) {
+          builder.add(chunk);
+        }
+        promoted[key] = builder.takeBytes();
+        return true;
+      },
+    );
+    try {
+      await scanning.initialize();
+      expect(promoted[key], bytes);
+      expect(directory.existsSync(), isFalse);
+    } finally {
+      await scanning.dispose();
     }
   });
 

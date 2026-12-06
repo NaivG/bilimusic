@@ -406,6 +406,96 @@ void main() {
     expect(secondFetcher.requests, isEmpty);
   });
 
+  test('单曲预算达到后停止 fill，ensureComplete 再拉完整首', () async {
+    final data = _payload(64);
+    final fetcher = FakeRangeFetcher(data);
+    final task = AudioStreamTask(
+      key: 'budget',
+      store: store,
+      urlProvider: () async => 'http://fake.local/audio.m4a',
+      totalBytes: data.length,
+      chunkSize: 4,
+      maxRunChunks: 2,
+      maxCacheBytes: 12,
+      retryDelay: Duration.zero,
+      requestTimeout: const Duration(seconds: 2),
+      idleTimeout: const Duration(seconds: 2),
+      fetcher: fetcher,
+      log: (_) {},
+    );
+
+    await task.start();
+    await _waitFor(() => task.snapshot().cachedChunks >= 4);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    final limited = task.snapshot();
+    expect(limited.cachedChunks, 4, reason: '12 B 预算下最多再超一个 run');
+    expect(limited.cachedChunks, lessThan(limited.chunkCount));
+    expect(limited.state, AudioStreamTaskState.running);
+
+    await task.ensureComplete().timeout(const Duration(seconds: 3));
+    final complete = task.snapshot();
+    expect(complete.state, AudioStreamTaskState.complete);
+    expect(complete.cachedChunks, complete.chunkCount);
+    expect(complete.cachedBytes, data.length);
+  });
+
+  test('readAllBytes 顺序返回完整音频，未完成时拒绝导出', () async {
+    final data = _payload(24);
+    final fetcher = FakeRangeFetcher(data);
+    final task = makeTask(fetcher: fetcher, total: data.length);
+
+    final incomplete = <int>[];
+    await expectLater(
+      task.readAllBytes().forEach(incomplete.addAll),
+      throwsStateError,
+    );
+
+    await task.start();
+    await task.completion.timeout(const Duration(seconds: 3));
+
+    final out = <int>[];
+    await for (final chunk in task.readAllBytes()) {
+      out.addAll(chunk);
+    }
+    expect(out, data);
+  });
+
+  test('完成时写完成标记，dispose 后仍可供下次启动转正', () async {
+    final data = _payload(16);
+    final task = makeTask(fetcher: FakeRangeFetcher(data), total: data.length);
+
+    await task.start();
+    await task.completion.timeout(const Duration(seconds: 3));
+
+    for (var i = 0; i < 100; i++) {
+      if (await store.completedTotalBytes() == data.length) break;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(await store.completedTotalBytes(), data.length);
+
+    await task.dispose();
+    expect(await store.completedTotalBytes(), data.length);
+    expect(await store.isExported(), isFalse);
+  });
+
+  test('readRange 取消后 activeReaders 归零，可以等待释放', () async {
+    final data = _payload(16);
+    final task = makeTask(fetcher: FakeRangeFetcher(data), total: data.length);
+    await task.start();
+    await task.completion.timeout(const Duration(seconds: 3));
+
+    // 收到第一块就暂停，让响应保持打开，才能观察到 reader 计数。
+    late StreamSubscription<List<int>> subscription;
+    subscription = task.readRange(0, data.length - 1).listen((_) {
+      subscription.pause();
+    });
+    await _waitFor(() => task.activeReaders == 1);
+    await subscription.cancel();
+    await _waitFor(() => task.activeReaders == 0);
+    await task.waitForReaders(timeout: const Duration(seconds: 1));
+  });
+
   test('cancel 后新 task 从第一个缺口继续，不重下已完成块', () async {
     final data = _payload(16);
     final firstFetcher = FakeRangeFetcher(data);
