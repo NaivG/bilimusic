@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/features/lan_sync/ui/sync_page.dart';
+import 'package:bilimusic/features/lyrics/lyrics_providers.dart';
 import 'package:bilimusic/features/settings/settings_manager.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/features/onboarding/ui/open_onboarding.dart';
@@ -141,7 +142,7 @@ class SettingsPage extends ConsumerWidget {
           ),
           _buildAudioGroup(ref, settings),
           _buildAppearanceGroup(ref, settings),
-          _buildLyricsGroup(settings, ref.read(settingsProvider.notifier)),
+          _buildLyricsGroup(ref, settings, ref.read(settingsProvider.notifier)),
           _buildDeviceGroup(ref, settings),
           _buildDataGroup(settings, ref.read(settingsProvider.notifier)),
           _buildAboutGroup(context),
@@ -358,7 +359,12 @@ class SettingsPage extends ConsumerWidget {
     );
   }
 
-  Widget _buildLyricsGroup(SettingsState settings, SettingsNotifier notifier) {
+  Widget _buildLyricsGroup(
+    WidgetRef ref,
+    SettingsState settings,
+    SettingsNotifier notifier,
+  ) {
+    final desktopLyricsEnabled = ref.watch(desktopLyricsEnabledProvider);
     return BmSettingsGroup(
       title: '歌词',
       children: [
@@ -369,6 +375,14 @@ class SettingsPage extends ConsumerWidget {
           value: settings.showLyrics,
           onChanged: notifier.setShowLyrics,
         ),
+        if (PlatformHelper.isDesktop && desktopLyricsEnabled)
+          BmSettingsSwitchRow(
+            title: '锁定桌面歌词',
+            subtitle: '开启后点击穿透；关闭后可拖动调整位置',
+            icon: Icons.lock_outline,
+            value: settings.desktopLyricsClickThrough,
+            onChanged: notifier.setDesktopLyricsClickThrough,
+          ),
       ],
     );
   }

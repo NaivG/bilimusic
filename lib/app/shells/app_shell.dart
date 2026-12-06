@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:bilimusic/features/lyrics/lyrics_providers.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_toast.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
@@ -63,6 +64,10 @@ class _AppShellState extends ConsumerState<AppShell> {
 
   @override
   Widget build(BuildContext context) {
+    // 桌面歌词同步器无 UI，但需要常驻：在壳层 watch 一次，确保容器不会在
+    // 设置页未打开时把它回收。
+    ref.watch(desktopLyricsSyncProvider);
+
     // 试看曲开始播放时提示一次；计数器保证连续两首试看也各提示一次。
     ref.listen<int>(chargePreviewNoticeProvider, (previous, next) {
       if (next == 0) return;

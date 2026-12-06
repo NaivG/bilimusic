@@ -17,6 +17,9 @@ class SettingsState {
   /// 竖屏下是否在详情页之外的其他页面也显示迷你播放器。
   final bool alwaysShowMiniPlayer;
   final bool showLyrics;
+
+  /// 桌面歌词是否点击穿透（锁定）。关闭后可以拖动。
+  final bool desktopLyricsClickThrough;
   final bool fluidBackground;
   final bool blurEffect;
   final String audioQuality;
@@ -61,6 +64,7 @@ class SettingsState {
     this.autoPlayNext = true,
     this.alwaysShowMiniPlayer = true,
     this.showLyrics = true,
+    this.desktopLyricsClickThrough = true,
     this.fluidBackground = false,
     this.blurEffect = false,
     this.audioQuality = '30280',
@@ -90,6 +94,7 @@ class SettingsState {
     bool? autoPlayNext,
     bool? alwaysShowMiniPlayer,
     bool? showLyrics,
+    bool? desktopLyricsClickThrough,
     bool? fluidBackground,
     bool? blurEffect,
     String? audioQuality,
@@ -118,6 +123,8 @@ class SettingsState {
       autoPlayNext: autoPlayNext ?? this.autoPlayNext,
       alwaysShowMiniPlayer: alwaysShowMiniPlayer ?? this.alwaysShowMiniPlayer,
       showLyrics: showLyrics ?? this.showLyrics,
+      desktopLyricsClickThrough:
+          desktopLyricsClickThrough ?? this.desktopLyricsClickThrough,
       fluidBackground: fluidBackground ?? this.fluidBackground,
       blurEffect: blurEffect ?? this.blurEffect,
       audioQuality: audioQuality ?? this.audioQuality,
@@ -153,6 +160,7 @@ class SettingsState {
       autoPlayNext: s.autoPlayNext,
       alwaysShowMiniPlayer: s.alwaysShowMiniPlayer,
       showLyrics: s.showLyrics,
+      desktopLyricsClickThrough: s.desktopLyricsClickThrough,
       fluidBackground: s.fluidBackground,
       blurEffect: s.blurEffect,
       audioQuality: s.audioQuality,
@@ -225,6 +233,12 @@ class SettingsNotifier extends Notifier<SettingsState> {
 
   Future<void> setShowLyrics(bool value) async {
     await ref.read(_settingsManagerProvider).setShowLyrics(value);
+  }
+
+  Future<void> setDesktopLyricsClickThrough(bool value) async {
+    await ref
+        .read(_settingsManagerProvider)
+        .setDesktopLyricsClickThrough(value);
   }
 
   Future<void> setFluidBackground(bool value) async {

@@ -278,6 +278,15 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.7.15"
+  desktop_lyrics:
+    dependency: "direct main"
+    description:
+      path: "."
+      ref: HEAD
+      resolved-ref: "093f7ba937345a1d706d4a63913c625a52f73e64"
+      url: "https://github.com/NaivG/desktop_lyrics.git"
+    source: git
+    version: "0.1.1"
   device_info_plus:
     dependency: "direct main"
     description:
@@ -1200,10 +1209,10 @@ packages:
     dependency: transitive
     description:
       name: test_api
-      sha256: "0a10344e901e5b2e63819567951cb6a06673ed6b84f40462188ff5a0c41f371f"
+      sha256: "2a122cbe059f8b610d3a5415f42e255b6c17b1f21eee1d960f31080237fb4f11"
       url: "https://pub.dev"
     source: hosted
-    version: "0.7.14"
+    version: "0.7.12"
   tray_manager:
     dependency: "direct main"
     description:

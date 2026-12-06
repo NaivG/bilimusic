@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:desktop_lyrics/desktop_lyrics.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -410,6 +411,18 @@ final lyricProgressSourceProvider = Provider<PlayerLyricProgressSource>((ref) {
   );
   ref.onDispose(source.dispose);
   return source;
+});
+
+/// 桌面悬浮歌词的原生控制器（Windows/Linux/macOS）。
+///
+/// 原生窗口是长生命周期资源，按组合根约定在这里创建、在容器释放时 dispose；
+/// 帧驱动与设置订阅放在 `features/lyrics/lyrics_providers.dart` 的
+/// `desktopLyricsSyncProvider` 里，避免组合根依赖 UI provider。
+final desktopLyricsControllerProvider = Provider<DesktopLyrics?>((ref) {
+  if (!PlatformHelper.isDesktop) return null;
+  final controller = DesktopLyrics();
+  ref.onDispose(controller.dispose);
+  return controller;
 });
 
 // ==================== 局域网同步 ====================

@@ -3,6 +3,7 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  desktop_lyrics
   irondash_engine_context
   mpv_audio_kit
   restart_app

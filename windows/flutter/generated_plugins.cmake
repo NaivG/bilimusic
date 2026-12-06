@@ -5,14 +5,15 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   audio_service_win
   bonsoir_windows
+  desktop_lyrics
   irondash_engine_context
   mpv_audio_kit
   permission_handler_windows
   restart_app
   screen_retriever_windows
+  share_plus
   super_native_extensions
   url_launcher_windows
-  share_plus
   window_manager
 )
 

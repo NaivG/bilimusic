@@ -18,6 +18,13 @@ class SettingsManager extends ChangeNotifier {
   static const String KEY_AUTO_PLAY_NEXT = 'auto_play_next';
   static const String KEY_ALWAYS_SHOW_MINI_PLAYER = 'always_show_mini_player';
   static const String KEY_SHOW_LYRICS = 'show_lyrics';
+  // 桌面歌词（Windows/Linux/macOS 原生悬浮窗）。
+  // 开关本身是运行期内存状态；这里只保留锁定 / 位置等需要跨启动延续的设置。
+  static const String KEY_DESKTOP_LYRICS_CLICK_THROUGH =
+      'desktop_lyrics_click_through';
+  static const String KEY_DESKTOP_LYRICS_X = 'desktop_lyrics_x';
+  static const String KEY_DESKTOP_LYRICS_Y = 'desktop_lyrics_y';
+  static const String KEY_DESKTOP_LYRICS_MONITOR = 'desktop_lyrics_monitor';
   static const String KEY_FLUID_BACKGROUND = 'fluid_background';
   static const String KEY_BLUR_EFFECT = 'blur_effect'; // 新增毛玻璃取色效果设置项
   static const String KEY_AUDIO_QUALITY = 'audio_quality'; // 播放音质设置项
@@ -75,6 +82,8 @@ class SettingsManager extends ChangeNotifier {
   static const bool DEFAULT_AUTO_PLAY_NEXT = true;
   static const bool DEFAULT_ALWAYS_SHOW_MINI_PLAYER = false;
   static const bool DEFAULT_SHOW_LYRICS = true;
+  // 锁定（点击穿透）默认开启，避免覆盖层挡住桌面点击。
+  static const bool DEFAULT_DESKTOP_LYRICS_CLICK_THROUGH = true;
   // 这两个效果是内存大户，默认切回关闭
   static const bool DEFAULT_FLUID_BACKGROUND = false;
   static const bool DEFAULT_BLUR_EFFECT = false;
@@ -154,6 +163,9 @@ class SettingsManager extends ChangeNotifier {
   Future<void> init() async {
     await _migrateLegacyKeys();
     await _loadAllSettings();
+    // init 是异步的；在它完成前就读过 settingsProvider 的消费者（例如
+    // 启动期创建的桌面歌词同步器）需要一次通知才能拿到磁盘上的真实值。
+    notifyListeners();
   }
 
   /// 一次性迁移:旧的 `theme_mode`/`theme_color` 键值迁到 `appearance`/`theme`。
@@ -203,6 +215,13 @@ class SettingsManager extends ChangeNotifier {
         DEFAULT_ALWAYS_SHOW_MINI_PLAYER;
     _cache[KEY_SHOW_LYRICS] =
         prefs.getBool(KEY_SHOW_LYRICS) ?? DEFAULT_SHOW_LYRICS;
+    _cache[KEY_DESKTOP_LYRICS_CLICK_THROUGH] =
+        prefs.getBool(KEY_DESKTOP_LYRICS_CLICK_THROUGH) ??
+        DEFAULT_DESKTOP_LYRICS_CLICK_THROUGH;
+    _cache[KEY_DESKTOP_LYRICS_X] = prefs.getInt(KEY_DESKTOP_LYRICS_X);
+    _cache[KEY_DESKTOP_LYRICS_Y] = prefs.getInt(KEY_DESKTOP_LYRICS_Y);
+    _cache[KEY_DESKTOP_LYRICS_MONITOR] =
+        prefs.getString(KEY_DESKTOP_LYRICS_MONITOR) ?? '';
     _cache[KEY_FLUID_BACKGROUND] =
         prefs.getBool(KEY_FLUID_BACKGROUND) ?? DEFAULT_FLUID_BACKGROUND;
     _cache[KEY_BLUR_EFFECT] =
@@ -336,6 +355,51 @@ class SettingsManager extends ChangeNotifier {
   Future<void> setShowLyrics(bool value) async {
     await _saveSetting(KEY_SHOW_LYRICS, value);
     _cache[KEY_SHOW_LYRICS] = value;
+  }
+
+  /// 桌面歌词是否锁定（点击穿透）。
+  bool get desktopLyricsClickThrough =>
+      _cache[KEY_DESKTOP_LYRICS_CLICK_THROUGH] ??
+      DEFAULT_DESKTOP_LYRICS_CLICK_THROUGH;
+
+  /// 切换桌面歌词的点击穿透。关闭后用户可以拖动歌词窗口。
+  Future<void> setDesktopLyricsClickThrough(bool value) async {
+    await _saveSetting(KEY_DESKTOP_LYRICS_CLICK_THROUGH, value);
+    _cache[KEY_DESKTOP_LYRICS_CLICK_THROUGH] = value;
+  }
+
+  /// 上次保存的桌面歌词位置（逻辑像素，相对显示器工作区）。
+  int? get desktopLyricsX => _cache[KEY_DESKTOP_LYRICS_X] as int?;
+
+  /// 上次保存的桌面歌词纵坐标。
+  int? get desktopLyricsY => _cache[KEY_DESKTOP_LYRICS_Y] as int?;
+
+  /// 上次保存的桌面歌词所在显示器设备名。
+  String get desktopLyricsMonitor =>
+      _cache[KEY_DESKTOP_LYRICS_MONITOR] as String? ?? '';
+
+  /// 持久化桌面歌词位置。x/y 用整数逻辑像素，避免 SharedPreferences
+  /// 没有 double 写入分支。
+  Future<void> setDesktopLyricsPosition(
+    int x,
+    int y,
+    String monitorName,
+  ) async {
+    await _saveSetting(KEY_DESKTOP_LYRICS_X, x);
+    await _saveSetting(KEY_DESKTOP_LYRICS_Y, y);
+    await _saveSetting(KEY_DESKTOP_LYRICS_MONITOR, monitorName);
+  }
+
+  /// 清除保存的桌面歌词位置（回到默认底部居中）。
+  Future<void> clearDesktopLyricsPosition() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(KEY_DESKTOP_LYRICS_X);
+    await prefs.remove(KEY_DESKTOP_LYRICS_Y);
+    await prefs.remove(KEY_DESKTOP_LYRICS_MONITOR);
+    _cache.remove(KEY_DESKTOP_LYRICS_X);
+    _cache.remove(KEY_DESKTOP_LYRICS_Y);
+    _cache[KEY_DESKTOP_LYRICS_MONITOR] = '';
+    notifyListeners();
   }
 
   /// 获取流体背景设置

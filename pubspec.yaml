@@ -70,6 +70,10 @@ dependencies:
   audio_session: ^0.2.2
   rxdart: ^0.28.0
   flutter_lyric: ^4.1.0 # Apple Music 式切句 / 逐字动效 / 倒计时圆点
+  # 桌面悬浮歌词
+  desktop_lyrics:
+    git:
+      url: https://github.com/NaivG/desktop_lyrics.git
   dart_tui: ^2.0.0 # TUI 客户端,不参与 App UI
   ffi: ^2.2.0 # TUI 的 libmpv FFI 封装使用
   window_manager: ^0.4.3

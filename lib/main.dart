@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:bilimusic/core/storage/database.dart';
 import 'package:bilimusic/app/app_providers.dart';
+import 'package:bilimusic/features/lyrics/lyrics_providers.dart';
 import 'package:bilimusic/features/player/logic/audio_handler.dart';
 
 import 'package:bilimusic/core/network/network_config.dart';
@@ -207,6 +208,8 @@ Future<void> _bootstrapApp({bool ohos = false}) async {
   //（configure + 打断/拔耳机监听）。Provider 是惰性的，
   //必须在这里显式读取一次才会在首播前就绪。
   container.read(audioFocusServiceProvider);
+  // 桌面歌词同步器：设置默认关闭时只注册依赖，不会启动 30fps 定时器。
+  container.read(desktopLyricsSyncProvider);
 
   // 播放列表初始化（等 AppDatabase.instance.database）。
   //
