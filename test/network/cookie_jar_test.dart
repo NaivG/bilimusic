@@ -173,6 +173,16 @@ void main() {
       );
     });
 
+    test('全量 Cookie 头不按域名过滤，同名取路径更具体的一条', () {
+      final jar = CookieJar(clock: () => fixedNow);
+      jar.set('SESSDATA', 'abc');
+      jar.set('buvid3', 'b3', domain: 'bilivideo.com');
+      jar.set('a', 'root', path: '/');
+      jar.set('a', 'deep', path: '/x');
+
+      expect(jar.allCookieHeader, 'a=deep; SESSDATA=abc; buvid3=b3');
+    });
+
     test('路径更具体的排在前面（RFC 6265 §5.4）', () {
       final jar = CookieJar(clock: () => fixedNow);
       jar.set('a', '1', path: '/');

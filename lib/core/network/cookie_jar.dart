@@ -104,6 +104,31 @@ class CookieJar {
     scheduleSave();
   }
 
+  /// 不区分域名 / 路径的全量 Cookie 头。
+  ///
+  /// 只给媒体 CDN 这类「正常无认证、回源时才校验」的请求用。CDN 命中的
+  /// 请求多带一份 Cookie 无害；回源请求缺了它才会 403。同名 Cookie 取路径
+  /// 最具体的一条，排序与 [cookieHeaderFor] 一致。
+  String? get allCookieHeader {
+    final now = _clock();
+    final selected = <String, BiliCookie>{};
+    for (final cookie in _cookies.values) {
+      if (cookie.isExpiredAt(now)) continue;
+      final existing = selected[cookie.name];
+      if (existing == null || cookie.path.length > existing.path.length) {
+        selected[cookie.name] = cookie;
+      }
+    }
+    if (selected.isEmpty) return null;
+
+    final matched = selected.values.toList()
+      ..sort((a, b) {
+        final byPath = b.path.length.compareTo(a.path.length);
+        return byPath != 0 ? byPath : a.name.compareTo(b.name);
+      });
+    return matched.map((c) => '${c.name}=${c.value}').join('; ');
+  }
+
   /// 收集 [uri] 该带的 Cookie，拼成 `Cookie` 请求头的值。
   ///
   /// 排序遵循 RFC 6265 §5.4：路径长的在前（更具体的优先）。

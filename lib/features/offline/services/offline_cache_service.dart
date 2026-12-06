@@ -397,8 +397,9 @@ class OfflineCacheService extends ChangeNotifier {
 
   /// 下载并写入离线目录，成功后记入 `downloads` 表。
   ///
-  /// [audioUrl] 应带 B 站签名的 `range` 查询参数（直接把 `baseUrl` 透传即可），
-  /// 请求头必须带 Referer/UA，否则 CDN 会返回 403。
+  /// [audioUrl] 应带 B 站签名的 `range` 查询参数（直接把 `baseUrl` 透传即可）；
+  /// 请求头统一走 `NetworkConfig.mediaHeaders`（UA / Referer / 全量 Cookie），
+  /// 否则 CDN 回源时会返回 403。
   ///
   /// [onProgress] 可选，用于调用方自己的进度展示；服务内部的 [progress] 快照
   /// 会自动维护（UI 可 watch 本 ChangeNotifier）。
@@ -446,10 +447,8 @@ class OfflineCacheService extends ChangeNotifier {
 
     try {
       final request = http.Request('GET', Uri.parse(audioUrl));
-      request.headers.addAll({
-        'User-Agent': NetworkConfig.userAgent,
-        'Referer': 'https://www.bilibili.com',
-      });
+      // CDN 未命中回源时会校验 header + cookie；统一带全量 Cookie。
+      request.headers.addAll(NetworkConfig.mediaHeaders(Uri.parse(audioUrl)));
       final response = await _http.send(request);
       if (response.statusCode != 200) {
         throw HttpException('HTTP ${response.statusCode}', uri: request.url);
@@ -594,6 +593,125 @@ class OfflineCacheService extends ChangeNotifier {
     _broadcastProgress();
     notifyListeners();
     return track;
+  }
+
+  /// 把一段外部字节流（长音频分片任务）直接写进离线目录。
+  ///
+  /// 与 [persistFromFile] 的区别：源不是单文件，而是顺序产出的字节流；
+  /// 这里只写一次 `.part`，完成后原子改名，避免先拼临时文件再复制。
+  Future<OfflineTrack?> persistFromStream({
+    required Music music,
+    required Stream<List<int>> source,
+    required String qualityId,
+    bool replace = false,
+  }) async {
+    await initialize();
+    final cid = _effectiveCid(music);
+    final existing = await find(music.id, cid);
+    if (!replace &&
+        existing != null &&
+        isQualitySufficient(existing, qualityId)) {
+      return _refreshCoverIfNeeded(existing, music.coverUrl);
+    }
+
+    final dir = Directory(_requireBaseDir());
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final finalPath = await _allocatePath(dir, music, cid);
+    final tempFile = File('$finalPath.part');
+    var received = 0;
+
+    try {
+      final sink = tempFile.openWrite();
+      try {
+        await for (final chunk in source) {
+          if (chunk.isEmpty) continue;
+          sink.add(chunk);
+          received += chunk.length;
+        }
+      } finally {
+        await sink.flush();
+        await sink.close();
+      }
+      if (received == 0) {
+        throw StateError('音频流为空');
+      }
+
+      var target = finalPath;
+      var index = 1;
+      while (await File(target).exists()) {
+        target = _withSuffix(finalPath, index++);
+      }
+      final file = await tempFile.rename(target);
+
+      await _deleteReplacedFile(existing, file.path);
+      final track = OfflineTrack(
+        bvid: music.id,
+        cid: cid,
+        title: music.title,
+        artist: music.artist.displayName,
+        coverUrl: music.coverUrl,
+        filePath: file.path,
+        qualityId: qualityId,
+        fileSize: received,
+        downloadedAt: DateTime.now(),
+      );
+      await _upsert(track);
+      _broadcastProgress();
+      notifyListeners();
+      return track;
+    } catch (e) {
+      try {
+        if (await tempFile.exists()) await tempFile.delete();
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  /// 登记一个由外部流任务驱动的下载。
+  ///
+  /// 返回 false 表示同一首已经在下载；调用方应直接报“正在下载中”，
+  /// 避免两个流写同一个离线文件。
+  bool beginStreamingDownload(Music music) {
+    final key = '${music.id}_${_effectiveCid(music)}';
+    if (_progress.containsKey(key)) return false;
+    _progress[key] = DownloadProgress(
+      key: key,
+      title: music.title,
+      received: 0,
+      total: 0,
+    );
+    _broadcastProgress();
+    notifyListeners();
+    return true;
+  }
+
+  /// 更新外部流任务的进度；只更新 UI，不触发离线列表重排。
+  void reportStreamingProgress({
+    required Music music,
+    required int received,
+    required int total,
+  }) {
+    final key = '${music.id}_${_effectiveCid(music)}';
+    final current = _progress[key];
+    if (current == null) return;
+    if (current.received == received && current.total == total) return;
+    _progress[key] = DownloadProgress(
+      key: key,
+      title: music.title,
+      received: received,
+      total: total,
+    );
+    _broadcastProgress();
+  }
+
+  /// 外部流任务结束（成功或回退）后清掉进度。
+  void finishStreamingDownload(Music music) {
+    final key = '${music.id}_${_effectiveCid(music)}';
+    if (_progress.remove(key) == null) return;
+    _broadcastProgress();
+    notifyListeners();
   }
 
   /// 删掉被新落盘文件取代的旧文件（重下/升级音质后遗留）。

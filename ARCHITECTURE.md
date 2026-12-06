@@ -90,19 +90,20 @@ Vela、Chrome 扩展与 Flutter 端**不共享代码、不共享包管理**，�
 UI / Riverpod Provider
         ↓
 PlayerCoordinator  ←── RoamingService
-        ↓
-DualAudioService  ←── NotificationService / PiP / LAN Sync
-        ↓
-ApiService
-        ↓
-BiliClient  ←── Bilibili API
+        ├── ApiService.resolveStream ──> BiliClient（playurl）
+        └── AudioStreamManager（AudioStreamTask + LocalAudioServer）
+                    ↓ loopback HTTP 或音乐缓存文件
+             DualAudioService  ←── NotificationService / PiP / LAN Sync
+                    ↓
+                  mpv
 ```
 
 各层的职责边界：
 
 - **PlayerCoordinator**（`features/player/logic/player_coordinator.dart`）：播放行为的唯一入口——播放 / 暂停 / 切歌 / 跳转、队列推进，以及与歌单、历史、漫游的联动。UI 只发命令，不直接碰播放器。
-- **DualAudioService**（`features/player/logic/dual_audio_service.dart`）：A/B 双播放器 + equal-power 曲线交叉淡入淡出；音效链（均衡器、压缩器、交叉回馈、回声、立体声增强）与音频输出挂在这一层，播放状态通过 `ValueNotifier` 向上广播。
-- **ApiService**（`core/network/api_service.dart`）：B 站接口语义层——取流、搜索、收藏夹、多 P、推荐等，把接口响应整理成 `domain/` 模型。
+- **AudioStreamManager**（`core/audio/stream/`）：在线音频的唯一取流入口（短音频与长音频一致）。`resolveStream` 只拿 URL / 长度；`AudioStreamTask` 按 512 KiB 分片拉取、覆盖位图续传，`LocalAudioServer` 把已落盘字节暴露成 loopback HTTP 给 mpv。本地端点起不来 / mpv 打不开 loopback 时，`acquireDownload` 复用同一 task 整份缓存，转正成音乐缓存文件后播放。媒体请求统一带 UA / Referer / 全量 Cookie（CDN 回源时会校验）。
+- **DualAudioService**（`features/player/logic/dual_audio_service.dart`）：A/B 双播放器 + equal-power 曲线交叉淡入淡出；音效链（均衡器、压缩器、交叉回馈、回声、立体声增强）与音频输出挂在这一层，播放状态通过 `ValueNotifier` 向上广播。它只接受本地路径或 loopback URL，不直连 CDN。
+- **ApiService**（`core/network/api_service.dart`）：B 站接口语义层——取流、搜索、收藏夹、多 P、推荐等，把接口响应整理成 `domain/` 模型。`getAudioUrl` 只保留给管理器不可用、充电试看和短音频显式离线下载。
 - **BiliClient**（`core/network/bili_client.dart`）：传输层——HTTP、Cookie 装配、WBI 补签、异常体系与重试预算。
 - **旁路订阅**：`NotificationService`（系统媒体通知与媒体会话元数据）、`PipService`、`LanSyncService` 消费播放状态；`OfflineCacheService` 在断网时把取流回退到本地缓存。
 - **数据源**：`PlaylistService` 是歌单 / 收藏 / 历史的单一数据源，UI 通过 Provider 读取，不自行维护副本。
@@ -215,6 +216,7 @@ test/                           # 单元 / 组件测试，按关注面分目录
 
 - **唯一事实来源**是 `NetworkConfig.cookieJar`（`core/network/cookie_jar.dart`），按 RFC 6265 语义决定每个请求带哪些 Cookie。`BiliClient` 对每个响应 `jar.ingest(...)` 回收 `Set-Cookie`，`bili_jct` 自动当写接口的 `csrf`。
 - **出站请求头只有一个装配入口**：`NetworkConfig.headersFor(uri)`。封面、头像这类不区分目标域名的请求走 `NetworkConfig.biliHeaders`，不要在别处手写 `Cookie` 头。
+- **媒体 CDN 请求头**：音频 / 视频 / 试看片段走 `NetworkConfig.mediaHeaders(uri)`，带 UA / Referer + **全量 Cookie**（`CookieJar.allCookieHeader`，不按域名过滤）。B 站音频 CDN 正常无认证，但 CDN 未命中回源主服务器时会检查 header + cookie；无法预知哪次回源，所以每次都发全量。
 - **设备自举**（`BiliBootstrap`）：补 `_uuid` / `b_lsid` / `b_nut` → `/x/frontend/finger/spi` 取 buvid → GenWebTicket 换 `bili_ticket` 与 WBI 口令 → 访问一次主站激活 buvid。失败只记录原因，不阻塞启动。
 - **WBI 按需签名**：调用方显式 `signed: true` 才签；撞风控（`-352` / `-412` / HTTP 412）且当次未签名时，刷新口令并补签重试一次，不走传输层重试预算。口令缓存 6 小时。
 - **重试边界**：传输层只重试超时、连接失败、408、429 与 5xx；412 交给补签链路，304 应当带 `Cache-Control: no-cache` 重取。
@@ -228,6 +230,7 @@ test/                           # 单元 / 组件测试，按关注面分目录
 
 - **SQLite**：数据库访问都经 `AppDatabase`（`core/storage/database.dart`），歌单、收藏、历史都在 `playlist.db`。设置走 `shared_preferences`，网络资源与歌词走缓存（`CacheManager`），歌曲可另存为离线缓存。
 - **缓存预算**：音乐与图片缓存是**按字节预算淘汰的 LRU**（`core/storage/size_lru_cache.dart` + `core/storage/cache_manager.dart` 的 `SizeBoundedCacheManager`），默认 512 MiB / 256 MiB，设置页「数据 → 音乐/图片缓存上限」可调（64 MiB ~ 8 GiB）。超过预算时按 `CacheObject.touched` 从最久未用往前删；`flutter_cache_manager` 自带的按条数、按时间淘汰都已关掉，淘汰只由大小决定。预算经组合根 `settingsManagerProvider` 写入 `CacheBudget`，改设置不需要重建缓存管理器；改完调 `LocalStorage.enforceCacheLimits()` 立即释放。歌词缓存仍是按条数的普通 `CacheManager`。
+- **音频分片缓冲**：`audio_stream/` 是独立于音乐缓存的目录，512 KiB 一个 `chunk_N.bin`，写到一半是 `.part`，覆盖位图由目录内容推导。全局默认 256 MiB，按 `.access` 做整首 LRU；完整任务转正进音乐缓存，离线下载直接写离线目录。
 - **桌面端落点不变量**：数据库必须落在应用数据目录，不能跟着 `Directory.current` 走。`sqflite_common_ffi` 的默认落点是相对 cwd 的 `.dart_tool/sqflite_common_ffi/databases`，换个启动方式就会静默读到另一个空库。
 - **盘上不止一份库时**：判据只有「数一数盘上有几份非空主库」，出口三个：
 

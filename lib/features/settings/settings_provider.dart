@@ -316,6 +316,8 @@ class SettingsNotifier extends Notifier<SettingsState> {
   Future<void> setMusicCacheLimitMb(int value) async {
     await ref.read(_settingsManagerProvider).setMusicCacheLimitMb(value);
     await LocalStorage.enforceCacheLimits();
+    // 分片预算跟着音乐缓存走；改小上限后立即按新预算淘汰一次。
+    await ref.read(audioStreamManagerProvider)?.maintain();
   }
 
   /// 修改图片缓存上限（MB），语义同 [setMusicCacheLimitMb]。

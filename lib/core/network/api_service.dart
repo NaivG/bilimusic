@@ -4,6 +4,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
 import 'package:bilimusic/core/network/bili_exception.dart';
 import 'package:bilimusic/core/network/network_config.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_resolution.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
 import 'package:bilimusic/domain/artist.dart';
 import 'package:bilimusic/domain/audio_quality.dart';
@@ -197,84 +198,110 @@ class ApiService {
     }
   }
 
-  /// 获取可播放的音频路径，按「离线缓存 → 临时缓存 → 联网取流下载」顺序解析：
+  /// 解析播放源：离线缓存 → 临时缓存 → 在线 DASH 流（**不下载**）。
   ///
   /// 1. 离线缓存（`downloads` 表 + 磁盘文件）：命中且音质够用就直接返回本地路径，
   ///    断网也能播；文件被外部删掉时由 `OfflineResolver` 顺手清掉记录并回退下一步；
   /// 2. 临时缓存（flutter_cache_manager，滚动回收）：命中即返回；
-  /// 3. `/x/player/playurl` 拿 DASH 音频流，下载进**临时缓存**后返回其路径。
+  /// 3. `/x/player/playurl` 拿 DASH 流，只返回 `baseUrl` 与 `size`。
   ///
-  /// 本方法**只借用临时缓存，不写永久离线目录**：落进离线目录是"用户显式下载"的
-  /// 语义，由下载入口（`OfflineTracksNotifier.download`）自己 `persistFromFile` 完成。
-  /// 否则每播一首都会永久占用户一块盘，离线缓存目录就变成了第二个播放缓存目录。
+  /// 在线音频由 `PlayerCoordinator` 统一交给 `AudioStreamManager` 分段缓冲；
+  /// 只有管理器不可用（OHOS / 编译开关关闭）或显式离线下载时才走
+  /// [getAudioUrl] 整份下载。充电专属未解锁时没有 DASH，只返回一段试看
+  /// MP4，本地下载后按 `qualityId == kPreviewQualityId` 返回。
   ///
   /// [qualityId] 为 B 站音质代码：30216=64K / 30232=132K / 30280=192K /
   /// 30250=杜比全景声 / 30251=Hi-Res 无损（后两者需大会员账号）。
   /// 请求的音质在当前视频不可用时，回退到标准音质中最高的一档。
   ///
-  /// 充电专属视频未解锁时没有 DASH，只返回一段试看 MP4（见
-  /// [_resolveChargePreview]）；此时 qualityId 为 [kPreviewQualityId]，
-  /// 播放链路据此提示「仅试听」并禁止写入离线目录。
-  ///
-  /// 返回 `(path, qualityId)`：qualityId 为实际命中的流音质代码——
-  /// 在线挑选时是回退后真正命中的那一档，缓存命中时即请求音质（缓存 key 按请求音质区分），
-  /// 离线命中时是**落盘时的实际音质**，失败时为空串。
-  /// path 是当前存在于磁盘的路径：离线命中时是离线目录里那份，其余是临时缓存那份。
-  ///
-  /// 失败返回 `path: ''` —— 该方法历史上是「尽力而为」语义，未改为抛异常以避免
-  /// 破坏 [PlayerCoordinator] 的 fallback 逻辑（无 URL 即停在 stopped 态）。
-  Future<({String path, String qualityId})> getAudioUrl(
+  /// 失败返回 [AudioStreamResolution.empty]；该方法保持「尽力而为」语义，
+  /// 不抛异常，避免破坏播放链路的回退逻辑。
+  Future<AudioStreamResolution> resolveStream(
     Music music, {
     String qualityId = '30280',
   }) async {
     try {
-      var cid = music.cid;
-      if (cid.isEmpty && music.pages.isNotEmpty) {
-        cid = music.pages[0].cid;
-      }
+      final cid = _initialCid(music);
 
       // ① 离线缓存优先：命中就完全不碰网络。
       final offline = await _offlineResolver?.call(music, qualityId);
       if (offline != null && offline.path.isNotEmpty) {
         debugPrint(
-          '[ApiService] getAudioUrl(${music.id}): 离线命中 ${offline.path}',
+          '[ApiService] resolveStream(${music.id}): 离线命中 ${offline.path}',
         );
-        return offline;
+        return AudioStreamResolution.local(
+          path: offline.path,
+          qualityId: offline.qualityId,
+          cid: cid,
+        );
       }
 
-      final cacheKey = cid.isNotEmpty
-          ? '${music.id}_${cid}_q$qualityId'
-          : '${music.id}_q$qualityId';
-      final cached = await _musicCache.getFileFromCache(cacheKey);
+      final cached = await _musicCache.getFileFromCache(
+        _cacheKey(music.id, cid, qualityId),
+      );
       if (cached != null) {
-        // 缓存 key 按请求音质区分，命中即视为该音质
-        return (path: cached.file.path, qualityId: qualityId);
+        // 缓存 key 按请求音质区分，命中即视为该音质。
+        return AudioStreamResolution.local(
+          path: cached.file.path,
+          qualityId: qualityId,
+          cid: cid,
+        );
       }
 
-      if (cid.isEmpty) {
+      return await resolveRemoteStream(music, qualityId: qualityId, cid: cid);
+    } on BiliException catch (e) {
+      debugPrint('[ApiService] resolveStream(${music.id}): $e');
+      return const AudioStreamResolution.empty();
+    } catch (e, st) {
+      debugPrint('[ApiService] resolveStream(${music.id}) crash: $e');
+      debugPrint('Stack trace: $st');
+      return const AudioStreamResolution.empty();
+    }
+  }
+
+  /// 只向 `playurl` 要在线流，不查离线 / 临时缓存。
+  ///
+  /// URL 带 deadline，长音频播到一半可能 403/410；`AudioStreamTask` 在过期时
+  /// 用这个方法重新取流。`cid` 为空时会先补详情。
+  Future<AudioStreamResolution> resolveRemoteStream(
+    Music music, {
+    String qualityId = '30280',
+    String? cid,
+  }) async {
+    try {
+      var effectiveCid = cid ?? _initialCid(music);
+      if (effectiveCid.isEmpty) {
         final biliItem = await getBiliItemDetails(music.id);
         if (biliItem != null && biliItem.pages.isNotEmpty) {
-          cid = biliItem.pages.first.cid;
+          effectiveCid = biliItem.pages.first.cid;
         }
       }
-      if (cid.isEmpty) {
-        debugPrint('[ApiService] getAudioUrl(${music.id}): no cid');
-        return (path: '', qualityId: '');
+      if (effectiveCid.isEmpty) {
+        debugPrint('[ApiService] resolveRemoteStream(${music.id}): no cid');
+        return const AudioStreamResolution.empty();
       }
 
       // fnval=4048 一次性返回全部 DASH 流（含 Hi-Res/杜比位，无大会员时字段为空）。
       final data = await _client.get(
         '/x/player/playurl',
-        query: {'bvid': music.id, 'cid': cid, 'fnval': '4048'},
+        query: {'bvid': music.id, 'cid': effectiveCid, 'fnval': '4048'},
       );
 
       final dash = (data as Map<String, dynamic>?)?['dash'];
       if (dash is! Map) {
         // 未解锁的充电专属视频不会返回 dash，只有一段试看 MP4（durl）。
-        final preview = await _resolveChargePreview(data, music, cid);
-        if (preview != null) return preview;
-        debugPrint('[ApiService] getAudioUrl(${music.id}): no dash audio');
-        return (path: '', qualityId: '');
+        final preview = await _resolveChargePreview(data, music, effectiveCid);
+        if (preview != null) {
+          return AudioStreamResolution.local(
+            path: preview.path,
+            qualityId: preview.qualityId,
+            cid: effectiveCid,
+          );
+        }
+        debugPrint(
+          '[ApiService] resolveRemoteStream(${music.id}): no dash audio',
+        );
+        return const AudioStreamResolution.empty();
       }
       // 标准三档在 dash.audio；Hi-Res 单流在 dash.flac、杜比在 dash.dolby
       // （内层字段名历史上有 dash / audio 两种，都兼容）。
@@ -289,23 +316,65 @@ class ApiService {
       final picked = _pickAudioStream(candidates, qualityId);
       final audioUrl = picked == null ? '' : _baseUrlOf(picked);
       if (audioUrl.isEmpty) {
-        debugPrint('[ApiService] getAudioUrl(${music.id}): no usable audio');
-        return (path: '', qualityId: '');
+        debugPrint(
+          '[ApiService] resolveRemoteStream(${music.id}): no usable audio',
+        );
+        return const AudioStreamResolution.empty();
       }
-      // picked 命中流的 id 即实际音质代码（可能是回退档位）
+      // picked 命中流的 id 即实际音质代码（可能是回退档位）。
       final actualQualityId = picked!['id']?.toString() ?? qualityId;
-
-      // 缓存 key 按请求的音质区分：回退下载的流也存同一 key，
-      // 保证同一设置下重复播放稳定命中缓存。
-      final file = await _musicCache.downloadFile(
-        audioUrl,
-        key: cacheKey,
-        authHeaders: {
-          'User-Agent': NetworkConfig.userAgent,
-          'Referer': 'https://www.bilibili.com',
-        },
+      return AudioStreamResolution.remote(
+        url: audioUrl,
+        qualityId: actualQualityId,
+        cid: effectiveCid,
+        size: _sizeOf(picked),
       );
-      return (path: file.file.path, qualityId: actualQualityId);
+    } on BiliException catch (e) {
+      debugPrint('[ApiService] resolveRemoteStream(${music.id}): $e');
+      return const AudioStreamResolution.empty();
+    } catch (e, st) {
+      debugPrint('[ApiService] resolveRemoteStream(${music.id}) crash: $e');
+      debugPrint('Stack trace: $st');
+      return const AudioStreamResolution.empty();
+    }
+  }
+
+  /// 获取可播放的本地音频路径，按「离线缓存 → 临时缓存 → 联网取流下载」顺序解析。
+  ///
+  /// 本方法**只借用临时缓存，不写永久离线目录**：落进离线目录是"用户显式下载"的
+  /// 语义，由下载入口（`OfflineTracksNotifier.download`）自己 `persistFromFile` 完成。
+  /// 否则每播一首都会永久占用户一块盘，离线缓存目录就变成了第二个播放缓存目录。
+  ///
+  /// 返回 `(path, qualityId)`：qualityId 为实际命中的流音质代码——
+  /// 在线挑选时是回退后真正命中的那一档，缓存命中时即请求音质（缓存 key 按请求音质区分），
+  /// 离线命中时是**落盘时的实际音质**，失败时为空串。
+  ///
+  /// 失败返回 `path: ''`。在线播放不再走这里，而是由 [resolveStream] +
+  /// `AudioStreamManager` 边下边播；这里保留给管理器不可用时的兜底、
+  /// 离线下载和充电试看。
+  Future<({String path, String qualityId})> getAudioUrl(
+    Music music, {
+    String qualityId = '30280',
+  }) async {
+    final resolved = await resolveStream(music, qualityId: qualityId);
+    if (resolved.path.isNotEmpty) {
+      return (path: resolved.path, qualityId: resolved.qualityId);
+    }
+    if (resolved.url.isEmpty) {
+      return (path: '', qualityId: '');
+    }
+
+    try {
+      // 缓存 key 与 resolveStream 的查找一致：cid 在补详情之前是什么就用
+      // 什么，避免同一首曲目因为 cid 回填而换 key、丢掉已有缓存。
+      final cacheKey = _cacheKey(music.id, _initialCid(music), qualityId);
+      final file = await _musicCache.downloadFile(
+        resolved.url,
+        key: cacheKey,
+        // 音频 CDN 正常无认证，但未命中回源时会检查 Cookie；统一带全量。
+        authHeaders: NetworkConfig.mediaHeaders(Uri.parse(resolved.url)),
+      );
+      return (path: file.file.path, qualityId: resolved.qualityId);
     } on BiliException catch (e) {
       debugPrint('[ApiService] getAudioUrl(${music.id}): $e');
       return (path: '', qualityId: '');
@@ -314,6 +383,24 @@ class ApiService {
       debugPrint('Stack trace: $st');
       return (path: '', qualityId: '');
     }
+  }
+
+  /// 曲目最初可用于缓存 key 的 cid（列表项可能还没有回填详情）。
+  String _initialCid(Music music) {
+    if (music.cid.isNotEmpty) return music.cid;
+    if (music.pages.isNotEmpty) return music.pages[0].cid;
+    return '';
+  }
+
+  String _cacheKey(String bvid, String cid, String qualityId) =>
+      cid.isNotEmpty ? '${bvid}_${cid}_q$qualityId' : '${bvid}_q$qualityId';
+
+  /// `dash.audio[].size` 是该流的总字节数；缺失或非法时按未知处理。
+  int _sizeOf(Map<String, dynamic> stream) {
+    final raw = stream['size'];
+    if (raw is int) return raw > 0 ? raw : 0;
+    final parsed = int.tryParse(raw?.toString() ?? '');
+    return parsed != null && parsed > 0 ? parsed : 0;
   }
 
   /// 充电专属视频的试看回退。
@@ -348,10 +435,7 @@ class ApiService {
     final file = await _musicCache.downloadFile(
       audioUrl,
       key: previewKey,
-      authHeaders: {
-        'User-Agent': NetworkConfig.userAgent,
-        'Referer': 'https://www.bilibili.com',
-      },
+      authHeaders: NetworkConfig.mediaHeaders(Uri.parse(audioUrl)),
     );
     debugPrint('[ApiService] getAudioUrl(${music.id}): 充电专属，播放试看片段');
     return (path: file.file.path, qualityId: kPreviewQualityId);

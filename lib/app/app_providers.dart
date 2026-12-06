@@ -8,6 +8,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:bilimusic/core/audio/automix/automix_service.dart';
 import 'package:bilimusic/core/audio/automix/automix_service_impl.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_cache.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_config.dart';
+import 'package:bilimusic/core/audio/stream/audio_stream_manager.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
 import 'package:bilimusic/core/network/passport_store.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
@@ -80,6 +83,45 @@ final apiServiceProvider = Provider<ApiService>((ref) {
     offlineResolver: (music, qualityId) =>
         offline.resolveLocal(music, qualityId: qualityId),
   );
+});
+
+// ==================== 音频流 ====================
+
+/// 音频分段缓冲管理器：持有 loopback HTTP 端点与分片任务表。
+///
+/// 在线音频（含短音频）统一走这里；OHOS 上 loopback `HttpServer` 尚未
+/// 验证，先不启用，播放链路会回退 `getAudioUrl` 整份下载。
+final audioStreamManagerProvider = Provider<AudioStreamManager?>((ref) {
+  if (!kAudioStreamPlaybackEnabled) {
+    debugPrint('[app_providers] 本地流播放已由编译开关关闭');
+    return null;
+  }
+  if (PlatformHelper.isOhos) {
+    debugPrint('[app_providers] OHOS 暂不启用本地流端点，音频回退整份下载');
+    return null;
+  }
+
+  final api = ref.watch(apiServiceProvider);
+  // 先建设置管理器，让 CacheBudget / AudioStreamCacheBudget 在启动清理前
+  // 就按用户的缓存上限初始化好，避免用默认预算误删分片。
+  ref.watch(settingsManagerProvider);
+  final manager = AudioStreamManager(
+    urlResolver: (music, qualityId, cid) async {
+      final resolved = await api.resolveRemoteStream(
+        music,
+        qualityId: qualityId,
+        cid: cid,
+      );
+      if (!resolved.isRemote) {
+        throw StateError('无法刷新音频流 URL');
+      }
+      return resolved.url;
+    },
+  );
+  // 启动后台清理 / 转正上次留下的分片；不阻塞 UI，失败只记日志。
+  unawaited(manager.initialize());
+  ref.onDispose(manager.dispose);
+  return manager;
 });
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {
@@ -197,6 +239,14 @@ final settingsManagerProvider = Provider<SettingsManager>((ref) {
     CacheBudget.imageLimitBytes = CacheBudget.clamp(
       CacheBudget.mbToBytes(mgr.imageCacheLimitMb),
     );
+    // 分片目录独立于 musicCacheManager，预算按音乐缓存的一半推导，
+    // 避免用户把音乐缓存调小后长音频连一个 seek 窗口都放不下。
+    AudioStreamCacheBudget.limitBytes =
+        AudioStreamCacheBudget.limitForMusicBudget(CacheBudget.musicLimitBytes);
+    AudioStreamCacheBudget.perTrackLimitBytes =
+        AudioStreamCacheBudget.trackLimitForGlobal(
+          AudioStreamCacheBudget.limitBytes,
+        );
   }
 
   syncCacheBudget();
@@ -281,6 +331,8 @@ final playerCoordinatorProvider = Provider<PlayerCoordinator>((ref) {
     notificationService: ref.watch(notificationServiceProvider),
     apiService: ref.watch(apiServiceProvider),
     roamingService: ref.watch(roamingServiceProvider),
+    // 音频分段缓冲；null 表示开关关闭 / 平台暂不支持，播放走整份下载。
+    audioStreamManager: ref.watch(audioStreamManagerProvider),
     // 自动规划过渡点；服务内部算不出来时 PlayerCoordinator 回退固定 crossfade。
     automix: ref.watch(automixServiceProvider),
   );
