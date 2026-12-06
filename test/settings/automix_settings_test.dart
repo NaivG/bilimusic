@@ -231,6 +231,52 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('开启 AutoMix 先弹 Beta 警告，取消则保持关闭', (tester) async {
+      await pumpSettingsPage(tester, <String, Object>{});
+
+      await tester.tap(find.text('AutoMix（Beta）'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('开启 AutoMix（Beta）'), findsOneWidget);
+      expect(find.textContaining('Beta 功能'), findsOneWidget);
+      expect(find.textContaining('占用 CPU'), findsOneWidget);
+
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('开启 AutoMix（Beta）'), findsNothing);
+      expect(SettingsManager().automixEnabled, isFalse);
+      expect(find.text('过渡方式'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('确认后才开启；再次开启会重新弹窗（确认不持久化）', (tester) async {
+      await pumpSettingsPage(tester, <String, Object>{});
+
+      await tester.tap(find.text('AutoMix（Beta）'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('仍要开启'));
+      await tester.pumpAndSettle();
+
+      expect(SettingsManager().automixEnabled, isTrue);
+      expect(find.text('过渡方式'), findsOneWidget);
+
+      // 关闭不需要弹窗；重新开启必须再确认一次。
+      await tester.tap(find.text('AutoMix（Beta）'));
+      await tester.pumpAndSettle();
+      expect(SettingsManager().automixEnabled, isFalse);
+      expect(find.text('开启 AutoMix（Beta）'), findsNothing);
+
+      await tester.tap(find.text('AutoMix（Beta）'));
+      await tester.pumpAndSettle();
+      expect(find.text('开启 AutoMix（Beta）'), findsOneWidget);
+
+      await tester.tap(find.text('仍要开启'));
+      await tester.pumpAndSettle();
+      expect(SettingsManager().automixEnabled, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('crossfade 开启：显示时长子项，不显示 AutoMix 过渡说明', (tester) async {
       await pumpSettingsPage(tester, <String, Object>{
         SettingsManager.KEY_CROSSFADE_ENABLED: true,

@@ -193,7 +193,7 @@ class SettingsPage extends ConsumerWidget {
           subtitle: '自动选小节过渡点，用分频段 EQ 片段完成过渡（与交叉淡入淡出互斥）',
           icon: Icons.multitrack_audio_outlined,
           value: settings.automixEnabled,
-          onChanged: notifier.setAutomixEnabled,
+          onChanged: (value) => _onAutomixChanged(context, notifier, value),
         ),
         BmSettingsSwitchRow(
           title: '交叉淡入淡出',
@@ -266,6 +266,46 @@ class SettingsPage extends ConsumerWidget {
           ),
       ],
     );
+  }
+
+  /// AutoMix 开关：从关到开先弹窗，关闭直接生效。
+  Future<void> _onAutomixChanged(
+    BuildContext context,
+    SettingsNotifier notifier,
+    bool value,
+  ) async {
+    if (!value) {
+      await notifier.setAutomixEnabled(false);
+      return;
+    }
+
+    final confirmed = await showBmDialog<bool>(
+      context: context,
+      builder: (dialogContext) => BmDialog(
+        title: '开启 AutoMix（Beta）',
+        content: const Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('AutoMix 仍是 Beta 功能，过渡点识别与片段生成可能存在问题。'
+                 '分析在本机后台进行，会间歇性占用 CPU，可能带来发热、耗电或卡顿。'),
+          ],
+        ),
+        actions: [
+          BmDialogAction(
+            label: '取消',
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+          ),
+          BmDialogAction(
+            label: '仍要开启',
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+    await notifier.setAutomixEnabled(true);
   }
 
   Widget _buildAudioGroup(WidgetRef ref, SettingsState settings) {
