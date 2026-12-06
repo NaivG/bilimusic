@@ -41,7 +41,9 @@ dependencies:
   shared_preferences: ^2.5.3
   sqflite: ^2.4.2+1
   sqflite_common_ffi: ^2.4.0+3 # for Windows and Linux
-  flutter_riverpod: ^3.3.2
+  # Riverpod
+  # 暂时不升级到3.5.0（引入了material_ui和cupertino_ui），ohos-flutter没适配导致platform枚举原地爆炸
+  flutter_riverpod: 3.4.3
   http: ^1.5.0
   mpv_audio_kit: ^0.4.6
   audio_service: ^0.18.18
