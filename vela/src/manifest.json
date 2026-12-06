@@ -1,8 +1,8 @@
 {
   "package": "github.naivg.bilimusic",
   "name": "bilimusic",
-  "versionName": "1.12.0",
-  "versionCode": 360,
+  "versionName": "1.12.1",
+  "versionCode": 390,
   "minAPILevel": 2,
   "icon": "/common/logo.png",
   "deviceTypeList": [

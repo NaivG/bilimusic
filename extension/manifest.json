@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "BiliMusic",
-  "version": "1.0.0",
+  "version": "1.12.1",
   "description": "B 站音乐播放器：搜索、播放、扫码/浏览器 Cookie 登录、收藏夹、系统媒体通知。仅供学习交流，不得商用。",
   "minimum_chrome_version": "116",
   "homepage_url": "https://github.com/NaivG/bilimusic",
