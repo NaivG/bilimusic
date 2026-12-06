@@ -72,6 +72,33 @@ void main() {
     expect(manager.currentPage, ShellPage.discover);
   });
 
+  test('baseEntries 保留整个非 detail 栈，同类型帧的 pageKey 各自唯一', () {
+    manager.push(ShellPage.discover);
+    manager.push(ShellPage.searchResults, args: {'query': 'a'});
+    manager.push(ShellPage.searchResults, args: {'query': 'b'});
+    manager.goToDetail();
+
+    final entries = manager.baseEntries;
+    expect(
+      [for (final entry in entries) entry.page],
+      [
+        ShellPage.home,
+        ShellPage.discover,
+        ShellPage.searchResults,
+        ShellPage.searchResults,
+      ],
+    );
+    final keys = [for (final entry in entries) entry.pageKey];
+    expect(keys.toSet(), hasLength(keys.length));
+    expect(manager.basePage, ShellPage.searchResults);
+  });
+
+  test('重复点击同一个 tab 不换根帧 key', () {
+    final key = manager.basePageKey;
+    manager.goToTab(0);
+    expect(manager.basePageKey, key);
+  });
+
   test('popUntil 有出栈记 pop/-1，无出栈不覆盖', () {
     manager.push(ShellPage.discover);
     manager.push(ShellPage.settings);

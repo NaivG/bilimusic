@@ -216,13 +216,11 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
       libraryOpen: _libraryOpen,
       queueOpen: _queueOpen,
       onCloseDrawers: _closeDrawers,
-      page: shellPageSwitcher(
-        key: widget.pageManager.basePageKey,
-        kind: widget.pageManager.lastTransitionKind,
-        direction: widget.pageManager.lastTransitionDirection,
-        child: buildLandscapeShellPageContent(
-          page: widget.pageManager.basePage,
-          args: widget.pageManager.baseEntry.args,
+      page: shellPageStack(
+        pageManager: widget.pageManager,
+        buildPage: (entry) => buildLandscapeShellPageContent(
+          page: entry.page,
+          args: entry.args,
           homePage: const HomeContent(showAppBar: false, wide: true),
         ),
       ),
