@@ -61,6 +61,56 @@
             </intent-filter>
         </receiver>
 
+        <!-- 桌面播放器小组件：四个尺寸入口，共用同一套播放状态与原生控制。 -->
+        <receiver
+            android:name=".widget.PlayerWidget2x2"
+            android:exported="true"
+            android:label="@string/widget_label_2x2">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/player_widget_2x2_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.PlayerWidget3x3"
+            android:exported="true"
+            android:label="@string/widget_label_3x3">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/player_widget_3x3_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.PlayerWidget4x4"
+            android:exported="true"
+            android:label="@string/widget_label_4x4">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/player_widget_4x4_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.PlayerWidget4x2"
+            android:exported="true"
+            android:label="@string/widget_label_4x2">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/player_widget_4x2_info" />
+        </receiver>
+        <!-- 小组件按钮：显式 PendingIntent 广播，不对外暴露。 -->
+        <receiver
+            android:name=".widget.PlayerWidgetActionReceiver"
+            android:exported="false" />
+
         <!-- mpv_audio_kit 的包清单会合并进它自己的媒体会话前台服务与 MEDIA_BUTTON
              receiver（com.alesdrnz.mpv_audio_kit.media_session.MpvMediaSessionService /
              androidx.media3.session.MediaButtonReceiver）。本应用的系统媒体会话由

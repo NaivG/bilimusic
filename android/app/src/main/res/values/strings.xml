@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_label_2x2">BiliMusic 播放器 · 2×2</string>
+    <string name="widget_label_3x3">BiliMusic 播放器 · 3×3</string>
+    <string name="widget_label_4x4">BiliMusic 播放器 · 4×4</string>
+    <string name="widget_label_4x2">BiliMusic 播放器 · 4×2</string>
+    <string name="widget_player_description">显示正在播放的音乐，支持上一首、播放/暂停、下一首。</string>
+
+    <string name="widget_empty_title">Not Playing</string>
+    <string name="widget_unknown_title">未知曲目</string>
+    <string name="widget_unknown_artist">未知艺术家</string>
+
+    <string name="widget_status_paused">已暂停</string>
+    <string name="widget_status_buffering">缓冲中</string>
+
+    <string name="widget_action_play">播放</string>
+    <string name="widget_action_pause">暂停</string>
+    <string name="widget_action_previous">上一首</string>
+    <string name="widget_action_next">下一首</string>
+    <string name="widget_brand">BiliMusic</string>
+</resources>

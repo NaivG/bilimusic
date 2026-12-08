@@ -98,6 +98,7 @@ dependencies:
       url: https://github.com/NaivG/flutter_app_update.git
       ref: fix/spm-package-layout
   permission_handler: ^11.4.0
+  home_widget: ^0.10.0 # Android 桌面播放器小组件的数据桥（原生 RemoteViews 渲染）
   jni: ^1.0.3 # for arm64 global_jni_env build fix (dart-lang/native#3498)
   tray_manager: ^0.7.0
 #  just_aaudio:

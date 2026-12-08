@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 桌面播放器小组件：封面铺满，文字始终用白色 + 阴影，因此不区分深浅色。 -->
+    <color name="widget_text_primary">#FFFFFFFF</color>
+    <color name="widget_text_secondary">#B3FFFFFF</color>
+    <color name="widget_text_tertiary">#99FFFFFF</color>
+    <color name="widget_empty_icon_bg">#1FFFFFFF</color>
+</resources>

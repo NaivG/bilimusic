@@ -255,6 +255,11 @@ Future<void> _bootstrapApp({bool ohos = false}) async {
   // 初始化通知服务(音频处理器)
   container.read(notificationServiceProvider).initialize(audioHandler);
 
+  // Android 桌面播放器小组件：数据桥只在本平台启用，初始化失败不影响启动。
+  if (PlatformHelper.isAndroid) {
+    unawaited(container.read(homeWidgetServiceProvider).initialize());
+  }
+
   // 登记给 AppLifecycleManager：退出前要 stop() 音频服务并显式释放 SMTC，
   // 否则系统媒体会话会被留到进程收尾阶段才析构 —— 那条路径在 Windows 上会崩
   // （audio_service_win#5，见 app_lifecycle.dart）

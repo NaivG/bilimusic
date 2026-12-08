@@ -23,6 +23,7 @@ import 'package:bilimusic/features/player/logic/audio_effects_service.dart';
 import 'package:bilimusic/features/player/logic/dual_audio_service.dart';
 import 'package:bilimusic/features/player/logic/long_audio_store.dart';
 import 'package:bilimusic/features/player/logic/sleep_timer_service.dart';
+import 'package:bilimusic/app/home_widget_service.dart';
 import 'package:bilimusic/features/lyrics/lyric_progress_source.dart';
 import 'package:bilimusic/features/lyrics/lyrics_service.dart';
 import 'package:bilimusic/features/player/logic/notification_service.dart';
@@ -335,6 +336,21 @@ final playerCoordinatorProvider = Provider<PlayerCoordinator>((ref) {
   pc.initialize();
   ref.onDispose(pc.dispose);
   return pc;
+});
+
+// ==================== Android 桌面小组件 ====================
+
+/// Android 桌面播放器小组件的数据桥。
+///
+/// 由 `main.dart` 在音频服务就绪后显式读取并 initialize：它只监听
+/// PlayerCoordinator 的状态，不参与播放链路；非 Android 平台不会创建监听。
+final homeWidgetServiceProvider = Provider<HomeWidgetService>((ref) {
+  final svc = HomeWidgetService(
+    ref.watch(playerCoordinatorProvider),
+    ref.watch(playlistServiceProvider),
+  );
+  ref.onDispose(svc.dispose);
+  return svc;
 });
 
 // ==================== 音频焦点 ====================

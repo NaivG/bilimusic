@@ -55,3 +55,8 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // 小组件原生播放控制直接绑定 audio_service 的 MediaBrowserServiceCompat。
+    implementation("androidx.media:media:1.7.0")
+}
