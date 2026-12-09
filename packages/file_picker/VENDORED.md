@@ -29,6 +29,18 @@ CocoaPods 会按插件包名去找 `file_picker_ohos.podspec`，于是直接爆�
 4. 修复 `ohos/` 的 `save` 通道：Dart 传进来的 `bytes` 之前被读出来却没用，
    `FilePickerDelegate.saveFile()` 检查的 `bytesList` 是空的。现在先调用
    `setPendingBytes()`，保存时才能拿到真实内容。
+5. 修复 `ohos/` 的 `withData`：`FileUtils.loadData()` 之前只读 4096 字节，而且是在
+   `copyFileSync` 之后从原 fd 读，可能直接读到 EOF。现在按文件大小分块读完。
+   `FileInfo.toMap()` 不再把空 `Uint8Array` 传给 Dart——Dart 会把它当成有效内容，
+   于是 `file.bytes` 是空列表而不是 `null`，导入端只会报
+   `Unexpected end of input`。
+6. 修复保存时的文件名与写盘：不再把上一次选择文件的扩展名拼到 `fileName` 后面
+   （`xxx.json` 会变成 `xxx.json.json`）；用户取消时先返回，不再访问空结果；
+   写盘按 `Uint8Array.byteLength` 而不是 `.buffer`（避免多写视图外字节）；所有
+   fd 都会关闭。
+7. App 侧 `PlatformHelper.isMobile` 现在包含 OHOS，与 file_picker 的移动端语义
+   一致：保存必须带 `bytes`，导入用 `withData`；读取文件时若 `bytes` 为空则回退
+   到 `path`。
 
 **平台判定一律用 `Platform.operatingSystem == 'ohos'`**，不要用只有鸿蒙 SDK 才有
 的 `Platform.isOhos` / `TargetPlatform.ohos`，否则官方 Flutter SDK 下编译失败。
@@ -41,5 +53,5 @@ CocoaPods 会按插件包名去找 `file_picker_ohos.podspec`，于是直接爆�
 ## 跟随上游
 
 上游发新版时，手工把新版本的 `lib/`、`android/`、`ios/`、`macos/` 替换进来，然后
-重做上面 3 条改动即可。`ohos/` 目录目前没有上游持续维护，改动前先在鸿蒙真机/模拟器
+重做上面的改动即可。`ohos/` 目录目前没有上游持续维护，改动前先在鸿蒙真机/模拟器
 上回归选择文件、选择目录、保存文件三条路径。

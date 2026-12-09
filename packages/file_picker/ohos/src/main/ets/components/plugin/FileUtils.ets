@@ -59,51 +59,41 @@ export class FileUtils {
   static async openFileStream(context: common.UIAbilityContext, uri: string,
     withData: boolean): Promise<FileInfo | null> {
     const fileInfo: FileInfoBuilder = new FileInfoBuilder();
-    const fileName: string = FileUtils.getFileName(uri, context) as string;
-    const path: string =
-      context.cacheDir + "/file_picker";
-    let inputFile: fs.File;
+    const path: string = context.cacheDir + "/file_picker";
+    let inputFile: fs.File | null = null;
     try {
       if (!await fs.access(path)) {
         fs.mkdirSync(path, true);
       }
-      inputFile = fs.openSync(uri);
-      if (inputFile == null) {
-        return null;
-      }
-      let outfilePath: string | null = null;
-      outfilePath = path + "/" + fileName;
-      let file = fs.openSync(outfilePath, fs.OpenMode.CREATE);
-      let newName: string = decodeURI(fileName);
-      let finalPath = FileUtils.replaceFileName(outfilePath, fileName, newName)
+      inputFile = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+      const rawName: string = FileUtils.getFileName(uri, context) as string;
+      // 目录选择等场景拿不到文件名，给一个兜底名，避免缓存路径以 "/" 结尾。
+      const fileName: string = rawName != null && rawName.length > 0 ? rawName : `picked_${Date.now()}`;
+      const newName: string = FileUtils.urlDecodeManual(fileName);
+      const outfilePath: string = path + "/" + fileName;
+      const finalPath: string = path + "/" + newName;
       fs.copyFileSync(inputFile.fd, outfilePath);
-      fs.renameSync(outfilePath, finalPath)
-      uri = FileUtils.replaceFileName(uri, fileName, newName)
-      if (withData) {
-        FileUtils.loadData(inputFile, fileInfo);
+      if (outfilePath !== finalPath) {
+        fs.renameSync(outfilePath, finalPath);
       }
-      // 创建一个 4096 字节的缓冲区
-      let buf = new ArrayBuffer(4096);
-      // 循环读取文件，直到读取完毕
-      let totalRead = 0;
-      while (true) {
-        let size = fs.readSync(file.fd, buf);
-        if (size <= 0) {
-          break;
-        } // 读取完毕或遇到错误
-        totalRead += size;
+      const fileStat = fs.statSync(finalPath);
+      if (withData) {
+        FileUtils.loadData(finalPath, fileInfo);
       }
       fileInfo
         .withPath(finalPath)
         .withName(newName)
-        .withUri(uri)
-        .withSize(totalRead)
-      fs.closeSync(file);
-      fs.closeSync(inputFile);
+        .withUri(FileUtils.replaceFileName(uri, fileName, newName))
+        .withSize(fileStat.size);
     } catch (err) {
-      Log.e(FileUtils.TAG, "open uri file failed err:" + err)
+      Log.e(FileUtils.TAG, "open uri file failed err:" + err);
+      return null;
+    } finally {
+      if (inputFile != null) {
+        fs.closeSync(inputFile);
+      }
     }
-    return fileInfo.build()
+    return fileInfo.build();
   }
 
   //单选 将中文URL编码（也称为百分号编码或百分比编码每个字符为UTF-8编码）转为正常中文
@@ -165,17 +155,35 @@ export class FileUtils {
     return true;
   }
 
-  static loadData(file: fs.File, fileInfo: FileInfoBuilder) {
+  static loadData(path: string, fileInfo: FileInfoBuilder) {
+    let file: fs.File | null = null;
     try {
-      let buf = new ArrayBuffer(4096);
-      let fileSize: number = fs.readSync(file.fd, buf);
-      let bytes = new Uint8Array(buf);
+      file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      const size = fs.statSync(file.fd).size;
+      const bytes = new Uint8Array(size);
+      // 每次读一块再拼接，避免 4096 字节缓冲区溢出截断文件。
+      const chunk = new ArrayBuffer(64 * 1024);
+      let total = 0;
+      while (total < size) {
+        const remain = size - total;
+        const length = remain < chunk.byteLength ? remain : chunk.byteLength;
+        const read = fs.readSync(file.fd, chunk, { length: length });
+        if (read <= 0) {
+          break;
+        }
+        bytes.set(new Uint8Array(chunk, 0, read), total);
+        total += read;
+      }
       fileInfo
-        .withData(bytes)
-        .withSize(fileSize);
+        .withData(total === size ? bytes : bytes.subarray(0, total))
+        .withSize(total);
     } catch (e) {
       Log.e(FileUtils.TAG, "Failed to load bytes into memory with error " + e.toString() +
         ". Probably the file is too big to fit device memory. Bytes won't be added to the file this time.");
+    } finally {
+      if (file != null) {
+        fs.closeSync(file);
+      }
     }
   }
 }

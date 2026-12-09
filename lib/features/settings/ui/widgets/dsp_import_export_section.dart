@@ -445,11 +445,9 @@ class _DspImportExportSectionState
     );
     if (result == null || result.files.isEmpty) return null;
     final file = result.files.single;
-    if (PlatformHelper.isMobile) {
-      final bytes = file.bytes;
-      if (bytes == null) return null;
-      return utf8.decode(bytes);
-    }
+    // 回传空字节退回读 path。
+    final bytes = file.bytes;
+    if (bytes != null && bytes.isNotEmpty) return utf8.decode(bytes);
     final path = file.path;
     if (path == null) return null;
     return File(path).readAsString();

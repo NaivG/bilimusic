@@ -33,8 +33,8 @@ class PlatformHelper {
     return PlatformType.unknown; // 未识别平台的兜底
   }
 
-  /// 判断是否为移动平台（Android或iOS）
-  static bool get isMobile => Platform.isAndroid || Platform.isIOS;
+  /// 判断是否为移动平台（Android / iOS / OpenHarmony）。
+  static bool get isMobile => Platform.isAndroid || Platform.isIOS || isOhos;
 
   /// 判断是否为桌面平台（Windows、Linux或macOS）
   static bool get isDesktop =>

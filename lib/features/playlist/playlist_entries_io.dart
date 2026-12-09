@@ -119,7 +119,8 @@ class PlaylistEntriesIo {
 
     final file = result.files.single;
     final bytes = file.bytes;
-    if (bytes != null) return decode(utf8.decode(bytes));
+    // 回传空字节退回读 path。
+    if (bytes != null && bytes.isNotEmpty) return decode(utf8.decode(bytes));
 
     final path = file.path;
     if (path == null) {

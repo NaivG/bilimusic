@@ -316,7 +316,8 @@ class DataMigrationHelper {
     if (result == null || result.files.isEmpty) return null;
     final file = result.files.single;
     final bytes = file.bytes;
-    if (bytes != null) return utf8.decode(bytes);
+    // 回传空字节退回读 path。
+    if (bytes != null && bytes.isNotEmpty) return utf8.decode(bytes);
     final path = file.path;
     if (path == null) return null;
     return File(path).readAsString();

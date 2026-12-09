@@ -78,8 +78,9 @@ TAG 约定 `x.y.z-ohos-1.0.0`（`x.y.z` 是该适配基于的上游版本）只�
 
 - **`file_picker` 整包 vendored**：它不是联邦化插件，没法只补一个 `platforms.ohos`
   的实现包。`packages/file_picker` 以官方 10.3.10 为基线，加上适配仓库的 `ohos/`；
-  Dart 侧只多一条 `Platform.operatingSystem == 'ohos'` 的 `saveFile` 分支。不要再
-  换回社区那个改名成 `file_picker_ohos` 的仓库：它的 podspec 名字和包名对不上，
+  Dart 侧多一条 `Platform.operatingSystem == 'ohos'` 的 `saveFile` 分支，并让
+  `PlatformHelper.isMobile` 把 OHOS 算进移动端（保存带 `bytes`、导入用 `withData`）。
+  不要再换回社区那个改名成 `file_picker_ohos` 的仓库：它的 podspec 名字和包名对不上，
   iOS 会在 `pod install` 阶段直接报 `No podspec found`。细节见
   `packages/file_picker/VENDORED.md`。
 - **`audio_session` 只能 vendored**：见上。它的 Dart 代码被改过（公共 API 加了
