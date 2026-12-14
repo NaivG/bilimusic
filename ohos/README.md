@@ -62,19 +62,21 @@ front-end 的实现包。flutter_tools 会自动选中它。
 | `audio_service` | ^0.18.18 | `audio_service_ohos` | `packages/audio_service_ohos`（本仓库） |
 | `share_plus` | ^12.0.2 | `share_plus_ohos` | `packages/share_plus_ohos`（本仓库） |
 
-### 2. `dependency_overrides`（只剩一条）
+### 2. `dependency_overrides`
 
 `audio_session` 没有平台接口层，做不成 `platforms: ohos` 的实现包；而 `audio_service`
 自己也依赖它，pub 不允许「root 用 path、别人用 hosted」这种来源不一致，所以只能整包
-vendored 到 `packages/audio_session` 并用 path override。
+vendored 到 `packages/audio_session` 并用 path override。`super_native_extensions`
+同理，见下面例外说明。
 
 | 库 | 覆盖到 | 来源 |
 | --- | --- | --- |
 | `audio_session` | 0.2.2 | `packages/audio_session`（path，基于上游 0.2.2 + `ohos/`） |
+| `super_native_extensions` | 0.9.1 | `packages/super_native_extensions`（path，基于上游 0.9.1 + OHOS 的 Flutter 实现分支） |
 
 TAG 约定 `x.y.z-ohos-1.0.0`（`x.y.z` 是该适配基于的上游版本）只对还剩的 git 依赖有意义。
 
-### 三个例外
+### 四个例外
 
 - **`file_picker` 整包 vendored**：它不是联邦化插件，没法只补一个 `platforms.ohos`
   的实现包。`packages/file_picker` 以官方 10.3.10 为基线，加上适配仓库的 `ohos/`；
@@ -90,6 +92,12 @@ TAG 约定 `x.y.z-ohos-1.0.0`（`x.y.z` 是该适配基于的上游版本）只�
 - **`mpv_audio_kit` 不是联邦化插件**：它是纯 FFI，没有平台接口层，OHOS 引导放在
   `packages/mpv_audio_kit_ohos`（path 依赖），只补 libmpv 定位与
   `setlocale(LC_NUMERIC, "C")`。
+- **`super_native_extensions` 整包 vendored**：`super_context_menu` 的长按菜单在
+  OHOS 上会被 `MenuContext.instance()` / `DragContext.instance()` 初始化不存在的原生
+  实现打断。它的长按识别、抬起预览和菜单浮层都是 Dart/Flutter，原生库只服务拖拽 / 
+  桌面原生菜单，所以 vendored 副本只把这两个单例在 OHOS 上切到 Flutter 实现，
+  不引入 OHOS 原生插件。细节见
+  `packages/super_native_extensions/VENDORED.md`。
 
 ### 3. 本仓库自己的引导包（`packages/mpv_audio_kit_ohos`）
 
@@ -118,4 +126,4 @@ TAG 约定 `x.y.z-ohos-1.0.0`（`x.y.z` 是该适配基于的上游版本）只�
 | --- | --- |
 | `bonsoir` | mDNS 发现，无 OHOS 实现 → 局域网同步不可用 |
 | `gt3_flutter_plugin` | 极验验证码，无 OHOS 实现 → 密码登录过不了验证码，请用扫码登录 |
-| `sqflite_common_ffi` / `window_manager` / `tray_manager` / `super_context_menu` / `screen_retriever` / `restart_app` / `audio_service_win` / `audio_service_mpris` / `jni` | 桌面 / Android 专属，OHOS 分支本来就不走 |
+| `sqflite_common_ffi` / `window_manager` / `tray_manager` / `screen_retriever` / `restart_app` / `audio_service_win` / `audio_service_mpris` / `jni` | 桌面 / Android 专属，OHOS 分支本来就不走 |

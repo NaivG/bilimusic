@@ -165,6 +165,10 @@ dependency_overrides:
   audio_session:
     path: packages/audio_session
 
+  # super_context_menu 的 platform 补接 OHOS 走 Flutter 实现。
+  super_native_extensions:
+    path: packages/super_native_extensions
+
   # Windows 的 mDNS 实现：bonsoir_windows 7.3.1（pub.dev 最新版）原生 C++ 里
   # DNS-SD 回调线程与平台线程会并发改/读同一个 BonsoirService，只要打开局域网同步后每次退出
   # 会必定把进程崩飞。
