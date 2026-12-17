@@ -420,6 +420,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "3.4.3"
+  flutter_shaders:
+    dependency: transitive
+    description:
+      name: flutter_shaders
+      sha256: "16cd456daf2fd6ed7ac0c5168716c5e2fe18f91d82631b775f1af9100fb3f586"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.1.5"
   flutter_test:
     dependency: "direct dev"
     description: flutter
@@ -879,6 +887,15 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "5.0.6"
+  progressive_blur:
+    dependency: "direct main"
+    description:
+      path: "."
+      ref: cd04cda88e5b0658b39283ee457c8a67f7876fa3
+      resolved-ref: cd04cda88e5b0658b39283ee457c8a67f7876fa3
+      url: "https://github.com/kekland/progressive_blur.git"
+    source: git
+    version: "0.0.2"
   pub_semver:
     dependency: transitive
     description:

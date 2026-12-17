@@ -1,6 +1,9 @@
 import 'package:bilimusic/shared/ui/stage/bm_stage_backdrop.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:progressive_blur/progressive_blur.dart';
 
 /// BmStageBackdrop：纯黑底座、流体开关、关闭流体时的主色纯色底与切歌颜色过渡。
 void main() {
@@ -82,6 +85,56 @@ void main() {
         of: find.byType(BmStageBackdrop),
         matching: find.byType(ImageFiltered),
       ),
+      findsNothing,
+    );
+    expect(find.byType(ProgressiveBlurWidget), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('bm-stage-cover-scrim')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('开启流体且有封面时走渐进模糊，梯度与 sigma 对齐 token', (tester) async {
+    final ready = await tester.runAsync(precacheStageCoverBlur);
+    expect(ready, isTrue);
+
+    await pumpBackdrop(tester, coverUrl: 'https://example.com/a.jpg');
+
+    final blur = tester.widget<ProgressiveBlurWidget>(
+      find.byType(ProgressiveBlurWidget),
+    );
+    expect(blur.sigma, BmTokens.stageCoverBlurSigma);
+    final gradient = blur.linearGradientBlur!;
+    expect(gradient.start, Alignment.topCenter);
+    expect(gradient.end, Alignment.bottomCenter);
+    expect(gradient.values, <double>[1.0, 0.62, 0.62, 1.0]);
+    expect(gradient.stops, <double>[0.0, 0.24, 0.72, 1.0]);
+    expect(
+      find.descendant(
+        of: find.byType(BmStageBackdrop),
+        matching: find.byType(ImageFiltered),
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('有封面时封面层叠整体压暗遮罩，alpha 对齐 token', (tester) async {
+    await pumpBackdrop(tester, coverUrl: 'https://example.com/a.jpg');
+
+    final scrim = tester.widget<ColoredBox>(
+      find.byKey(const ValueKey<String>('bm-stage-cover-scrim')),
+    );
+    expect(scrim.color.r, 0.0);
+    expect(scrim.color.g, 0.0);
+    expect(scrim.color.b, 0.0);
+    expect(scrim.color.a, closeTo(BmAlpha.stageCoverScrim, 1e-6));
+  });
+
+  testWidgets('没有封面时流体层不叠封面压暗遮罩', (tester) async {
+    await pumpBackdrop(tester);
+
+    expect(
+      find.byKey(const ValueKey<String>('bm-stage-cover-scrim')),
       findsNothing,
     );
   });

@@ -32,6 +32,7 @@ import 'package:bilimusic/app/shells/app_shell.dart';
 import 'package:bilimusic/features/storage/database_conflict_dialog.dart';
 import 'package:bilimusic/features/onboarding/onboarding_gate.dart';
 import 'package:bilimusic/shared/theme/theme_registry.dart';
+import 'package:bilimusic/shared/ui/stage/bm_stage_backdrop.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 
 Future<void> _setupMainWindow() async {
@@ -73,6 +74,8 @@ void main() async {
     return;
   }
   startupStage = 'binding-done';
+  // 渐进模糊着色器预热。
+  unawaited(precacheStageCoverBlur());
   debugPrint(
     '[BiliMusic/startup] main entered '
     '(os=${Platform.operatingSystem})',
