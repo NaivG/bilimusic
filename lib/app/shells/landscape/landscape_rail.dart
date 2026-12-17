@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:bilimusic/app/app_providers.dart';
 import 'package:bilimusic/features/lan_sync/lan_sync_providers.dart';
+import 'package:bilimusic/features/settings/app_background_provider.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/shared/motion/bm_pressable.dart';
 import 'package:bilimusic/shared/ui/cards/bm_media_card.dart';
@@ -70,6 +71,9 @@ class LandscapeRail extends ConsumerWidget {
     final blur = ref.watch(
       settingsProvider.select((settings) => settings.blurEffect),
     );
+    final hasBackground = ref.watch(
+      appBackgroundProvider.select((state) => state.hasBackground),
+    );
     final connectedPeers = ref.watch(connectedPeersProvider);
     const destinations = LandscapeRailDestination.values;
 
@@ -79,6 +83,7 @@ class LandscapeRail extends ConsumerWidget {
         tone: BmChromeTone.canvas,
         edges: const <BmChromeEdge>{BmChromeEdge.right},
         blur: blur,
+        transparent: hasBackground,
         // 把内容让到安全区域
         child: SafeArea(
           top: true,

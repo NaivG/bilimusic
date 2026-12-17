@@ -32,6 +32,8 @@ import 'package:bilimusic/app/shells/app_shell.dart';
 import 'package:bilimusic/features/storage/database_conflict_dialog.dart';
 import 'package:bilimusic/features/onboarding/onboarding_gate.dart';
 import 'package:bilimusic/shared/theme/theme_registry.dart';
+import 'package:bilimusic/features/settings/app_background_provider.dart';
+import 'package:bilimusic/features/settings/logic/app_background_store.dart';
 import 'package:bilimusic/shared/ui/stage/bm_stage_backdrop.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 
@@ -198,9 +200,31 @@ Future<void> _bootstrapApp({bool ohos = false}) async {
 
   // 构造 Riverpod 容器，让依赖关系通过 ref.watch 编译期声明
   startupStage = 'container-start';
-  final container = ProviderContainer();
+
+  // 应用数据目录。
+  // 目录解析失败只记日志并退回 inert store，不让启动卡死。
+  String? appSupportPath;
+  try {
+    appSupportPath = (await getApplicationSupportDirectory()).path;
+  } on Object catch (error, stack) {
+    debugPrint('[BiliMusic/startup] 应用数据目录解析失败，背景不可用: $error\n$stack');
+  }
+
+  final container = ProviderContainer(
+    overrides: [
+      if (appSupportPath != null)
+        appBackgroundStoreProvider.overrideWithValue(
+          AppBackgroundStore(directory: appSupportPath),
+        ),
+    ],
+  );
   // 登记给 AppLifecycleManager：退出时统一释放（摘托盘 → 收音频 → 释放容器 → 关窗口）
   AppLifecycleManager.instance.attachContainer(container);
+
+  // 首帧前加载应用背景，避免窗口先闪一下主题底色再跳出图片。
+  startupStage = 'app-background';
+  await container.read(appBackgroundProvider.notifier).initialize();
+  startupStage = 'app-background-ready';
 
   // 读取 playerCoordinator（首次读取会触发依赖图所有服务初始化）
   final coordinator = container.read(playerCoordinatorProvider);
@@ -370,7 +394,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       // 数据库落点的冲突在 `main()` 里就已经问完了（那时候 App 还没构造），
       // 所以这里直接用 AppShell。
       // 外层 Gate 只在首次启动时盖一层引导页；升级只弹轻量弹窗。
-      home: const OnboardingGate(child: AppShell()),
+      // 背景宿主包在最外层，让整个 app 的标题栏、侧栏与页面共用同一张背景。
+      home: const AppBackgroundHost(child: OnboardingGate(child: AppShell())),
     );
   }
 }

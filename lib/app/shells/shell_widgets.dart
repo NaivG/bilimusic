@@ -1,14 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/domain/up_profile.dart';
-import 'package:bilimusic/features/playlist/playlist_providers.dart';
-import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/shared/motion/bm_page_switcher.dart';
 import 'package:bilimusic/shared/motion/motion_tokens.dart';
-import 'package:bilimusic/shared/utils/animations.dart';
-import 'package:bilimusic/shared/widgets/background_blur_widget.dart';
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/features/discover/ui/discover_page.dart';
 import 'package:bilimusic/features/playlist/playlist_page.dart';
@@ -123,32 +118,6 @@ Widget buildLandscapeShellPageContent({
     return const SettingsPage();
   }
   return buildShellPageContent(page: page, args: args, homePage: homePage);
-}
-
-/// 共享的背景层：fluidBackground 关闭时退化为当前 surface 色块；
-/// 开启时显示跟随当前播放曲目封面的模糊层。
-///
-/// 整层自带重绘边界，满窗模糊与页面内容分开重绘。
-Widget buildShellBackground(BuildContext context, WidgetRef ref) {
-  if (ref.watch(settingsProvider).fluidBackground == false) {
-    return RepaintBoundary(
-      child: Container(color: Theme.of(context).colorScheme.surface),
-    );
-  }
-  final currentMusic = ref.watch(currentMusicProvider);
-  return RepaintBoundary(
-    child: AnimatedSwitcher(
-      switchInCurve: Curves.linearToEaseOut,
-      switchOutCurve: Curves.easeInToLinear,
-      duration: BmMotion.backdrop,
-      // coverUrl 在快速切歌时可能重复，防止过渡条目产生重复 key
-      transitionBuilder: switcherFadeTransition,
-      child: BackgroundBlurWidget(
-        key: ValueKey(currentMusic?.coverUrl),
-        coverUrl: currentMusic?.coverUrl,
-      ),
-    ),
-  );
 }
 
 /// 详情页独立动画层。

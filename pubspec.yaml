@@ -77,6 +77,8 @@ dependencies:
   dart_tui: ^2.0.0 # TUI 客户端,不参与 App UI
   ffi: ^2.2.0 # TUI 的 libmpv FFI 封装使用
   window_manager: ^0.4.3
+  # 应用背景图：EXIF 摆正、缩放最长边 2560 与 PNG 重编码（在 isolate 内执行）
+  image: ^4.13.1
   restart_app: ^1.8.3
   flutter_native_splash: ^2.4.4
   super_context_menu: ^0.9.1

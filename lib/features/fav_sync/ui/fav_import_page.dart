@@ -224,6 +224,7 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: AutoAppBar.generateAppBar(
         context: context,
         title: 'Bilibili 收藏夹导入',

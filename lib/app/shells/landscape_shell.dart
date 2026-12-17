@@ -122,6 +122,8 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      // 透明让最外层的应用背景从标题栏 / 侧边轨 / 内容区连续透出。
+      backgroundColor: Colors.transparent,
       body: LayoutBuilder(
         builder: (context, constraints) {
           final railWidth = LandscapeBreakpoints.railWidth(context);
@@ -131,8 +133,6 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
           return Stack(
             fit: StackFit.expand,
             children: [
-              // 背景模糊层（依赖当前播放曲目）
-              buildShellBackground(context, ref),
               // 轨 + workspace（标题栏 / 内容 / 底栏）。
               //
               // 三块 chrome 的槽位常驻，只切换尺寸与可见性，防止页面区整棵重建

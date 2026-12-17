@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'package:bilimusic/app/shells/widgets/desktop_window_controls.dart';
+import 'package:bilimusic/features/settings/app_background_provider.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/shared/ui/chrome/bm_chrome_surface.dart';
 import 'package:bilimusic/shared/ui/controls/bm_field.dart';
@@ -57,12 +58,16 @@ class LandscapeTitleBar extends ConsumerWidget {
     final blur = ref.watch(
       settingsProvider.select((settings) => settings.blurEffect),
     );
+    final hasBackground = ref.watch(
+      appBackgroundProvider.select((state) => state.hasBackground),
+    );
 
     return SizedBox(
       height: heightOf(context),
       child: BmChromeSurface(
         edges: const <BmChromeEdge>{BmChromeEdge.bottom},
         blur: blur,
+        transparent: hasBackground,
         padding: EdgeInsets.only(top: topInset),
         child: Stack(
           children: [

@@ -114,6 +114,20 @@ void main() {
       expect(_background(tester).color, colors.chromeOpaque);
     });
 
+    testWidgets('transparent=true：不铺 chrome 底色，但保留描边与可选模糊', (tester) async {
+      await _pumpSurface(tester, blur: false, transparent: true);
+
+      expect(_backdropFinder(), findsNothing);
+      expect(_surfaceDescendant(find.byType(ColoredBox)), findsNothing);
+      expect(_decoration(tester, foreground: true).border, isNotNull);
+
+      await _pumpSurface(tester, blur: true, transparent: true);
+
+      expect(_backdropFinder(), findsOneWidget);
+      expect(_surfaceDescendant(find.byType(ColoredBox)), findsNothing);
+      expect(_decoration(tester, foreground: true).border, isNotNull);
+    });
+
     testWidgets('blur=true 时 BackdropFilter 被裁剪层包住，描边/阴影在裁剪层外', (tester) async {
       await _pumpSurface(tester, floating: true);
 
@@ -175,6 +189,7 @@ Future<BmColors> _pumpSurface(
   WidgetTester tester, {
   bool floating = false,
   bool blur = true,
+  bool transparent = false,
   Set<BmChromeEdge> edges = const <BmChromeEdge>{BmChromeEdge.bottom},
   EdgeInsetsGeometry? padding,
   Widget child = const SizedBox(width: 160, height: 56),
@@ -189,6 +204,7 @@ Future<BmColors> _pumpSurface(
           child: BmChromeSurface(
             floating: floating,
             blur: blur,
+            transparent: transparent,
             edges: edges,
             padding: padding,
             child: child,
