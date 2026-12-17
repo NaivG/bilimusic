@@ -183,6 +183,11 @@ dependency_overrides:
   bonsoir_windows:
     path: packages/bonsoir_windows
 
+  # tray_manager 0.7.0 的 Windows 原生菜单实现修复（KB135788）。
+  cnativeapi:
+    git:
+      url: https://github.com/NaivG/cnativeapi.git
+
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
 

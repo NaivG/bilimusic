@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show ViewFocusEvent, ViewFocusState;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -23,7 +24,8 @@ class PlayerShortcuts extends ConsumerStatefulWidget {
   ConsumerState<PlayerShortcuts> createState() => _PlayerShortcutsState();
 }
 
-class _PlayerShortcutsState extends ConsumerState<PlayerShortcuts> {
+class _PlayerShortcutsState extends ConsumerState<PlayerShortcuts>
+    with WidgetsBindingObserver {
   static const Duration _seekStep = Duration(seconds: 5);
 
   final FocusNode _focusNode = FocusNode(
@@ -34,22 +36,39 @@ class _PlayerShortcutsState extends ConsumerState<PlayerShortcuts> {
   /// 当前路由的焦点作用域；只有它空闲时才把焦点收回到壳层。
   FocusScopeNode? _enclosingScope;
 
+  /// 本壳层所在 FlutterView 的 id，以及原生窗口当前是否持有焦点。
+  ///
+  /// 原生窗口失焦时（例如托盘菜单的宿主窗口成为前台），框架会把焦点停到
+  /// rootScope；禁止引擎抢焦点的守卫。
+  int? _viewId;
+  bool _viewHasFocus = true;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addListener(_ensureIdleFocus);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _viewId = View.of(context).viewId;
     _enclosingScope = FocusScope.of(context);
     // 首帧后补一次：初始的 autofocus 可能被引导层等抢占。
     WidgetsBinding.instance.addPostFrameCallback((_) => _ensureIdleFocus());
   }
 
   @override
+  void didChangeViewFocus(ViewFocusEvent event) {
+    if (event.viewId != _viewId) return;
+    _viewHasFocus = event.state == ViewFocusState.focused;
+    if (_viewHasFocus) _ensureIdleFocus();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeListener(_ensureIdleFocus);
     _focusNode.dispose();
     super.dispose();
@@ -70,7 +89,7 @@ class _PlayerShortcutsState extends ConsumerState<PlayerShortcuts> {
   /// 输入框 / 焦点的按钮 / 菜单都是普通 [FocusNode]，此时让按键留在原地；
   /// 只有焦点落回路由作用域（或根作用域）时才由壳层接管。
   void _ensureIdleFocus() {
-    if (!mounted) return;
+    if (!mounted || !_viewHasFocus) return;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
 
