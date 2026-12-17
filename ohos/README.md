@@ -115,10 +115,9 @@ TAG 约定 `x.y.z-ohos-1.0.0`（`x.y.z` 是该适配基于的上游版本）只�
   `backgroundModes: ["audioPlayback"]`（注意它是 **ability 级**字段，写到 module 级
   hvigor 会报 `property name must be valid`）。这是 `audio_service` 的 OHOS 实现用
   AVSession 承接媒体会话、退后台不断播的前提。
-- `lib/main.dart` 的 OHOS 分支：先 `runApp` 一个不依赖任何插件的启动壳
-  （`lib/app/ohos/ohos_boot_screen.dart`），再把真正的 App 顶上去；初始化抛错会留在
-  启动壳上并显示原因，避免白屏。libmpv 不再跳过，改由
-  `MpvAudioKitOhos.ensureInitialized()` 引导（自检失败才退回占位播放器）。
+- `lib/main.dart`：OHOS 与其他平台共用常规启动链，libmpv 由
+  `MpvAudioKitOhos.ensureInitialized()` 引导（补 libmpv 定位、`LC_NUMERIC=C`
+  与启动自检）。
 
 ## 还没接的库
 

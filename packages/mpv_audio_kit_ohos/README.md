@@ -21,10 +21,7 @@ import 'package:mpv_audio_kit_ohos/mpv_audio_kit_ohos.dart';
 
 // 放在 ProviderContainer / Player 创建之前。
 final boot = MpvAudioKitOhos.ensureInitialized();
-if (!boot.ready) {
-  // 退回占位播放器，UI 照常启动
-  debugPrint(boot.summary);
-}
+debugPrint(boot.summary);
 ```
 
 `ensureInitialized()` 幂等；非 OHOS 平台会原样转给 `mpv_audio_kit`。

@@ -49,8 +49,8 @@ class PlayerCoordinator {
   final ApiService _apiService;
   final RoamingService _roamingService;
 
-  // AutoMix 运行时（解码 + 分析 + 规划）。null 表示不可用（OHOS 占位模式 /
-  // 测试没传），此时整条 AutoMix 链路完全不存在，行为与引入它之前一模一样。
+  // AutoMix 运行时（解码 + 分析 + 规划）。null 表示不可用（测试没传 /
+  // 未注入服务），此时整条 AutoMix 链路完全不存在，行为与引入它之前一模一样。
   // 公开字段 + `this.automix` 形参：与上面几个 required 依赖不同，它是可选的，
   // 现有测试不传它也照常工作。
   final AutomixService? automix;
@@ -482,7 +482,7 @@ class PlayerCoordinator {
 
       // AutoMix：当前曲目一开始播就后台分析它（结果进服务缓存），这样预载
       // 下一首时只剩一首要算，90 秒的预载窗口才够用。分析失败只记日志，
-      // 不影响播放；AutoMix 关闭 / 占位模式下 automix 为 null，整段不存在。
+      // 不影响播放；AutoMix 关闭时 automix 为空，整段不存在。
       //
       // 流任务不做 AutoMix：分析器按本地文件解码，经 loopback 边下边分析会受
       // task 生命周期影响，而且长音频也不该整份分析。

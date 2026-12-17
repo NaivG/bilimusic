@@ -45,7 +45,6 @@ import 'package:bilimusic/features/fav_sync/fav_sync_manager.dart';
 import 'package:bilimusic/features/following/following_service.dart';
 import 'package:bilimusic/features/artist/artist_service.dart';
 import 'package:bilimusic/shared/utils/platform_helper.dart';
-import 'package:mpv_audio_kit_ohos/mpv_audio_kit_ohos.dart';
 
 /// 应用级服务 / 管理器的依赖容器。
 ///
@@ -132,12 +131,7 @@ final pipServiceProvider = Provider<PipService>((ref) {
 // ==================== 双播放器服务 ====================
 
 final dualAudioServiceProvider = Provider<DualAudioService>((ref) {
-  // OHOS 上 libmpv 由 main() 里的 MpvAudioKitOhos 先自检；自检失败（HAP 里缺
-  // libmpv.so / 依赖解析不了）才退回占位服务：播放器不创建，但状态
-  // ValueNotifier 仍然可供 UI 读取。
-  final svc = DualAudioService(
-    placeholder: PlatformHelper.isOhos && !MpvAudioKitOhos.isReady,
-  );
+  final svc = DualAudioService();
   svc.initialize();
   ref.onDispose(svc.dispose);
   return svc;
@@ -152,15 +146,7 @@ final dualAudioServiceProvider = Provider<DualAudioService>((ref) {
 /// PlayerCoordinator 只在 `SettingsManager.automixEnabled` 为 true 时调用
 /// `warmCurrent` / `prepareTransition` / `prepareSegment`，并在片段不可用时
 /// 回退固定 crossfade。关闭时不会创建第三播放器，也不会有任何分析 / 渲染。
-///
-/// OHOS 占位模式（libmpv 引导失败）下返回 null：它的解码器要新建一个
-/// mpv.Player，没有 libmpv 只会白建一个必然失败的实例、白挂一串错误日志。
 final automixServiceProvider = Provider<AutomixService?>((ref) {
-  // 占位标志与 dualAudioServiceProvider 同源（同一个实例），不另判平台。
-  if (ref.watch(dualAudioServiceProvider).isPlaceholder) {
-    debugPrint('[app_providers] 占位模式，不创建 AutoMix 服务');
-    return null;
-  }
   final db = ref.watch(databaseServiceProvider);
   final service = createAutomixService(kvGet: db.kvGet, kvSet: db.kvSet);
   ref.onDispose(service.dispose);

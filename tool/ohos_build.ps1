@@ -93,7 +93,7 @@ if (Test-Path $stlSource) {
 
 if (-not (Test-Path (Join-Path $libsDir 'libmpv.so'))) {
   $libmpvHint = if ($TargetPlatform -eq 'ohos-x64') { '.\tool\build_libmpv_ohos.ps1' } else { '.\tool\build_libmpv_ohos.ps1 -Arch aarch64' }
-  Write-Host "警告：ohos\entry\libs\$($nativeAbi.Dir)\libmpv.so 不存在，播放会退回占位模式。" -ForegroundColor Yellow
+  Write-Host "警告：ohos\entry\libs\$($nativeAbi.Dir)\libmpv.so 不存在，播放器无法初始化。" -ForegroundColor Yellow
   Write-Host "      先跑 $libmpvHint 并把产物拷进该目录。" -ForegroundColor Yellow
 }
 

@@ -190,7 +190,7 @@ test/                           # 单元 / 组件测试，按关注面分目录
 
 ### 启动（lib/main.dart）
 
-顺序本身就是契约，改动需谨慎。`main()` 先完成 `WidgetsFlutterBinding` 与 SnowNLP 资源加载，然后分两条路：OHOS 在桌面 / 移动初始化之前就分流到 `_bootstrapOhos()`——先 `runApp` 一个不依赖任何插件的启动壳，再走同一套 `_bootstrapApp(ohos: true)`，插件与 libmpv 的异常落在启动壳上；其余平台走下面这条常规路径。
+顺序本身就是契约，改动需谨慎。`main()` 先完成 `WidgetsFlutterBinding` 与 SnowNLP 资源加载，然后走下面这条常规路径（OHOS 共用同一条启动链，仅第 4 步的 libmpv 引导换成 `mpv_audio_kit_ohos`）。
 
 1. **平台分支初始化 SQLite**：桌面端 `sqfliteFfiInit()` + `databaseFactory = databaseFactoryFfi`，并注入 `AppDatabase.directoryResolver`（`getApplicationSupportDirectory`）；Android / iOS 不注入，走原生 `getDatabasesPath()`。
 2. **数据库落点预检**（`_resolveDatabasePlacementIfNeeded()`）：排在窗口和 App 之前。盘上不止一份能读的库时，先 `runApp` 一个只挂弹窗的最小 shell，用户选完归档落败副本并重启进程；没有冲突立即返回。详见[本地存储与数据库落点](#本地存储与数据库落点)。
@@ -270,8 +270,6 @@ DualAudioService（executeAutomixSegment）
 要点：
 
 - **开关只有设置里的一项**。关闭时不创建第三播放器，也不会有任何解码、分析或渲染。
-- **OHOS 占位模式返回 null**：`automixServiceProvider` 与 `dualAudioServiceProvider` 同源判断，
-  libmpv 不可用时整个服务不存在，播放链不会白建一个必然失败的 Player。
 - **回退分层**：分析失败、规划不可用、片段渲染失败、片段播放器起不来——每一层都是回退到
   固定的等功率交叉淡入淡出，不影响播放。AutoMix 关闭时播放链与原来逐字节一致。
 - **片段是临时文件**：落在系统临时目录的 `bilimusic_automix/segments`，渲染结果按
@@ -288,7 +286,7 @@ DualAudioService（executeAutomixSegment）
 | --- | --- | --- | --- |
 | Windows / Linux / macOS | `sqflite_common_ffi` | `mpv_audio_kit`（libmpv） | 构建期自动下载 libmpv 并随产物打包；数据库落应用数据目录 |
 | Android | `sqflite` | `mpv_audio_kit`（libmpv） | Release 按 ABI 拆分 APK |
-| OpenHarmony / HarmonyOS | `sqflite`（`sqflite_ohos` → relational_store） | `mpv_audio_kit` + `packages/mpv_audio_kit_ohos` | 共享 `lib/`；libmpv 由 `tool/ohos_libmpv` 交叉编译，加载失败退占位播放器 |
+| OpenHarmony / HarmonyOS | `sqflite`（`sqflite_ohos` → relational_store） | `mpv_audio_kit` + `packages/mpv_audio_kit_ohos` | 共享 `lib/`；libmpv 由 `tool/ohos_libmpv` 交叉编译 |
 | 小米 Vela | — | `@system.audio` | 独立 JS 快应用；跨 VM 共享态见 `vela/README.md` |
 | Chrome 扩展 | `chrome.storage` | offscreen document 的 `<audio>` | MV3 下 service worker 不能播音，offscreen 只负责播放 |
 

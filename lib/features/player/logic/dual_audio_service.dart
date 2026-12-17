@@ -153,13 +153,7 @@ class DualAudioService {
   /// active 路、且不是 AutoMix 片段事务期间触发。
   void Function(String source)? onActiveSourceError;
 
-  /// 后端不可用时的占位模式：不创建 libmpv 播放器，播放器操作直接返回。
-  ///
-  /// OHOS 上由 `MpvAudioKitOhos.ensureInitialized()` 的结果决定；其它平台恒为 false。
-  final bool _placeholder;
-
-  // ignore: prefer_initializing_formals
-  DualAudioService({bool placeholder = false}) : _placeholder = placeholder;
+  DualAudioService();
 
   // initialize() 是否已跑过（见其注释里的幂等说明）。
   bool _initialized = false;
@@ -298,11 +292,6 @@ class DualAudioService {
   /// just_audio 时代只是白建两个 AudioPlayer，mpv 时代等于白养两份 libmpv
   /// 句柄与事件 isolate（还要重复挂监听），必须拦下。
   void initialize() {
-    if (_placeholder) {
-      _initialized = true;
-      debugPrint('[DualAudioService] 占位模式，跳过 libmpv 播放器创建');
-      return;
-    }
     if (_initialized) {
       debugPrint('[DualAudioService] 已初始化，跳过重复 initialize');
       return;
@@ -352,10 +341,8 @@ class DualAudioService {
     return _playerA.role == PlayerRole.active ? _playerA : _playerB;
   }
 
-  /// 是否存在可读的播放器实例。
-  ///
-  /// 占位模式仍要供 UI 读状态快照，所以同步 getter 必须先读这个。
-  bool get _hasPlayer => _initialized && !_placeholder;
+  /// 是否存在可读的播放器实例（未初始化时 late 字段不可读）。
+  bool get _hasPlayer => _initialized;
 
   /// 获取待命播放器引用
   PlayerStateInfo get _standbyPlayer {
@@ -666,7 +653,7 @@ class DualAudioService {
 
   /// 获取当前播放位置(同步)
   ///
-  /// 没有播放器实例（占位模式 / 未初始化）时退回状态里的位置，
+  /// 没有播放器实例（未初始化）时退回状态里的位置，
   /// 不触碰 late 字段。AutoMix 片段期间 active 是已经停掉的 A，位置要按
   /// 「B 的入口 + 片段进度」给，否则 UI 会整段冻在出口秒数。
   Duration get currentPosition {
@@ -699,7 +686,7 @@ class DualAudioService {
 
   /// 当前活跃曲目的播放源（本地文件路径或网络 URL），尚未装载时为空。
   ///
-  /// AutoMix 用它当「A → B」配对分析里的 fromPath。占位模式 / 未初始化时
+  /// AutoMix 用它当「A → B」配对分析里的 fromPath。未初始化时
   /// 没有播放器实例，必须走 [_hasPlayer] 守卫，不能读 late 字段。
   String? get currentAudioUrl => _hasPlayer ? _activePlayer.currentUrl : null;
 
@@ -748,13 +735,6 @@ class DualAudioService {
   bool get isFading =>
       _playerState.value is PlayerPlaying &&
       (_playerState.value as PlayerPlaying).fadeCountdown != null;
-
-  /// 是否为占位模式（OHOS 上 libmpv 引导失败）：此时没有真实播放器实例。
-  ///
-  /// 组合根据此决定是否创建 AutoMix 服务：它的解码器要新建一个 mpv.Player，
-  /// 占位模式下只会白建一个必然失败的实例，不如直接不建（播放器侧会走
-  /// 原有路径，AutoMix 完全不存在）。
-  bool get isPlaceholder => _placeholder;
 
   /// 检查待命播放器是否就绪
   bool get isStandbyReady => _standbyPlayer.isReady;
@@ -863,7 +843,6 @@ class DualAudioService {
   /// 只在两路都成功应用时才听感一致；下次启动会整体重放。调用方
   /// （PlayerCoordinator）拿到的是已吞错的 Future，可安全 await。
   Future<void> setAudioEffects(mpv.AudioEffects effects) async {
-    if (_placeholder) return;
     if (!_initialized) {
       debugPrint('[DualAudioService] 未初始化，跳过效果下发');
       return;
@@ -908,7 +887,6 @@ class DualAudioService {
     String what,
     Future<void> Function(mpv.PlayerApi player) apply,
   ) async {
-    if (_placeholder) return;
     if (!_initialized) {
       debugPrint('[DualAudioService] 未初始化，跳过$what 下发');
       return;
@@ -1065,7 +1043,7 @@ class DualAudioService {
   void setStandbyStart(Duration d) {
     _standbyStart = d;
     if (d == Duration.zero) return;
-    // 占位 / 未初始化 / 已释放：没有可 seek 的实例（late 字段不可读）。
+    // 未初始化 / 已释放：没有可 seek 的实例（late 字段不可读）。
     if (!_hasPlayer || _disposed) return;
     // 已就绪且不在 fade 中：立刻 seek，等到 _primeStandby 时就是准的
     if (_standbyPlayer.isReady && _crossfadeTxn == null && !isFading) {
@@ -1132,14 +1110,14 @@ class DualAudioService {
   /// 确保片段播放器已创建。
   ///
   /// 惰性创建：只有 AutoMix 开启并真的要预载片段时才建。返回 false 表示
-  /// 当前环境不支持（占位模式 / 未初始化 / 已释放 / 创建失败），调用方
+  /// 当前环境不支持（未初始化 / 已释放 / 创建失败），调用方
   /// 应当回退固定 crossfade。
   ///
   /// **单飞**：并发 `preloadSegment`（跨预载轮次可能重叠）只允许创建一次，
   /// 否则后写者会覆盖 `_segmentPlayer`，先创建的 Player 永远不会被 dispose
   /// （libmpv 句柄 + 事件订阅泄漏）。
   Future<bool> ensureSegmentPlayer() {
-    if (_placeholder || _disposed || !_initialized) {
+    if (_disposed || !_initialized) {
       debugPrint('[DualAudioService] 当前状态不允许创建片段播放器');
       return Future<bool>.value(false);
     }
@@ -1279,7 +1257,7 @@ class DualAudioService {
     required Duration continueAt,
     int handoffMs = _automixTailFadeMs,
   }) async {
-    if (_placeholder || !_hasPlayer || _disposed) return false;
+    if (!_hasPlayer || _disposed) return false;
     // 用户在这之前已经暂停：不要在暂停态里起播片段。
     if (_playerState.value is PlayerPaused) {
       debugPrint('[DualAudioService] 当前为暂停态，跳过 AutoMix 片段');
@@ -2611,7 +2589,7 @@ class DualAudioService {
     // dispose() 幂等，且内部会先摘媒体会话再拆 libmpv（不需要手动清理）。
     //
     // 只在 initialize() 真的跑过时走。
-    if (_initialized && !_placeholder) {
+    if (_initialized) {
       final players = <PlayerStateInfo>[_playerA, _playerB];
       final segment = _segmentPlayer;
       if (segment != null) players.add(segment);
