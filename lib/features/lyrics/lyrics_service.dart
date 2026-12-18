@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -258,10 +259,17 @@ class LyricsService extends ChangeNotifier {
 
       if (cachedPayload != null) {
         _payloadMem[songKey] = cachedPayload;
-        if (cachedSources != null) _sourcesMem[songKey] = cachedSources;
+        if (cachedSources != null) {
+          _sourcesMem[songKey] = cachedSources.sources;
+          // 候选表随 sources 一起落盘：冷启动后用户手动切源仍能找回
+          // SongInfo；否则 fetchBySourceId 找不到候选只能返回 null。
+          if (cachedSources.candidates.isNotEmpty) {
+            _songBySourceId[songKey] = cachedSources.candidates;
+          }
+        }
         return LyricsResult(
           sources:
-              cachedSources ??
+              cachedSources?.sources ??
               const [LyricSource(id: localLyricSourceId, name: '')],
           autoPayload: cachedPayload,
         );
@@ -290,29 +298,21 @@ class LyricsService extends ChangeNotifier {
     final durationMs = music.duration?.inMilliseconds ?? 0;
     final localOption = LyricSource(id: localLyricSourceId, name: music.title);
     final sources = <LyricSource>[localOption];
-    LyricsPayload? autoPayload;
+    final candidates = <String, SongInfo>{};
+    _songBySourceId[songKey] = candidates;
+    final sourceOrder = <Source>[];
+    var seqIndex = 0;
 
-    try {
-      final results = await finder.searchSongs(
-        SearchQuery(
-          keyword: '${music.title} ${music.artist.displayName}',
-          searchType: SearchType.song,
-          durationMs: durationMs > 0 ? durationMs : null,
-        ),
-      );
-
-      // 记录每条候选的 SongInfo,供后续切源（只属于本曲目）。
-      var idx = 0;
-      final firstPerSource = <Source, SongInfo>{};
-      final candidates = _songBySourceId.putIfAbsent(
-        songKey,
-        () => <String, SongInfo>{},
-      );
-      for (final song in results) {
-        final key = _sourceKey(song, idx);
+    void registerSongs(Iterable<SongInfo> songs, {bool onlyMatched = false}) {
+      for (final song in songs) {
+        if (onlyMatched && _scoreCandidate(music, song) < _minMatchScore) {
+          continue;
+        }
+        final key = _sourceKey(song, seqIndex);
+        if (candidates.containsKey(key)) continue;
         candidates[key] = song;
-        firstPerSource.putIfAbsent(song.source, () => song);
-        idx++;
+        seqIndex++;
+        if (!sourceOrder.contains(song.source)) sourceOrder.add(song.source);
         sources.add(
           LyricSource(
             id: key,
@@ -320,57 +320,114 @@ class LyricsService extends ChangeNotifier {
           ),
         );
       }
-      debugPrint('[LyricsService] prefetched sources: ${sources.length}');
+    }
 
-      // 2) 对每个 source 各调一次 fetchLyrics (内部已包含全 provider 兜底),
-      //    命中 verbatim 即提前结束;全部失败则取首个 lineByLine。
-      //    不传 durationMs：候选 SongInfo 自带平台侧时长，用它匹配平台歌词
-      //    才准；B 站视频时长常被片头片尾拉偏超过匹配容差，传进去会把
-      //    候选全部过滤掉。
-      Lyrics? picked;
-      String? pickedKey;
-      for (final entry in firstPerSource.entries) {
-        final song = entry.value;
-        Lyrics? lyrics;
-        try {
-          lyrics = await finder.fetchLyrics(song: song);
-        } catch (_) {
-          continue;
+    LyricsPayload? autoPayload;
+    try {
+      // 主关键字先剥掉 B 站标题噪音再搜。
+      final primaryKeyword = _primarySearchKeyword(music);
+      var results = await finder.searchSongs(
+        SearchQuery(
+          keyword: primaryKeyword,
+          searchType: SearchType.song,
+          durationMs: durationMs > 0 ? durationMs : null,
+        ),
+      );
+      registerSongs(results.itemsList);
+
+      // 候选打分只把真正像目标曲目的候选拿去取词。清理后的主关键字若
+      // 一条都匹配不上再退回「原始标题 + UP 主」兜底重搜一次。
+      var ranked = _rankCandidates(music, candidates);
+      if (ranked.isEmpty) {
+        final fallbackKeyword = _fallbackSearchKeyword(music);
+        if (fallbackKeyword.isNotEmpty && fallbackKeyword != primaryKeyword) {
+          try {
+            results = await finder.searchSongs(
+              SearchQuery(
+                keyword: fallbackKeyword,
+                searchType: SearchType.song,
+                durationMs: durationMs > 0 ? durationMs : null,
+              ),
+            );
+            registerSongs(results.itemsList, onlyMatched: true);
+            ranked = _rankCandidates(music, candidates);
+          } catch (e) {
+            debugPrint('[LyricsService] fallback search failed: $e');
+          }
         }
-        if (lyrics == null) continue;
+      }
+      debugPrint(
+        '[LyricsService] candidates=${candidates.length} '
+        'matched=${ranked.length} keyword="$primaryKeyword" '
+        '(${music.title} - ${music.artist.displayName})',
+      );
 
-        final origType = lyrics.types[TrackNames.orig];
-        // 找到对应的 sourceId
-        final matchingKey = _matchSourceId(songKey, song);
-        if (matchingKey == null) continue;
+      // 按 source 分组（组内已按匹配分从高到低）。每个源优先取最高分
+      // 候选，取词失败时最多再试后面 2 个高分候选（对齐 LDDC 的重试策略）。
+      final bySource = <Source, List<_ScoredCandidate>>{};
+      for (final scored in ranked) {
+        bySource.putIfAbsent(scored.song.source, () => []).add(scored);
+      }
+      final orderedSources = bySource.keys.toList()
+        ..sort((a, b) {
+          final cmp = bySource[b]!.first.score.compareTo(
+            bySource[a]!.first.score,
+          );
+          if (cmp != 0) return cmp;
+          final priority = _sourcePriority(a).compareTo(_sourcePriority(b));
+          return priority != 0
+              ? priority
+              : sourceOrder.indexOf(a).compareTo(sourceOrder.indexOf(b));
+        });
 
-        if (origType == LyricsType.verbatim) {
-          autoPayload = _buildPayload(
-            lyrics,
-            sourceId: matchingKey,
-            songKey: songKey,
+      final successes = <_SuccessPick>[];
+      for (final source in orderedSources) {
+        final group = bySource[source]!;
+        var attempts = 0;
+        for (final scored in group) {
+          if (attempts >= 3 || scored.score < _minMatchScore) break;
+          attempts++;
+          Lyrics? lyrics;
+          try {
+            // 不传 durationMs：候选 SongInfo 自带平台侧时长，用它匹配平台歌词。
+            lyrics = await finder.fetchLyrics(song: scored.song);
+          } catch (_) {
+            lyrics = null;
+          }
+          if (lyrics == null) continue;
+          final orig = lyrics[TrackNames.orig];
+          if (orig == null || orig.isEmpty) continue;
+          successes.add(
+            _SuccessPick(
+              sourceId: scored.key,
+              song: scored.song,
+              lyrics: lyrics,
+              score: scored.score,
+            ),
           );
           break;
-        } else if (origType == LyricsType.lineByLine) {
-          picked = lyrics;
-          pickedKey = matchingKey;
-          // 继续尝试其他 source,可能后续能找到 verbatim
         }
       }
 
-      autoPayload ??= (picked != null && pickedKey != null)
-          ? _buildPayload(picked, sourceId: pickedKey, songKey: songKey)
-          : null;
+      if (successes.isNotEmpty) {
+        final best = _pickBestSuccess(successes);
+        autoPayload = _buildPayload(
+          best.lyrics,
+          sourceId: best.sourceId,
+          songKey: songKey,
+        );
+        // 手动切回这一来源时直接命中内存。
+        _payloadMem['$songKey::${best.sourceId}'] = autoPayload;
+      }
 
       _sourcesMem[songKey] = sources;
       if (autoPayload != null) {
         _payloadMem[songKey] = autoPayload;
         _failedAt.remove(songKey);
-        // 先落盘再 notify：notify 触发的 rebuild 会立刻回来读缓存，
-        // fire-and-forget 写入抢不过那次读盘，等于白搜一轮。
+        // 先落盘再 notify，防止未落盘时触发读缓存。
         await _writeAutoPayloadCache(music, autoPayload);
       }
-      await _writeSourcesCache(music, sources);
+      await _writeSourcesCache(music, sources, candidates);
     } catch (e) {
       debugPrint('[LyricsService] prefetch failed: $e');
       if (sources.isEmpty) sources.add(localOption);
@@ -391,25 +448,280 @@ class LyricsService extends ChangeNotifier {
   Map<String, SongInfo> _candidatesOf(String songKey) =>
       _songBySourceId[songKey] ?? const <String, SongInfo>{};
 
-  /// 在本曲目的候选表里找 [song] 对应的 sourceId。
-  String? _matchSourceId(String songKey, SongInfo song) {
-    final candidates = _songBySourceId[songKey];
-    if (candidates == null) return null;
-    final id = song.id;
-    final mid = song.mid;
-    final hash = song.hash;
+  // ==================== 候选匹配与自动选源 ====================
+
+  /// 低于此分视为「不是同一首」。
+  static const double _minMatchScore = 55.0;
+
+  List<_ScoredCandidate> _rankCandidates(
+    Music music,
+    Map<String, SongInfo> candidates,
+  ) {
+    final ranked = <_ScoredCandidate>[];
+    var order = 0;
     for (final entry in candidates.entries) {
-      final s = entry.value;
-      if (s.source != song.source) continue;
-      if ((id != null && s.id == id) ||
-          (mid != null && s.mid == mid) ||
-          (hash != null && s.hash == hash)) {
-        return entry.key;
+      final score = _scoreCandidate(music, entry.value);
+      if (score >= _minMatchScore) {
+        ranked.add(
+          _ScoredCandidate(
+            key: entry.key,
+            song: entry.value,
+            score: score,
+            order: order,
+          ),
+        );
       }
+      order++;
     }
-    return null;
+    ranked.sort((a, b) {
+      final cmp = b.score.compareTo(a.score);
+      return cmp != 0 ? cmp : a.order.compareTo(b.order);
+    });
+    return ranked;
   }
 
+  _SuccessPick _pickBestSuccess(List<_SuccessPick> successes) {
+    var maxScore = successes.first.score;
+    for (final item in successes) {
+      if (item.score > maxScore) maxScore = item.score;
+    }
+    // 与 LDDC 一致：只保留最高分 15 分以内的结果再比歌词质量。
+    final eligible = successes
+        .where((item) => item.score >= maxScore - 15)
+        .toList();
+    eligible.sort((a, b) {
+      final qa = _lyricsQuality(a.lyrics);
+      final qb = _lyricsQuality(b.lyrics);
+      if (qa.typeRank != qb.typeRank) {
+        return qb.typeRank.compareTo(qa.typeRank);
+      }
+      if (qa.richness != qb.richness) {
+        return qb.richness.compareTo(qa.richness);
+      }
+      final scoreCmp = b.score.compareTo(a.score);
+      if (scoreCmp != 0) return scoreCmp;
+      return _sourcePriority(a.song.source)
+          .compareTo(_sourcePriority(b.song.source));
+    });
+    return eligible.first;
+  }
+
+  // 歌词质量持平时按 LDDC 的源优先级挑选，LRCLIB 放在最后兜底。
+  int _sourcePriority(Source source) {
+    switch (source) {
+      case Source.qm:
+        return 0;
+      case Source.kg:
+        return 1;
+      case Source.ne:
+        return 2;
+      case Source.lrclib:
+        return 3;
+      default:
+        return 4;
+    }
+  }
+
+  ({int typeRank, int richness}) _lyricsQuality(Lyrics lyrics) {
+    final origType = lyrics.types[TrackNames.orig];
+    final typeRank = switch (origType) {
+      LyricsType.verbatim => 3,
+      LyricsType.lineByLine => 2,
+      LyricsType.plainText => 1,
+      _ => 0,
+    };
+    var richness = 0;
+    final ts = lyrics[TrackNames.ts];
+    if (ts != null && ts.isNotEmpty) richness += 2;
+    final roma = lyrics[TrackNames.roma];
+    if (roma != null && roma.isNotEmpty) richness += 1;
+    return (typeRank: typeRank, richness: richness);
+  }
+
+  double _scoreCandidate(Music music, SongInfo song) {
+    final titleScore = _titleScore(music, song);
+    final artistScore = _artistScore(music, song);
+    var score = titleScore * 0.8 + artistScore * 0.2;
+    if (titleScore < 30) score -= 25;
+    score -= _variantPenalty(music.title, song);
+    score -= _durationPenalty(music, song);
+    return score.clamp(0.0, 100.0).toDouble();
+  }
+
+  double _titleScore(Music music, SongInfo song) {
+    final target = _TargetTitle.parse(music.title, music.artist.displayName);
+    if (target.full.isEmpty) return 0;
+    final rawCandidate = (song.title != null && song.title!.trim().isNotEmpty)
+        ? song.title!
+        : song.fullTitle;
+    if (rawCandidate.trim().isEmpty) return 0;
+    final base = _baseTitle(rawCandidate);
+    if (base.isEmpty) return 0;
+    if (base == target.full ||
+        base == target.cleanFull ||
+        base == target.core) {
+      return 100;
+    }
+    // 候选整串（含副标题）与目标完全一致时也算精确命中。
+    final candidateFull = _normalizeCompact(song.fullTitle);
+    final candidateCleanFull = _normalizeCompact(
+      _stripTitleNoise(song.fullTitle),
+    );
+    if (candidateFull.isNotEmpty &&
+        (candidateFull == target.full || candidateFull == target.core)) {
+      return 100;
+    }
+    if (candidateCleanFull.isNotEmpty &&
+        (candidateCleanFull == target.cleanFull ||
+            candidateCleanFull == target.core)) {
+      return 100;
+    }
+    // 候选主标题命中目标切出来的某个词（`歌手《歌名》`/`歌名 - 歌手`）。
+    if (target.tokens.contains(base)) return 94;
+    if (base.length >= 2 && target.core.contains(base)) return 94;
+    if (target.core.length >= 2 && base.contains(target.core)) return 90;
+
+    // 多词歌名顺序不同（`Yellow - Coldplay` vs `Coldplay - Yellow`）时
+    // 词集合覆盖率比整串 bigram 更稳。
+    var tokenCoverage = 0.0;
+    if (target.tokens.isNotEmpty) {
+      final candidateTokens = _titleTokens(_stripTitleNoise(rawCandidate));
+      if (candidateTokens.isNotEmpty) {
+        var matched = 0;
+        for (final token in target.tokens) {
+          if (candidateTokens.contains(token)) matched++;
+        }
+        tokenCoverage = matched / target.tokens.length;
+      }
+    }
+    var bigram = _bigramSimilarity(base, target.core);
+    if (target.cleanFull.isNotEmpty && target.cleanFull != target.core) {
+      bigram = math.max(bigram, _bigramSimilarity(base, target.cleanFull));
+    }
+    if (target.full != target.cleanFull) {
+      bigram = math.max(bigram, _bigramSimilarity(base, target.full));
+    }
+    final similarity = math.max(bigram, tokenCoverage * 0.92);
+    return (similarity * 100).clamp(0.0, 100.0).toDouble();
+  }
+
+  double _artistScore(Music music, SongInfo song) {
+    final names = song.artist?.names ?? const <String>[];
+    if (names.isEmpty) return 50;
+    final haystack = _normalizeCompact(
+      '${music.artist.displayName} ${music.title}',
+    );
+    final uploader = _normalizeCompact(music.artist.displayName);
+    for (final name in names) {
+      final normalized = _normalizeCompact(name);
+      if (normalized.isEmpty) continue;
+      if (haystack.contains(normalized)) return 100;
+      if (uploader.length >= 2 && normalized.contains(uploader)) return 100;
+    }
+    return 20;
+  }
+
+  /// 版本差异惩罚：原版或明确版本（比如live版）对版本不匹配搜索结果惩罚。
+  double _variantPenalty(String targetTitle, SongInfo song) {
+    final target = targetTitle.toLowerCase();
+    final candidate = song.fullTitle.toLowerCase();
+    var penalty = 0.0;
+    var matchedSpecific = false;
+
+    void apply(RegExp pattern, double weight) {
+      final inCandidate = pattern.hasMatch(candidate);
+      final inTarget = pattern.hasMatch(target);
+      if (inCandidate && !inTarget) {
+        penalty += weight;
+      } else if (inTarget && !inCandidate) {
+        penalty += 16;
+      } else if (inTarget && inCandidate) {
+        matchedSpecific = true;
+      }
+    }
+
+    apply(_variantLive, 30);
+    apply(_variantRemix, 26);
+    apply(_variantCover, 35);
+    apply(_variantInstrumental, 35);
+    apply(_variantVocal, 28);
+    apply(_variantFx, 22);
+    apply(_variantShort, 22);
+
+    // 语种版本逐词比对。
+    for (final language in _languageVariants) {
+      final inCandidate = candidate.contains(language);
+      final inTarget = target.contains(language);
+      if (inCandidate && !inTarget) {
+        penalty += 22;
+        break;
+      }
+      if (!inCandidate && inTarget) {
+        final hasOtherLanguage = _languageVariants.any(
+          (other) => other != language && candidate.contains(other),
+        );
+        if (!hasOtherLanguage) penalty += 16;
+        break;
+      }
+    }
+
+    // 女声/男声/童声/清唱这类同属 vocal 大类但互相不能顶替的标签。
+    for (final vocal in _vocalVariants) {
+      if (candidate.contains(vocal) && !target.contains(vocal)) {
+        penalty += 22;
+        break;
+      }
+    }
+
+    // 通用「xxx版 / ver.」兜底。
+    if (_genericVersion.hasMatch(candidate) &&
+        !_genericVersion.hasMatch(target) &&
+        !matchedSpecific) {
+      penalty += 20;
+    }
+    return math.min(penalty, 42);
+  }
+
+  double _durationPenalty(Music music, SongInfo song) {
+    final a = music.duration?.inMilliseconds;
+    final b = song.duration;
+    if (a == null || b == null || a <= 0 || b <= 0) return 0;
+    final diff = (a - b).abs();
+    if (diff <= 8000) return 0;
+    // 只当排序信号：B 站视频常带片头片尾/剪辑，过重的时长惩罚会把
+    // 冷门歌仅有的候选直接压到阈值以下。
+    return (((diff - 8000) / 1000) * 0.4).clamp(0.0, 12.0).toDouble();
+  }
+
+  /// 搜索用主关键字：剥掉 B 站标题里的清晰度/修复/字幕/歌词等噪音并
+  /// 拆掉装饰括号；UP 主只在像正常艺人名、且没在标题里重复出现时才拼上。
+  String _primarySearchKeyword(Music music) {
+    final cleaned = _cleanQueryTitle(music.title);
+    final base = cleaned.isEmpty ? music.title.trim() : cleaned;
+    if (base.isEmpty) return music.artist.displayName.trim();
+    final uploader = _uploaderQueryTerm(music.artist.displayName, base);
+    return uploader.isEmpty ? base : '$base $uploader';
+  }
+
+  String _uploaderQueryTerm(String uploader, String baseTitle) {
+    final trimmed = uploader.trim();
+    if (trimmed.isEmpty || trimmed == '未知艺术家') return '';
+    if (_noisyUploader.hasMatch(trimmed)) return '';
+    final baseCompact = _normalizeCompact(baseTitle);
+    final chunks = _uploaderChunks(trimmed);
+    if (chunks.isEmpty) return '';
+    // 标题里已经出现艺人名时再拼一遍只会给搜索加噪音。
+    if (chunks.any((chunk) => baseCompact.contains(chunk))) return '';
+    return trimmed;
+  }
+
+  String _fallbackSearchKeyword(Music music) {
+    final title = music.title.trim();
+    final artist = music.artist.displayName.trim();
+    if (title.isEmpty) return artist;
+    if (artist.isEmpty) return title;
+    return '$title $artist';
+  }
   // ==================== 缓存清理 ====================
 
   /// 清空歌词缓存（磁盘 + 内存），供设置页「数据管理」的入口调用。
@@ -552,7 +864,8 @@ class LyricsService extends ChangeNotifier {
     }
   }
 
-  Future<List<LyricSource>?> _readSourcesCache(Music music) async {
+  Future<({List<LyricSource> sources, Map<String, SongInfo> candidates})?>
+  _readSourcesCache(Music music) async {
     try {
       final info = await cache.getFileFromCache(_sourcesCacheKey(music));
       if (info == null) return null;
@@ -560,13 +873,24 @@ class LyricsService extends ChangeNotifier {
       if (!await file.exists()) return null;
       final raw = await file.readAsString();
       final list = (jsonDecode(raw) as List).cast<Object?>();
-      return [
-        for (final entry in list.whereType<Map>())
-          LyricSource(
-            id: entry['id']?.toString() ?? '',
-            name: entry['name']?.toString() ?? '',
-          ),
-      ];
+      final sources = <LyricSource>[];
+      final candidates = <String, SongInfo>{};
+      for (final entry in list.whereType<Map>()) {
+        final id = entry['id']?.toString() ?? '';
+        final name = entry['name']?.toString() ?? '';
+        sources.add(LyricSource(id: id, name: name));
+        final songJson = entry['song'];
+        if (songJson is Map) {
+          try {
+            candidates[id] = SongInfo.fromJson(
+              songJson.cast<String, Object?>(),
+            );
+          } catch (_) {
+            // 旧缓存 / 字段损坏的候选跳过，不影响来源列表本身。
+          }
+        }
+      }
+      return (sources: sources, candidates: candidates);
     } catch (_) {
       return null;
     }
@@ -575,10 +899,16 @@ class LyricsService extends ChangeNotifier {
   Future<void> _writeSourcesCache(
     Music music,
     List<LyricSource> sources,
+    Map<String, SongInfo> candidates,
   ) async {
     try {
       final raw = jsonEncode([
-        for (final s in sources) {'id': s.id, 'name': s.name},
+        for (final s in sources)
+          {
+            'id': s.id,
+            'name': s.name,
+            if (candidates[s.id] != null) 'song': candidates[s.id]!.toJson(),
+          },
       ]);
       final bytes = Uint8List.fromList(utf8.encode(raw));
       await cache.putFile(
@@ -597,7 +927,10 @@ class LyricsService extends ChangeNotifier {
   ///
   /// 2 = lyrics_now 0.3.1 起不再给普通 LRC 伪造行结束时间。
   /// 旧版普通 LRC 缓存直接 free 了。
-  static const int payloadCacheVersion = 2;
+  /// 3 = 歌词匹配/搜索策略重做（标题去噪 + 版本惩罚 + NE 取词修复），
+  /// 之前的行级自动选源结果可能贴了版本不对的歌，按旧格式丢弃重搜；
+  /// 带逐字时间的载荷仍兼容。
+  static const int payloadCacheVersion = 3;
 
   Map<String, Object?> _encodePayload(LyricsPayload payload) {
     return {
@@ -781,4 +1114,350 @@ class LyricsService extends ChangeNotifier {
       lines: lines,
     );
   }
+}
+
+// ==================== 标题归一化 / 噪音清理 ====================
+
+class _TargetTitle {
+  const _TargetTitle({
+    required this.full,
+    required this.cleanFull,
+    required this.core,
+    required this.tokens,
+  });
+
+  factory _TargetTitle.parse(String title, String uploader) {
+    final full = _normalizeCompact(title);
+    final noNoise = _stripTitleNoise(title);
+    final cleanFull = _normalizeCompact(noNoise);
+    final withoutUploader = _removeUploader(noNoise, uploader);
+    final coreRaw = withoutUploader.trim().isEmpty ? noNoise : withoutUploader;
+    var core = _normalizeCompact(coreRaw);
+    if (core.isEmpty) core = cleanFull.isEmpty ? full : cleanFull;
+    var tokens = _titleTokens(coreRaw);
+    if (tokens.isEmpty && cleanFull.isNotEmpty) {
+      tokens = _titleTokens(noNoise);
+    }
+    return _TargetTitle(
+      full: full,
+      cleanFull: cleanFull.isEmpty ? full : cleanFull,
+      core: core,
+      tokens: tokens,
+    );
+  }
+
+  /// 原始标题的紧凑归一化串。
+  final String full;
+
+  /// 去掉噪音装饰后的紧凑串（保留版本标注，如 Live/钢琴）。
+  final String cleanFull;
+
+  /// 再去掉 UP 主名字后的核心串，用于包含/相似度判断。
+  final String core;
+
+  /// 目标标题切出的词，用于 `歌手《歌名》` / `歌名 - 歌手` 的命中。
+  final List<String> tokens;
+}
+
+const List<String> _languageVariants = <String>[
+  '粤语',
+  '国语',
+  '英文',
+  '英语',
+  '日语',
+  '日文',
+  '韩语',
+  '韩文',
+  '中文',
+];
+
+const List<String> _vocalVariants = <String>[
+  '女声',
+  '女版',
+  '男声',
+  '男版',
+  '童声',
+  '清唱',
+];
+
+final RegExp _variantLive = RegExp(
+  r'(?<![a-z0-9])(?:live|first\s*take)(?![a-z0-9])|现场|演唱会|演唱會|巡演',
+  caseSensitive: false,
+);
+
+final RegExp _variantRemix = RegExp(
+  r'(?<![a-z0-9])(?:dj|remix|remixed|bootleg|mashup|medley|mix|remake|edit)(?![a-z0-9])'
+  r'|串烧|组曲|电音|舞曲|慢摇|重制|重生版',
+  caseSensitive: false,
+);
+
+final RegExp _variantCover = RegExp(
+  r'(?<![a-z0-9])cover(?![a-z0-9])|翻唱|翻自|原唱|翻奏|改编',
+  caseSensitive: false,
+);
+
+final RegExp _variantInstrumental = RegExp(
+  r'(?<![a-z0-9])(?:inst|instrumental|off\s*vocal|offvocal|karaoke|acoustic|piano|guitar|violin|music\s*box|lullaby)(?![a-z0-9])'
+  r'|钢琴|小提琴|吉他|演奏|伴奏|纯音乐|消音|不插电|八音盒|助眠|催眠|治愈|轻音乐',
+  caseSensitive: false,
+);
+
+final RegExp _variantVocal = RegExp(
+  r'女声|女版|男声|男版|童声|清唱|(?<![a-z0-9])a\s*capp?ella(?![a-z0-9])',
+  caseSensitive: false,
+);
+
+final RegExp _variantFx = RegExp(
+  r'3d|8d|环绕|沉浸|(?<![a-z0-9])(?:slowed|reverb|sped\s*up|nightcore|reworked)(?![a-z0-9])',
+  caseSensitive: false,
+);
+
+final RegExp _variantShort = RegExp(
+  r'试听|片段|短版|(?<![a-z0-9])(?:short\s*ver|tv\s*size|tv\s*ver|cut|demo)(?![a-z0-9])',
+  caseSensitive: false,
+);
+
+final RegExp _genericVersion = RegExp(
+  r'版|(?<![a-z0-9])(?:ver\.?|version)(?![a-z0-9])',
+  caseSensitive: false,
+);
+
+const Set<String> _uploaderStopTokens = <String>{
+  'music',
+  'official',
+  'channel',
+  'mv',
+  'pv',
+  'video',
+  'bilibili',
+  '音乐',
+  '音乐站',
+  '音乐馆',
+  '搬运',
+  '搬运工',
+  '官方',
+  '频道',
+  '视频',
+  '歌单',
+  '电台',
+  '收藏',
+  '字幕',
+  '字幕组',
+  '中字',
+};
+
+final RegExp _noisyUploader = RegExp(
+  r'搬运|转载|收藏|歌单|电台|字幕|剪辑|混剪|视频|频道|音乐|官方|'
+  r'(?<![a-z])(?:live|mv|pv|official|channel|music)(?![a-z])',
+  caseSensitive: false,
+);
+
+final RegExp _uploaderChunk = RegExp(
+  r'[a-z0-9]+|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+',
+);
+
+List<String> _uploaderChunks(String uploader) {
+  final out = <String>[];
+  for (final match in _uploaderChunk.allMatches(uploader.toLowerCase())) {
+    final chunk = _normalizeCompact(match.group(0)!);
+    if (chunk.length < 2) continue;
+    if (_uploaderStopTokens.contains(chunk)) continue;
+    if (!out.contains(chunk)) out.add(chunk);
+  }
+  return out;
+}
+
+String _removeUploader(String title, String uploader) {
+  var working = title;
+  for (final chunk in _uploaderChunks(uploader)) {
+    final isAscii = RegExp(r'^[a-z0-9]+$').hasMatch(chunk);
+    final pattern = isAscii
+        ? RegExp(
+            '(?<![a-z0-9])${RegExp.escape(chunk)}(?![a-z0-9])',
+            caseSensitive: false,
+          )
+        : RegExp(RegExp.escape(chunk), caseSensitive: false);
+    working = working.replaceAll(pattern, ' ');
+  }
+  return working;
+}
+
+// 括号内命中这些词说明整块都是视频装饰信息，不是歌名/版本标注。
+const String _noiseContentSource =
+    r'4k|8k|1080|2160|720|60fps|fps|hdr|hi[-\s]?res|hires|flac|修复|高清|超清|无损|高音质|画质|'
+    r'动态歌词|歌词|字幕|中字|中译|中日|中英|双语|搬运|转载|收藏|完整版|纯享|蓝光|官方|'
+    r'bilibili|official|music\s*video|video|mv|pv|lyrics?';
+
+final RegExp _noiseContent = RegExp(_noiseContentSource, caseSensitive: false);
+
+final List<RegExp> _noiseBracketPatterns = <RegExp>[
+  RegExp(r'【([^【】]*)】'),
+  RegExp(r'\[([^\[\]]*)\]'),
+  RegExp(r'［([^［］]*)］'),
+  RegExp(r'\{([^{}]*)\}'),
+  RegExp(r'〈([^〈〉]*)〉'),
+  RegExp(r'<([^<>]*)>'),
+  RegExp(r'（([^（）]*)）'),
+  RegExp(r'\(([^()]*)\)'),
+];
+
+final RegExp _globalNoise = RegExp(
+  r'4k修复|8k修复|画质修复|高清修复|超清修复|动态歌词|歌词版|中文字幕|中英字幕|中日字幕|双语字幕|完整版|高清版|超清版|纯享版|'
+  r'官方\s*(?:mv|pv|视频)|官方版|'
+  r'(?<![a-z0-9])(?:4k|8k|1080p|2160p|720p|60fps|hdr|hi[-\s]?res|hires|flac|official(?:\s+music)?\s+video|music\s+video|mv|pv|lyrics?)(?![a-z0-9])',
+  caseSensitive: false,
+);
+
+final RegExp _spaceRun = RegExp(r'\s+');
+final RegExp _queryBrackets = RegExp(r'[【】\[\]［］（）()《》〈〉「」『』{}<>]');
+final RegExp _edgeSeparators = RegExp(
+  r'^[\s\-–—|｜/·・,，、:：]+|[\s\-–—|｜/·・,，、:：]+$',
+);
+
+/// 剥掉视频标题里的清晰度/字幕/歌词/官方MV 等装饰，保留《歌名》与
+/// 括号里的版本标注；用于搜索关键字与目标标题的核心比较。
+String _stripTitleNoise(String title) {
+  var working = title.trim();
+  for (var pass = 0; pass < 3; pass++) {
+    var changed = false;
+    for (final pattern in _noiseBracketPatterns) {
+      working = working.replaceAllMapped(pattern, (match) {
+        final content = match.group(1) ?? '';
+        if (_noiseContent.hasMatch(content)) {
+          changed = true;
+          return ' ';
+        }
+        return match.group(0)!;
+      });
+    }
+    if (!changed) break;
+  }
+  working = working.replaceAll(_globalNoise, ' ');
+  return working.replaceAll(_spaceRun, ' ').trim();
+}
+
+String _cleanQueryTitle(String title) {
+  var cleaned = _stripTitleNoise(title);
+  cleaned = cleaned.replaceAll(_queryBrackets, ' ');
+  cleaned = cleaned.replaceAll(_spaceRun, ' ').trim();
+  cleaned = cleaned.replaceAll(_edgeSeparators, '').trim();
+  return cleaned;
+}
+
+final List<RegExp> _titleBrackets = <RegExp>[
+  RegExp(r'《([^《》]*)》'),
+  RegExp(r'「([^「」]*)」'),
+  RegExp(r'『([^『』]*)』'),
+];
+
+final RegExp _tokenSeparator = RegExp(
+  r'[\s\-–—_/\\|｜·・,，、;；:：()（）\[\]【】{}《》〈〉「」『』<>]+',
+);
+
+List<String> _titleTokens(String raw) {
+  var cleaned = _stripTitleNoise(raw);
+  for (final pattern in _titleBrackets) {
+    cleaned = cleaned.replaceAllMapped(
+      pattern,
+      (match) => ' ${match.group(1) ?? ''} ',
+    );
+  }
+  final tokens = <String>[];
+  for (final part in cleaned.split(_tokenSeparator)) {
+    final normalized = _normalizeCompact(part);
+    if (normalized.isNotEmpty) tokens.add(normalized);
+  }
+  return tokens.toSet().toList(growable: false);
+}
+
+final RegExp _stripMetaBrackets = RegExp(
+  r'\([^)]*\)|（[^）]*）|\[[^\]]*\]|［[^］]*］|【[^】]*】|\{[^}]*\}|<[^>]*>|〈[^〉]*〉',
+);
+
+final RegExp _titleSuffix = RegExp(
+  r'\s*[-–—]\s*(?:from\b|live\b|remix\b|remake\b|ver\.?\b|version\b|tv\b|inst\b|instrumental\b|off\s*vocal\b).*$',
+  caseSensitive: false,
+);
+
+String _baseTitle(String raw) {
+  var working = raw.trim();
+  for (var i = 0; i < 3; i++) {
+    final next = working.replaceAll(_stripMetaBrackets, ' ');
+    if (next == working) break;
+    working = next;
+  }
+  working = working.replaceAll(_titleSuffix, '');
+  working = _stripTitleNoise(working);
+  final normalized = _normalizeCompact(working);
+  return normalized.isEmpty ? _normalizeCompact(raw) : normalized;
+}
+
+String _normalizeCompact(String input) {
+  final buffer = StringBuffer();
+  for (final rune in input.runes) {
+    var c = rune;
+    if (c == 0x3000) {
+      c = 0x20;
+    } else if (c >= 0xFF01 && c <= 0xFF5E) {
+      c -= 0xFEE0;
+    }
+    if (c >= 0x41 && c <= 0x5A) c += 0x20;
+    final keep =
+        (c >= 0x30 && c <= 0x39) ||
+        (c >= 0x61 && c <= 0x7A) ||
+        (c >= 0x00C0 && c <= 0x024F) ||
+        (c >= 0x0370 && c <= 0x052F) ||
+        (c >= 0x3040 && c <= 0x30FF) ||
+        (c >= 0x3400 && c <= 0x9FFF) ||
+        (c >= 0xAC00 && c <= 0xD7AF) ||
+        (c >= 0xF900 && c <= 0xFAFF);
+    if (keep) buffer.writeCharCode(c);
+  }
+  return buffer.toString();
+}
+
+double _bigramSimilarity(String a, String b) {
+  if (a == b) return 1;
+  if (a.isEmpty || b.isEmpty) return 0;
+  final bigrams = <String>{};
+  for (var i = 0; i < a.length - 1; i++) {
+    bigrams.add(a.substring(i, i + 2));
+  }
+  if (bigrams.isEmpty) return 0;
+  var overlap = 0;
+  for (var i = 0; i < b.length - 1; i++) {
+    if (bigrams.remove(b.substring(i, i + 2))) overlap++;
+  }
+  return 2.0 *
+      overlap /
+      (a.length + b.length - 2) *
+      (math.min(a.length, b.length) / math.max(a.length, b.length));
+}
+
+class _ScoredCandidate {
+  const _ScoredCandidate({
+    required this.key,
+    required this.song,
+    required this.score,
+    required this.order,
+  });
+
+  final String key;
+  final SongInfo song;
+  final double score;
+  final int order;
+}
+
+class _SuccessPick {
+  const _SuccessPick({
+    required this.sourceId,
+    required this.song,
+    required this.lyrics,
+    required this.score,
+  });
+
+  final String sourceId;
+  final SongInfo song;
+  final Lyrics lyrics;
+  final double score;
 }

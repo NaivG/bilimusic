@@ -612,10 +612,10 @@ packages:
     description:
       path: "."
       ref: HEAD
-      resolved-ref: "9b10f5eb78e37f0438a06b8d87776064a7778f41"
+      resolved-ref: fce0038ef8f811544c7d358d5a789976de677bec
       url: "https://github.com/NaivG/lyrics_now.git"
     source: git
-    version: "0.3.1"
+    version: "0.4.1"
   matcher:
     dependency: transitive
     description:
