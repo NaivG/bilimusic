@@ -115,7 +115,7 @@ class SquareDetailPage extends ConsumerWidget {
           Positioned.fill(
             child: NowPlayingPlaylistSwitcher(
               showPlaylist: showPlaylist,
-              panel: _buildPlaylistView(),
+              panel: _buildPlaylistView(context),
               child: lyricsOnly
                   ? _buildLyricsContent(context)
                   : SafeArea(
@@ -475,14 +475,18 @@ class SquareDetailPage extends ConsumerWidget {
     );
   }
 
-  /// 当前播放列表：只替换内容区，AppBar 与背景保持原样。
+  /// 当前播放列表：替换 AppBar 以下的整块内容区，AppBar 与背景保持原样。
   /// 进入 / 退出由 [NowPlayingPlaylistSwitcher] 做卷轴展开与收回。
-  Widget _buildPlaylistView() {
-    return NowPlayingPlaylistPanel(
-      onClose: onClosePlaylist ?? onPlaylist ?? () {},
-      safeTop: true,
-      safeLeft: true,
-      topInset: 48,
+  Widget _buildPlaylistView(BuildContext context) {
+    final appBarHeight = MediaQuery.paddingOf(context).top + 48;
+    return Padding(
+      padding: EdgeInsets.only(top: appBarHeight),
+      child: NowPlayingPlaylistPanel(
+        onClose: onClosePlaylist ?? onPlaylist ?? () {},
+        safeTop: false,
+        safeLeft: true,
+        safeBottom: false,
+      ),
     );
   }
 

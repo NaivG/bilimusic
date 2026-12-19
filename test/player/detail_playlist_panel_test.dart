@@ -12,6 +12,7 @@ import 'package:bilimusic/features/player/logic/dual_audio_service.dart';
 import 'package:bilimusic/features/player/models/player_state.dart';
 import 'package:bilimusic/features/player/now_playing/album_section.dart';
 import 'package:bilimusic/features/player/now_playing/landscape_detail_page.dart';
+import 'package:bilimusic/features/player/now_playing/now_playing_action_bar.dart';
 import 'package:bilimusic/features/player/now_playing/now_playing_playlist_panel.dart';
 import 'package:bilimusic/features/player/now_playing/portrait_detail_page.dart';
 import 'package:bilimusic/features/player/now_playing/square_detail_page.dart';
@@ -402,7 +403,7 @@ void main() {
     expect(find.text('选择歌词来源后显示歌词'), findsOneWidget);
   });
 
-  testWidgets('竖屏详情页：播放列表只替换内容区，保留 AppBar，不渲染专辑与歌词', (tester) async {
+  testWidgets('竖屏详情页：播放列表替换 AppBar 以下整块内容区（含底部操作条）', (tester) async {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(400, 700);
     addTearDown(tester.view.reset);
@@ -461,9 +462,10 @@ void main() {
     expect(find.byType(NowPlayingPlaylistPanel), findsOneWidget);
     expect(find.byType(AlbumSection), findsNothing);
     expect(find.byType(LyricSection), findsNothing);
-    // AppBar 与底部操作条仍在，只有中间内容被替换。
+    // AppBar 仍在；底部操作条也属于被替换的内容区。
     expect(find.byIcon(Icons.more_horiz), findsOneWidget);
-    expect(find.byIcon(Icons.timer_outlined), findsOneWidget);
+    expect(find.byType(NowPlayingActionBar), findsNothing);
+    expect(find.byIcon(Icons.timer_outlined), findsNothing);
     expect(
       find.descendant(
         of: find.byType(NowPlayingPlaylistPanel),
@@ -473,10 +475,10 @@ void main() {
     );
     final panelRect = tester.getRect(find.byType(NowPlayingPlaylistPanel));
     expect(panelRect.left, closeTo(0, 0.01));
-    expect(panelRect.top, closeTo(0, 0.01));
+    expect(panelRect.top, closeTo(kToolbarHeight, 0.01));
     expect(panelRect.right, closeTo(400, 0.01));
-    expect(panelRect.bottom, lessThan(700));
-    // 标题让出 AppBar 高度，不与顶部按钮重叠。
+    expect(panelRect.bottom, closeTo(700, 0.01));
+    // 标题紧跟在 AppBar 下面，不与顶部按钮重叠。
     expect(
       tester.getRect(find.text('当前播放列表')).top,
       greaterThanOrEqualTo(kToolbarHeight),
@@ -492,9 +494,12 @@ void main() {
     expect(find.byType(NowPlayingPlaylistPanel), findsNothing);
     expect(find.byType(LyricSection), findsOneWidget);
     expect(find.text('选择歌词来源后显示歌词'), findsOneWidget);
+    // 底部操作条随原内容一起回来。
+    expect(find.byType(NowPlayingActionBar), findsOneWidget);
+    expect(find.byIcon(Icons.timer_outlined), findsOneWidget);
   });
 
-  testWidgets('方屏详情页：播放列表只替换内容区，保留 AppBar（优先于歌词视图）', (tester) async {
+  testWidgets('方屏详情页：播放列表替换 AppBar 以下整块内容区（优先于歌词视图）', (tester) async {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(300, 300);
     addTearDown(tester.view.reset);
@@ -545,8 +550,9 @@ void main() {
 
     expect(find.byType(NowPlayingPlaylistPanel), findsOneWidget);
     expect(find.byType(LyricSection), findsNothing);
-    // AppBar 保留，面板透明复用背景。
+    // AppBar 保留，面板透明复用背景；底部播放按钮也属于被替换的内容区。
     expect(find.byIcon(Icons.more_horiz), findsOneWidget);
+    expect(find.byIcon(Icons.skip_next_rounded), findsNothing);
     expect(
       find.descendant(
         of: find.byType(NowPlayingPlaylistPanel),
@@ -556,10 +562,10 @@ void main() {
     );
     final panelRect = tester.getRect(find.byType(NowPlayingPlaylistPanel));
     expect(panelRect.left, closeTo(0, 0.01));
-    expect(panelRect.top, closeTo(0, 0.01));
+    expect(panelRect.top, closeTo(48, 0.01));
     expect(panelRect.right, closeTo(300, 0.01));
     expect(panelRect.bottom, closeTo(300, 0.01));
-    // 标题让出 AppBar（48）高度。
+    // 标题紧跟在 AppBar（48）下面。
     expect(tester.getRect(find.text('当前播放列表')).top, greaterThanOrEqualTo(48));
     expect(tester.takeException(), isNull);
 

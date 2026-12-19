@@ -33,23 +33,19 @@ class NowPlayingPlaylistPanel extends ConsumerStatefulWidget {
     this.safeTop = true,
     this.safeLeft = false,
     this.safeBottom = true,
-    this.topInset = 0,
   });
 
   /// 关闭面板（横屏回到歌词区，竖屏 / 方屏回到播放页）。
   final VoidCallback onClose;
 
-  /// 内容是否让出顶部安全区（竖屏 / 方屏 / 横屏均位于页面顶层时 true）。
+  /// 内容是否让出顶部安全区（面板已放在 AppBar 下方时传 false）。
   final bool safeTop;
 
   /// 内容是否让出左侧安全区。
   final bool safeLeft;
 
-  /// 内容是否让出底部安全区（竖屏底部操作条已处理安全区时传 false）。
+  /// 内容是否让出底部安全区（面板铺到屏幕底边时传 false）。
   final bool safeBottom;
-
-  /// 内容是否还要为保留的 AppBar 让出工具栏高度。
-  final double topInset;
 
   @override
   ConsumerState<NowPlayingPlaylistPanel> createState() =>
@@ -194,73 +190,70 @@ class _NowPlayingPlaylistPanelState
       bottom: widget.safeBottom,
       left: widget.safeLeft,
       right: true,
-      child: Padding(
-        padding: EdgeInsets.only(top: widget.topInset),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final metrics = _PanelMetrics.resolve(
-              constraints.maxWidth,
-              constraints.maxHeight,
-            );
-            _metrics = metrics;
-            return Column(
-              children: [
-                _PanelReveal(
-                  animation: _enterController,
-                  begin: 0,
-                  end: 0.42,
-                  rise: 10,
-                  reduceMotion: _reduceMotion,
-                  child: _buildHeader(playlist, total, metrics, colors, type),
-                ),
-                _PanelReveal(
-                  animation: _enterController,
-                  begin: 0,
-                  end: 0.42,
-                  rise: 0,
-                  reduceMotion: _reduceMotion,
-                  child: _buildDivider(),
-                ),
-                Expanded(
-                  child: playlist.isEmpty
-                      ? _PanelReveal(
-                          animation: _enterController,
-                          begin: 0.12,
-                          end: 0.78,
-                          reduceMotion: _reduceMotion,
-                          child: _buildEmpty(metrics, colors, type),
-                        )
-                      : _buildList(
-                          context,
-                          playlist,
-                          itemKeys,
-                          currentIndex,
-                          isPlaying,
-                          metrics,
-                          colors,
-                          type,
-                        ),
-                ),
-                _PanelReveal(
-                  animation: _enterController,
-                  begin: 0.42,
-                  end: 0.95,
-                  rise: 0,
-                  reduceMotion: _reduceMotion,
-                  child: _buildDivider(),
-                ),
-                _PanelReveal(
-                  animation: _enterController,
-                  begin: 0.48,
-                  end: 1,
-                  rise: 10,
-                  reduceMotion: _reduceMotion,
-                  child: _buildFooter(context, playlist, metrics, colors, type),
-                ),
-              ],
-            );
-          },
-        ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final metrics = _PanelMetrics.resolve(
+            constraints.maxWidth,
+            constraints.maxHeight,
+          );
+          _metrics = metrics;
+          return Column(
+            children: [
+              _PanelReveal(
+                animation: _enterController,
+                begin: 0,
+                end: 0.42,
+                rise: 10,
+                reduceMotion: _reduceMotion,
+                child: _buildHeader(playlist, total, metrics, colors, type),
+              ),
+              _PanelReveal(
+                animation: _enterController,
+                begin: 0,
+                end: 0.42,
+                rise: 0,
+                reduceMotion: _reduceMotion,
+                child: _buildDivider(),
+              ),
+              Expanded(
+                child: playlist.isEmpty
+                    ? _PanelReveal(
+                        animation: _enterController,
+                        begin: 0.12,
+                        end: 0.78,
+                        reduceMotion: _reduceMotion,
+                        child: _buildEmpty(metrics, colors, type),
+                      )
+                    : _buildList(
+                        context,
+                        playlist,
+                        itemKeys,
+                        currentIndex,
+                        isPlaying,
+                        metrics,
+                        colors,
+                        type,
+                      ),
+              ),
+              _PanelReveal(
+                animation: _enterController,
+                begin: 0.42,
+                end: 0.95,
+                rise: 0,
+                reduceMotion: _reduceMotion,
+                child: _buildDivider(),
+              ),
+              _PanelReveal(
+                animation: _enterController,
+                begin: 0.48,
+                end: 1,
+                rise: 10,
+                reduceMotion: _reduceMotion,
+                child: _buildFooter(context, playlist, metrics, colors, type),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

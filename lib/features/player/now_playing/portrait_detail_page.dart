@@ -175,32 +175,35 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
       body: Stack(
         children: [
           Positioned.fill(child: _buildBackground(context, fluid)),
-          Column(
-            children: [
-              Expanded(
-                child: NowPlayingPlaylistSwitcher(
-                  showPlaylist: widget.showPlaylist,
-                  panel: _buildPlaylistView(),
-                  child: _buildContentStack(),
-                ),
+          Positioned.fill(
+            child: NowPlayingPlaylistSwitcher(
+              showPlaylist: widget.showPlaylist,
+              panel: _buildPlaylistView(context),
+              child: Column(
+                children: [
+                  Expanded(child: _buildContentStack()),
+                  _buildActionBar(),
+                ],
               ),
-              _buildActionBar(),
-            ],
+            ),
           ),
         ],
       ),
     );
   }
 
-  /// 当前播放列表：只替换内容区，AppBar / 底部操作条与背景保持原样。
+  /// 当前播放列表：替换 AppBar 以下的整块内容区（含底部操作条）。
   /// 进入 / 退出由 [NowPlayingPlaylistSwitcher] 做卷轴展开与收回。
-  Widget _buildPlaylistView() {
-    return NowPlayingPlaylistPanel(
-      onClose: widget.onClosePlaylist ?? widget.onPlaylist,
-      safeTop: true,
-      safeLeft: true,
-      safeBottom: false,
-      topInset: kToolbarHeight,
+  Widget _buildPlaylistView(BuildContext context) {
+    final appBarHeight = MediaQuery.paddingOf(context).top + kToolbarHeight;
+    return Padding(
+      padding: EdgeInsets.only(top: appBarHeight),
+      child: NowPlayingPlaylistPanel(
+        onClose: widget.onClosePlaylist ?? widget.onPlaylist,
+        safeTop: false,
+        safeLeft: true,
+        safeBottom: false,
+      ),
     );
   }
 
