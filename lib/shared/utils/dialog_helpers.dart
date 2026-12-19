@@ -1,7 +1,12 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import 'package:bilimusic/shared/motion/bm_overlay_routes.dart';
+import 'package:bilimusic/shared/motion/motion_scope.dart';
 import 'package:bilimusic/shared/ui/menu/bm_menu_row.dart';
+import 'package:bilimusic/shared/ui/menu/bm_menu_surface.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_overlays.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
@@ -59,6 +64,99 @@ void showOptionsSheet(
       ),
     ),
   );
+}
+
+/// 弹出菜单 —— 锚定在 [anchorContext] 所在控件下方（下方空间
+/// 不足时翻到上方），面板右缘与锚点右缘对齐。
+///
+/// 与 [showOptionsSheet] 共用 [SheetAction] 列表和 [BmMenuRow] 行样式，但面板走
+/// [BmMenuSurface]，宽 [width]、最高 [maxHeightFactor]（再封顶
+/// [BmTokens.selectMenuMaxHeight]），超出后内部滚动。
+Future<void> showOptionsMenu(
+  BuildContext anchorContext, {
+  required List<SheetAction> actions,
+  double width = BmTokens.selectMenuWidth,
+  double maxHeightFactor = 0.9,
+}) async {
+  final media = MediaQuery.of(anchorContext);
+  final anchorRect = _optionsAnchorRectOf(anchorContext, media.size);
+  final estimatedHeight =
+      actions.length * BmTokens.touchScreen + BmTokens.menuInset * 2;
+  final opensUp = _prefersOpenUp(
+    media: media,
+    anchor: anchorRect,
+    estimatedHeight: estimatedHeight,
+    maxHeightFactor: maxHeightFactor,
+  );
+  await Navigator.of(anchorContext).push<void>(
+    BmSelectMenuRoute<void>(
+      anchorRect: anchorRect,
+      opensUp: opensUp,
+      width: width,
+      maxHeightFactor: maxHeightFactor,
+      theme: Theme.of(anchorContext),
+      barrierLabel: MaterialLocalizations.of(anchorContext)
+          .modalBarrierDismissLabel,
+      reduceMotion: reduceMotionOf(anchorContext),
+      builder: (menuContext) => _OptionsMenu(actions: actions),
+    ),
+  );
+}
+
+/// 弹出菜单面板：每行按浮层内边距缩进，沿用底部操作单的操作行。
+class _OptionsMenu extends StatelessWidget {
+  const _OptionsMenu({required this.actions});
+
+  final List<SheetAction> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    return BmMenuSurface(
+      child: SingleChildScrollView(
+        primary: false,
+        physics: const BouncingScrollPhysics(),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final action in actions)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: BmTokens.menuInset,
+                ),
+                child: _actionRow(context, action, dense: false),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Rect _optionsAnchorRectOf(BuildContext context, Size screen) {
+  final object = context.findRenderObject();
+  if (object is RenderBox && object.hasSize) {
+    return object.localToGlobal(Offset.zero) & object.size;
+  }
+  return Rect.fromLTWH(screen.width / 2, screen.height / 2, 0, 0);
+}
+
+bool _prefersOpenUp({
+  required MediaQueryData media,
+  required Rect anchor,
+  required double estimatedHeight,
+  required double maxHeightFactor,
+}) {
+  final gap = BmTokens.s1;
+  final safeTop = media.padding.top;
+  final safeBottom = media.size.height - media.padding.bottom;
+  final cap = math.min(
+    media.size.height * maxHeightFactor,
+    BmTokens.selectMenuMaxHeight,
+  );
+  final height = math.min(estimatedHeight, cap);
+  final below = safeBottom - anchor.bottom - gap;
+  final above = anchor.top - gap - safeTop;
+  return height > below && above > below;
 }
 
 /// 一条操作：带 [SheetAction.labelListenable] 时跟随其刷新文案。

@@ -249,20 +249,22 @@ class LandscapeDetailPage extends ConsumerWidget {
                 ),
               ),
               const Spacer(),
-              IconButton(
-                icon: Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.3),
-                    shape: BoxShape.circle,
+              Builder(
+                builder: (anchorContext) => IconButton(
+                  icon: Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.3),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.more_horiz,
+                      color: Colors.white,
+                      size: 20,
+                    ),
                   ),
-                  child: const Icon(
-                    Icons.more_horiz,
-                    color: Colors.white,
-                    size: 20,
-                  ),
+                  onPressed: () => _showOptionsMenu(anchorContext, ref),
                 ),
-                onPressed: () => _showOptionsSheet(context, ref),
               ),
             ],
           ),
@@ -271,10 +273,10 @@ class LandscapeDetailPage extends ConsumerWidget {
     );
   }
 
-  void _showOptionsSheet(BuildContext context, WidgetRef ref) {
+  void _showOptionsMenu(BuildContext anchorContext, WidgetRef ref) {
     final longAudio = isLongAudioDuration(duration ?? music.duration);
-    showOptionsSheet(
-      context,
+    showOptionsMenu(
+      anchorContext,
       actions: [
         SheetAction(
           icon: isFavorite ? Icons.favorite : Icons.favorite_border,
@@ -290,26 +292,27 @@ class LandscapeDetailPage extends ConsumerWidget {
             onTap: () => openOriginalPage(music),
           ),
         syncPanelSheetAction(
-          context,
+          anchorContext,
           onlinePeers: ref.read(connectedPeersProvider).length,
         ),
         SheetAction(
           icon: Icons.timer_outlined,
           // 实时文案：倒计时进行中随剩余时间刷新。
           labelListenable: ref.read(sleepTimerServiceProvider).menuLabel,
-          onTap: () => showSleepTimerSheet(context),
+          onTap: () => showSleepTimerSheet(anchorContext),
         ),
         if (longAudio)
           SheetAction(
             icon: Icons.bookmarks_outlined,
             iconColor: BmColors.markerGold,
             label: '标记管理',
-            onTap: () => showLongAudioBookmarkManager(context, onSeek: onSeek),
+            onTap: () =>
+                showLongAudioBookmarkManager(anchorContext, onSeek: onSeek),
           ),
         SheetAction(
           icon: Icons.info_outline,
           label: '歌曲信息',
-          onTap: () => _showSongInfo(context),
+          onTap: () => _showSongInfo(anchorContext),
         ),
       ],
     );
