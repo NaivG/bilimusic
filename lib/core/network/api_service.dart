@@ -682,33 +682,114 @@ class ApiService {
     }
   }
 
-  /// 获取指定用户收藏的收藏夹（分页）。
+  /// 获取指定用户收藏的收藏夹与追的合集（自动翻页）。
+  ///
+  /// `platform=web` 时返回的列表同时包含普通收藏夹（`type=11`）和视频合集
+  /// （`type=21`），合集需要走 [fetchSeasonResources] 获取内容。
   Future<List<BiliFavFolder>> fetchCollectedFolders(
     int upMid, {
+    int pageSize = 20,
+  }) async {
+    const maxPages = 50;
+    final all = <BiliFavFolder>[];
+    var page = 1;
+
+    while (page <= maxPages) {
+      try {
+        final data = await _client.get(
+          '/x/v3/fav/folder/collected/list',
+          query: {
+            'up_mid': '$upMid',
+            'ps': '$pageSize',
+            'pn': '$page',
+            'platform': 'web',
+          },
+        );
+        final map = data is Map<String, dynamic> ? data : const {};
+        final list = map['list'];
+        if (list is! List) break;
+
+        final items = list
+            .whereType<Map>()
+            .map((e) => BiliFavFolder.fromCollectedList(_stringKeys(e)))
+            .toList();
+        all.addAll(items);
+
+        final count = map['count'] is int ? map['count'] as int : 0;
+        final reachedEnd = count > 0
+            ? all.length >= count
+            : items.length < pageSize;
+        if (items.isEmpty || reachedEnd) break;
+        page++;
+      } on BiliException catch (e) {
+        debugPrint('[FavAPI] fetchCollectedFolders: $e');
+        break;
+      }
+    }
+    return all;
+  }
+
+  /// 获取「追的合集」（视频合集 / UGC 合集）的内容列表（分页）。
+  ///
+  /// 合集在 `collected/list` 里的 `id` 是 season_id，与收藏夹 media_id
+  /// 并不是同一套编号。
+  Future<FavResourcePage> fetchSeasonResources(
+    int seasonId, {
+    required int mid,
     int page = 1,
     int pageSize = 20,
   }) async {
     try {
-      final data = await _client.get(
-        '/x/v3/fav/folder/collected/list',
+      final raw = await _client.getJson(
+        '/x/polymer/web-space/seasons_archives_list',
         query: {
-          'up_mid': '$upMid',
-          'ps': '$pageSize',
-          'pn': '$page',
-          'platform': 'web',
+          'mid': '$mid',
+          'season_id': '$seasonId',
+          'page_num': '$page',
+          'page_size': '$pageSize',
         },
       );
-      final list = (data as Map<String, dynamic>?)?['list'];
-      if (list is List) {
-        return list
-            .whereType<Map>()
-            .map((e) => BiliFavFolder.fromCollectedList(_stringKeys(e)))
-            .toList();
-      }
-      return const [];
+      final data = raw['data'];
+      if (data is! Map) return FavResourcePage.empty();
+      final meta = data['meta'] is Map ? data['meta'] as Map : const {};
+      final pageInfo = data['page'] is Map ? data['page'] as Map : const {};
+      final archives = data['archives'] is List
+          ? data['archives'] as List
+          : const [];
+
+      final total = meta['total'] is int
+          ? meta['total'] as int
+          : (pageInfo['total'] is int ? pageInfo['total'] as int : 0);
+      final pageNum = pageInfo['page_num'] is int
+          ? pageInfo['page_num'] as int
+          : page;
+      final resolvedPageSize = pageInfo['page_size'] is int
+          ? pageInfo['page_size'] as int
+          : pageSize;
+      final resolvedMid = meta['mid'] is int ? meta['mid'] as int : mid;
+      final resources = archives
+          .whereType<Map>()
+          .map(
+            (e) => FavResource.fromSeasonArchive(
+              _stringKeys(e),
+              upperMid: resolvedMid,
+            ),
+          )
+          .toList();
+      final hasMore = total > 0
+          ? pageNum * resolvedPageSize < total
+          : archives.length >= resolvedPageSize;
+
+      return FavResourcePage(
+        resources: resources,
+        hasMore: hasMore,
+        title: meta['name']?.toString() ?? meta['title']?.toString() ?? '',
+        cover: meta['cover']?.toString() ?? '',
+        mediaCount: total,
+      );
     } on BiliException catch (e) {
-      debugPrint('[FavAPI] fetchCollectedFolders: $e');
-      return const [];
+      debugPrint('[FavAPI] fetchSeasonResources: $e');
+      return FavResourcePage.empty();
     }
   }
 

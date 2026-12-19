@@ -62,6 +62,24 @@ class FavSyncManager extends ChangeNotifier {
     return findRecord(folderMediaId) != null;
   }
 
+  /// 结合收藏夹内容类型查找导入记录。
+  FavImportRecord? findRecordForFolder(BiliFavFolder folder) {
+    final record = findRecord(folder.mediaId);
+    if (record == null) return null;
+    if (folder.isSeason &&
+        !record.isSeason &&
+        record.importedCount == 0 &&
+        record.failedCount == 0) {
+      return null;
+    }
+    return record;
+  }
+
+  /// 判断收藏夹（含合集）是否已导入
+  bool isFolderImported(BiliFavFolder folder) {
+    return findRecordForFolder(folder) != null;
+  }
+
   // ==================== 初始化 ====================
 
   /// 初始化：从持久化存储恢复导入记录
@@ -188,16 +206,20 @@ class FavSyncManager extends ChangeNotifier {
   }) async {
     // 1. 创建本地歌单
     final playlistName = folder.title;
+    final sourceLabel = folder.isSeason
+        ? '追的合集'
+        : folder.folderType == BiliFavFolderType.created
+        ? '创建的'
+        : '收藏的';
     final playlist = await _playlistService.createPlaylist(
       name: playlistName,
       source: PlaylistSource.imported,
-      description:
-          '从 Bilibili 收藏夹导入 · ${folder.folderType == BiliFavFolderType.created ? "创建的" : "收藏的"}',
+      description: '从 Bilibili 收藏夹导入 · $sourceLabel',
     );
 
     // 2. 拉取收藏夹所有资源并导入
     final result = await _collectAndImportSongs(
-      folder.mediaId,
+      folder,
       playlist.id,
       playlistName: playlistName,
       onProgress: onProgress,
@@ -208,6 +230,9 @@ class FavSyncManager extends ChangeNotifier {
       folderMediaId: folder.mediaId,
       folderTitle: folder.title,
       playlistId: playlist.id,
+      folderMid: folder.mid,
+      upperName: folder.upperName,
+      isSeason: folder.isSeason,
       lastImportedAt: DateTime.now(),
       importedCount: result.successCount,
       failedCount: result.failedCount,
@@ -227,14 +252,14 @@ class FavSyncManager extends ChangeNotifier {
     void Function(int processed, int total, int failed)? onProgress,
   }) async {
     final result = await _collectAndImportSongs(
-      folder.mediaId,
+      folder,
       playlistId,
       playlistName: folder.title,
       onProgress: onProgress,
     );
 
     // 更新记录
-    _updateRecordAfterImport(folder.mediaId, folder.title, playlistId, result);
+    _updateRecordAfterImport(folder, playlistId, result);
 
     return result;
   }
@@ -292,8 +317,19 @@ class FavSyncManager extends ChangeNotifier {
         await _playlistService.loadPlaylistSongs(record.playlistId),
       );
 
+      final folder = BiliFavFolder(
+        mediaId: record.folderMediaId,
+        fid: 0,
+        mid: record.folderMid,
+        title: record.folderTitle,
+        upperName: record.upperName,
+        folderType: BiliFavFolderType.collected,
+        type: record.isSeason
+            ? BiliFavFolder.typeSeason
+            : BiliFavFolder.typeFolder,
+      );
       final result = await _collectAndImportSongs(
-        record.folderMediaId,
+        folder,
         record.playlistId,
         playlistName: record.folderTitle,
         onProgress: (processed, total, failed) {
@@ -301,12 +337,7 @@ class FavSyncManager extends ChangeNotifier {
         },
       );
 
-      _updateRecordAfterImport(
-        record.folderMediaId,
-        record.folderTitle,
-        record.playlistId,
-        result,
-      );
+      _updateRecordAfterImport(folder, record.playlistId, result);
 
       totalSuccess += result.successCount;
       totalFailed += result.failedCount;
@@ -340,7 +371,7 @@ class FavSyncManager extends ChangeNotifier {
   /// 新曲目会插到歌单最前（见 [PlaylistService.addSongsToPlaylist]），所以
   /// 这里先跨页收齐再一次性写入：分页逐页写会让第 2 页排到第 1 页前面。
   Future<ImportResult> _collectAndImportSongs(
-    int mediaId,
+    BiliFavFolder folder,
     String playlistId, {
     String playlistName = '',
     void Function(int processed, int total, int failed)? onProgress,
@@ -352,20 +383,29 @@ class FavSyncManager extends ChangeNotifier {
     final collected = <Music>[];
 
     while (true) {
-      final resourcePage = await _api.fetchFolderResources(
-        mediaId,
-        page: page,
-        pageSize: 20,
-      );
+      final resourcePage = folder.isSeason
+          ? await _api.fetchSeasonResources(
+              folder.mediaId,
+              mid: folder.mid,
+              page: page,
+              pageSize: 20,
+            )
+          : await _api.fetchFolderResources(
+              folder.mediaId,
+              page: page,
+              pageSize: 20,
+            );
 
       if (totalEstimated == 0) {
-        totalEstimated = resourcePage.mediaCount;
+        totalEstimated = resourcePage.mediaCount > 0
+            ? resourcePage.mediaCount
+            : folder.mediaCount;
       }
 
       // 转换资源为 Music 对象
       for (final resource in resourcePage.resources) {
         if (resource.isPlayable) {
-          collected.add(_resourceToMusic(resource, playlistName));
+          collected.add(_resourceToMusic(resource, playlistName, folder));
           successCount++;
         } else {
           failedCount++;
@@ -374,7 +414,8 @@ class FavSyncManager extends ChangeNotifier {
 
       onProgress?.call(successCount + failedCount, totalEstimated, failedCount);
 
-      if (!resourcePage.hasMore) break;
+      // 空页却声称还有下一页时立即停下，避免接口异常导致死循环。
+      if (resourcePage.resources.isEmpty || !resourcePage.hasMore) break;
       page++;
     }
 
@@ -387,13 +428,21 @@ class FavSyncManager extends ChangeNotifier {
   }
 
   /// 将 FavResource 转换为 Music
-  Music _resourceToMusic(FavResource resource, String albumName) {
+  Music _resourceToMusic(
+    FavResource resource,
+    String albumName,
+    BiliFavFolder folder,
+  ) {
+    final artistMid = resource.upperMid != 0 ? resource.upperMid : folder.mid;
+    final artistName = resource.upperName.isNotEmpty
+        ? resource.upperName
+        : folder.upperName;
     return Music(
       id: resource.bvid,
       title: resource.title,
       artist: Artist(
-        mid: resource.upperMid,
-        name: resource.upperName,
+        mid: artistMid,
+        name: artistName,
         face: resource.upperFace,
       ),
       album: albumName,
@@ -405,14 +454,17 @@ class FavSyncManager extends ChangeNotifier {
 
   /// 更新导入记录
   void _updateRecordAfterImport(
-    int folderMediaId,
-    String folderTitle,
+    BiliFavFolder folder,
     String playlistId,
     ImportResult result,
   ) {
-    final index = _records.indexWhere((r) => r.folderMediaId == folderMediaId);
+    final index = _records.indexWhere((r) => r.folderMediaId == folder.mediaId);
     if (index != -1) {
       _records[index] = _records[index].copyWith(
+        folderTitle: folder.title,
+        folderMid: folder.mid,
+        upperName: folder.upperName,
+        isSeason: folder.isSeason,
         lastImportedAt: DateTime.now(),
         importedCount: result.successCount,
         failedCount: result.failedCount,
@@ -421,9 +473,12 @@ class FavSyncManager extends ChangeNotifier {
     } else {
       _records.add(
         FavImportRecord(
-          folderMediaId: folderMediaId,
-          folderTitle: folderTitle,
+          folderMediaId: folder.mediaId,
+          folderTitle: folder.title,
           playlistId: playlistId,
+          folderMid: folder.mid,
+          upperName: folder.upperName,
+          isSeason: folder.isSeason,
           lastImportedAt: DateTime.now(),
           importedCount: result.successCount,
           failedCount: result.failedCount,

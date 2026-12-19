@@ -130,7 +130,7 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
     int totalFailed = 0;
 
     for (final folder in folders) {
-      if (_syncManager.isImported(folder.mediaId)) {
+      if (_syncManager.isFolderImported(folder)) {
         continue; // 已导入的跳过
       }
 
@@ -169,7 +169,7 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
   }
 
   Future<void> _importSingle(BiliFavFolder folder) async {
-    if (_syncManager.isImported(folder.mediaId)) {
+    if (_syncManager.isFolderImported(folder)) {
       _showAlreadyImportedSnackbar(folder);
       return;
     }
@@ -194,7 +194,7 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
   }
 
   void _showAlreadyImportedSnackbar(BiliFavFolder folder) {
-    final record = _syncManager.findRecord(folder.mediaId);
+    final record = _syncManager.findRecordForFolder(folder);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -366,7 +366,7 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
 
   Widget _buildFolderTile(BiliFavFolder folder) {
     final isSel = _selectedMediaIds.contains(folder.mediaId);
-    final record = _syncManager.findRecord(folder.mediaId);
+    final record = _syncManager.findRecordForFolder(folder);
     final isImported = record != null;
 
     return Card(

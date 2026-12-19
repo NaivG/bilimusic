@@ -93,4 +93,25 @@ class FavResource {
       attr: json['attr'] is int ? json['attr'] as int : 0,
     );
   }
+
+  /// 从视频合集接口 `/x/polymer/web-space/seasons_archives_list` 的
+  /// `archives[]` 条目构造。
+  ///
+  /// 合集条目没有 `upper` 字段，UP 主 mid 由合集元数据传入，昵称由调用方
+  /// 用合集/收藏夹元数据兜底。
+  factory FavResource.fromSeasonArchive(
+    Map<String, dynamic> json, {
+    int upperMid = 0,
+  }) {
+    return FavResource(
+      id: json['aid'] is int ? json['aid'] as int : 0,
+      type: 2,
+      title: TitleMetaFilter.maybeClean(json['title']?.toString() ?? ''),
+      cover: json['pic']?.toString() ?? '',
+      duration: json['duration'] is int ? json['duration'] as int : 0,
+      bvid: json['bvid']?.toString() ?? '',
+      upperMid: upperMid,
+      attr: json['state'] is int ? json['state'] as int : 0,
+    );
+  }
 }
