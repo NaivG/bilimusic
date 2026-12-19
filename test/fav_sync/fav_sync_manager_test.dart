@@ -158,6 +158,8 @@ void main() {
     final oldPlaylistId = manager.records.single.playlistId;
     await playlistService.deletePlaylist(oldPlaylistId);
 
+    expect(manager.isImported(folder.mediaId), isFalse);
+
     api.resourcesByFolder[folder.mediaId] = [resource('BV1'), resource('BV2')];
     await Future<void>.delayed(const Duration(milliseconds: 5));
     await manager.syncSingleFolder(folder);
@@ -170,7 +172,37 @@ void main() {
     expect(await playlistService.loadPlaylistSongs(rebuilt.id), hasLength(2));
   });
 
+  test('删除本地歌单后导入记录清理，可以重新导入全部歌曲', () async {
+    api.resourcesByFolder[folder.mediaId] = [resource('BV1'), resource('BV2')];
+    await manager.importFolderAsNewPlaylist(folder);
+    final oldPlaylistId = manager.records.single.playlistId;
+
+    await playlistService.deletePlaylist(oldPlaylistId);
+
+    expect(manager.findRecord(folder.mediaId), isNull);
+    expect(manager.isImported(folder.mediaId), isFalse);
+    expect(manager.records, isEmpty);
+
+    api.resourcesByFolder[folder.mediaId] = [resource('BV1'), resource('BV2')];
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final result = await manager.importFolderAsNewPlaylist(folder);
+
+    expect(result.successCount, 2);
+    expect(result.failedCount, 0);
+    expect(importedPlaylists(), hasLength(1));
+    final rebuilt = importedPlaylists().single;
+    expect(rebuilt.id, isNot(oldPlaylistId));
+    expect(manager.records, hasLength(1));
+    expect(manager.records.single.playlistId, rebuilt.id);
+    expect(manager.isImported(folder.mediaId), isTrue);
+    expect(await playlistService.loadPlaylistSongs(rebuilt.id), hasLength(2));
+  });
+
   test('初始化时按收藏夹去重历史记录，保留最近一次导入', () async {
+    final livePlaylist = await playlistService.createPlaylist(
+      name: '最新导入的歌单',
+      source: PlaylistSource.imported,
+    );
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       FavSyncManager.prefsKey,
@@ -178,7 +210,7 @@ void main() {
         for (final entry in [
           ('playlist_old', 1000),
           ('playlist_mid', 2000),
-          ('playlist_new', 3000),
+          (livePlaylist.id, 3000),
         ])
           FavImportRecord(
             folderMediaId: folder.mediaId,
@@ -195,11 +227,44 @@ void main() {
     await restored.initialize();
 
     expect(restored.records, hasLength(1));
-    expect(restored.records.single.playlistId, 'playlist_new');
+    expect(restored.records.single.playlistId, livePlaylist.id);
 
     final persisted =
         jsonDecode(prefs.getString(FavSyncManager.prefsKey)!) as List;
     expect(persisted, hasLength(1));
+    restored.dispose();
+  });
+
+  test('初始化时清理指向已删除歌单的导入记录', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      FavSyncManager.prefsKey,
+      jsonEncode([
+        FavImportRecord(
+          folderMediaId: folder.mediaId,
+          folderTitle: folder.title,
+          playlistId: 'playlist_deleted',
+          lastImportedAt: DateTime.fromMillisecondsSinceEpoch(1000),
+          importedCount: 2,
+          status: ImportStatus.synced,
+        ).toJson(),
+      ]),
+    );
+
+    final restored = FavSyncManager(api: api, playlistService: playlistService);
+    await restored.initialize();
+
+    expect(restored.records, isEmpty);
+    expect(restored.findRecord(folder.mediaId), isNull);
+    expect(restored.isImported(folder.mediaId), isFalse);
+    final persisted =
+        jsonDecode(prefs.getString(FavSyncManager.prefsKey)!) as List;
+    expect(persisted, isEmpty);
+
+    api.resourcesByFolder[folder.mediaId] = [resource('BV1')];
+    final result = await restored.importFolderAsNewPlaylist(folder);
+    expect(result.successCount, 1);
+    expect(importedPlaylists(), hasLength(1));
     restored.dispose();
   });
 }

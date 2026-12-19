@@ -252,7 +252,8 @@ final favSyncManagerProvider = Provider<FavSyncManager>((ref) {
     api: ref.watch(apiServiceProvider),
     playlistService: ref.watch(playlistServiceProvider),
   );
-  mgr.initialize();
+  unawaited(mgr.initialize());
+  ref.onDispose(mgr.dispose);
   return mgr;
 });
 

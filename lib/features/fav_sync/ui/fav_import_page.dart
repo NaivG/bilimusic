@@ -50,6 +50,10 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
     });
 
     try {
+      // 等导入记录恢复并清理完孤儿记录，避免用旧的「已导入」状态过滤收藏夹。
+      await _syncManager.initialize();
+      if (!mounted) return;
+
       final userInfo = ref.read(userManagerProvider).userInfo;
       if (userInfo == null) {
         setState(() {

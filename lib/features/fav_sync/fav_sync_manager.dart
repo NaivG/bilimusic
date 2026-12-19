@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -26,6 +27,10 @@ class FavSyncManager extends ChangeNotifier {
 
   List<FavImportRecord> _records = [];
   bool _isLoading = false;
+  Future<void>? _initFuture;
+  Future<void> _persistChain = Future<void>.value();
+  bool _listeningToPlaylists = false;
+  bool _disposed = false;
 
   FavSyncManager({
     required ApiService api,
@@ -40,24 +45,35 @@ class FavSyncManager extends ChangeNotifier {
   bool get isLoading => _isLoading;
 
   /// 根据 folderMediaId 查找导入记录
+  ///
+  /// 指向的本地歌单已被删除时视为未导入，避免界面继续显示「已导入」并拦截重新导入。
   FavImportRecord? findRecord(int folderMediaId) {
-    try {
-      return _records.firstWhere((r) => r.folderMediaId == folderMediaId);
-    } catch (_) {
-      return null;
+    for (final r in _records) {
+      if (r.folderMediaId == folderMediaId &&
+          _playlistService.getPlaylistInfo(r.playlistId) != null) {
+        return r;
+      }
     }
+    return null;
   }
 
   /// 判断收藏夹是否已导入
   bool isImported(int folderMediaId) {
-    return _records.any((r) => r.folderMediaId == folderMediaId);
+    return findRecord(folderMediaId) != null;
   }
 
   // ==================== 初始化 ====================
 
   /// 初始化：从持久化存储恢复导入记录
-  Future<void> initialize() async {
+  Future<void> initialize() => _initFuture ??= _doInitialize();
+
+  Future<void> _doInitialize() async {
+    // 先等歌单库加载完，否则所有记录都会被误判为指向已删除歌单。
+    await _playlistService.initialize();
+    if (_disposed) return;
+
     final prefs = await SharedPreferences.getInstance();
+    if (_disposed) return;
     final raw = prefs.getString(prefsKey);
     if (raw != null && raw.isNotEmpty) {
       try {
@@ -68,12 +84,21 @@ class FavSyncManager extends ChangeNotifier {
         _records = [];
       }
     }
-    await _dedupeRecords();
+    final deduped = _dedupeRecords();
+    final pruned = _pruneMissingPlaylistRecords();
+    if (deduped || pruned) {
+      await _persistRecords();
+    }
+    if (_disposed) return;
+
+    _playlistService.userPlaylists.addListener(_onUserPlaylistsChanged);
+    _listeningToPlaylists = true;
+    notifyListeners();
   }
 
   /// 按 folderMediaId 去重，同一收藏夹只保留最近一次导入的记录
-  Future<void> _dedupeRecords() async {
-    if (_records.length < 2) return;
+  bool _dedupeRecords() {
+    if (_records.length < 2) return false;
     final byFolder = <int, FavImportRecord>{};
     for (final record in _records) {
       final kept = byFolder[record.folderMediaId];
@@ -81,17 +106,53 @@ class FavSyncManager extends ChangeNotifier {
         byFolder[record.folderMediaId] = record;
       }
     }
-    if (byFolder.length == _records.length) return;
+    if (byFolder.length == _records.length) return false;
     _records = byFolder.values.toList();
-    await _persistRecords();
+    return true;
+  }
+
+  /// 清理指向已不存在本地歌单的导入记录，返回是否有变化
+  bool _pruneMissingPlaylistRecords() {
+    if (_records.isEmpty) return false;
+    final existingIds = _playlistService.userPlaylistsSnapshot
+        .map((p) => p.id)
+        .toSet();
+    final before = _records.length;
+    _records.removeWhere((r) => !existingIds.contains(r.playlistId));
+    return _records.length != before;
+  }
+
+  /// 本地歌单被删除（或列表被整体替换）时同步清理孤儿导入记录
+  void _onUserPlaylistsChanged() {
+    if (_disposed || !_listeningToPlaylists) return;
+    if (!_pruneMissingPlaylistRecords()) return;
     notifyListeners();
+    unawaited(_persistRecords());
   }
 
   /// 持久化导入记录
-  Future<void> _persistRecords() async {
-    final prefs = await SharedPreferences.getInstance();
+  Future<void> _persistRecords() {
+    // 按调用顺序串行落盘，避免异步写回乱序把新记录覆盖成旧快照。
     final raw = jsonEncode(_records.map((r) => r.toJson()).toList());
-    await prefs.setString(prefsKey, raw);
+    final next = _persistChain.then((_) async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefsKey, raw);
+    });
+    _persistChain = next.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stackTrace) {},
+    );
+    return next;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    if (_listeningToPlaylists) {
+      _playlistService.userPlaylists.removeListener(_onUserPlaylistsChanged);
+      _listeningToPlaylists = false;
+    }
+    super.dispose();
   }
 
   // ==================== 获取收藏夹 ====================
@@ -185,7 +246,8 @@ class FavSyncManager extends ChangeNotifier {
   }) async {
     final record = findRecord(folder.mediaId);
     if (record == null) {
-      return const ImportResult(successCount: 0, failedCount: 0);
+      // 未导入过，或原歌单已被本地删除（记录已失效），按新导入处理
+      return importFolderAsNewPlaylist(folder, onProgress: onProgress);
     }
 
     // 原歌单已被本地删除，按新导入处理
@@ -215,8 +277,14 @@ class FavSyncManager extends ChangeNotifier {
     int totalFailed = 0;
     int syncedCount = 0;
 
-    for (final record in _records) {
+    if (_pruneMissingPlaylistRecords()) {
+      await _persistRecords();
+      notifyListeners();
+    }
+
+    for (final record in List<FavImportRecord>.of(_records)) {
       if (record.status != ImportStatus.synced) continue;
+      if (_playlistService.getPlaylistInfo(record.playlistId) == null) continue;
 
       // 清空并重新导入
       await _playlistService.removeSongsFromPlaylist(
