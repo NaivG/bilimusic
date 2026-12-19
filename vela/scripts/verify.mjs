@@ -54,7 +54,15 @@ import {
   parseRecommendItem,
   parsePopularItem,
 } from '../src/common/parse.js'
-import { trackKey, sameTrack, findTrackIndex } from '../src/common/tracks.js'
+import {
+  trackKey,
+  sameTrack,
+  findTrackIndex,
+  hasVolatileTrackFields,
+  stripVolatileTrackFields,
+  sanitizeQueueForStorage,
+  dropVolatileTrackFields,
+} from '../src/common/tracks.js'
 import {
   FAV_LIST_MAX,
   normalizeFavTrack,
@@ -966,6 +974,25 @@ audioStub.__tick(5)
 await until(() => progressEmits > emittedBefore)
 ok('★ 可见恢复后进度事件立刻回来', progressEmits > emittedBefore, `emits=${progressEmits}`)
 eq('恢复后的进度值正确', lastPercent, (40 / 120) * 100)
+
+// 4) 不可见期间原生 onplay 仍会打到常驻主页 VM（页面没销毁）：不得偷偷重启对账表。
+//    真机 onHide 的顺序是 stopTicking() 后 setVisible(false)；这里按同样顺序再来一次。
+let spawnedIntervals = 0
+const realSetInterval = globalThis.setInterval
+globalThis.setInterval = (...args) => {
+  spawnedIntervals++
+  return realSetInterval(...args)
+}
+try {
+  visVm.stopTicking()
+  visVm.setVisible(false)
+  audioStub.__emit('onplay')
+  await wait(30)
+  eq('★ 不可见时 onplay 不重启对账定时器', spawnedIntervals, 0)
+} finally {
+  globalThis.setInterval = realSetInterval
+  visVm.stopTicking()
+}
 
 unsubVis()
 visVm.stopTicking()
@@ -2017,6 +2044,49 @@ eq('findTrackIndex：未命中', findTrackIndex(matchList, { bvid: 'BVX' }), -1)
 eq('findTrackIndex：空列表', findTrackIndex([], { bvid: 'BVA' }), -1)
 eq('findTrackIndex：目标取不到键', findTrackIndex(matchList, {}), -1)
 
+// 13d. 队列落盘净化：带时效的取流字段（streams/playUrl/url）不得进 storage。
+//      它们 120 分钟过期、体积是曲目正文的几倍；每个 page VM 对账都会把整份队列
+//      JSON 解析进堆，是手表内存与启动开销的隐形大头。
+const volatileTrack = {
+  bvid: 'BVvol1',
+  title: '带取流字段',
+  streams: ['https://upos.example/a.m4s', 'https://mcdn.example/b.m4s'],
+  playUrl: 'https://mcdn.example/play.m4s',
+  url: 'https://legacy.example/play',
+  cid: 123,
+}
+const cleanTrack = stripVolatileTrackFields(volatileTrack)
+eq(
+  '★ 单曲净化剥掉 streams/playUrl/url',
+  ['streams', 'playUrl', 'url'].filter((k) => k in cleanTrack),
+  []
+)
+eq('净化保留业务字段（bvid/title/cid）', [cleanTrack.bvid, cleanTrack.title, cleanTrack.cid], ['BVvol1', '带取流字段', 123])
+eq('净化不改原对象（本 VM 当前播放缓存不受影响）', volatileTrack.streams.length, 2)
+const sameClean = { bvid: 'BVplain', title: '普通曲目' }
+ok('没有易变字段的曲目零分配原样返回', stripVolatileTrackFields(sameClean) === sameClean)
+const plainQueue = [{ bvid: 'BVp1' }, { bvid: 'BVp2' }]
+ok('没有易变字段的队列零分配原样返回', sanitizeQueueForStorage(plainQueue) === plainQueue)
+const pollutedQueue = [{ bvid: 'BVp1' }, volatileTrack]
+const sanitized = sanitizeQueueForStorage(pollutedQueue)
+ok('整队净化后所有条目都不带易变字段（顺序不变）', sanitized.length === 2 &&
+  sanitized.every((t) => !hasVolatileTrackFields(t)) &&
+  sanitized[1].bvid === 'BVvol1' &&
+  pollutedQueue[1].streams.length === 2)
+const dropTarget = { bvid: 'BVdrop', streams: ['x'], playUrl: 'y', url: 'z', title: '保留' }
+dropVolatileTrackFields(dropTarget)
+ok(
+  '原地释放易变字段只摘取流地址、保留标题',
+  !hasVolatileTrackFields(dropTarget) && dropTarget.title === '保留'
+)
+// 接线：playerService 落盘与读回都要走净化，避免以后新加写队列路径漏掉
+const psQueueSrc = readFileSync(new URL('../src/services/playerService.js', import.meta.url), 'utf8')
+ok(
+  'playerService 队列落盘/读回走 sanitizeQueueForStorage（不再裸写 player.queue）',
+  psQueueSrc.indexOf('sanitizeQueueForStorage(player.queue)') >= 0 &&
+    /Storage\.setJson\(\s*CONFIG\.STORAGE_KEYS\.PLAYLIST\s*,\s*player\.queue\s*\)/.test(psQueueSrc) === false
+)
+
 /* --------- 14. 关于页：@system.app 应用信息（值全部来自原生，不硬编码） --------- */
 
 // 更多页的「关于」入口落到 pages/about，该页显示的应用信息全部来自
@@ -2280,6 +2350,15 @@ const throwsCode = (fn, code) => {
 eq('base64 解码（ASCII）', base64Decode('aGVsbG8='), 'hello')
 eq('base64 解码（无填充）', base64Decode('aGVsbG8'), 'hello')
 eq('base64 → UTF-8（中文）', utf8Decode(base64Decode(b64('中文测试'))), '中文测试')
+// 解码器按 1024 码元分块转字符串：长报文要跨块边界仍逐字节一致（流式音频/大 JSON 的常态）
+const longUtf8 = '中文测试abc🙂'.repeat(600) + 'end'
+eq('★ 长 UTF-8 文本跨分块边界往返一致', utf8Decode(base64Decode(b64(longUtf8))), longUtf8)
+const longBytes = Buffer.from(Array.from({ length: 4096 }, (_, i) => (i * 37) & 0xff))
+eq(
+  '★ 4KB 原始字节（base64 → 二进制字符串）逐字节一致',
+  base64Decode(longBytes.toString('base64')),
+  longBytes.toString('latin1')
+)
 ok('base64 遇到非法字符明确报错（不静默解出乱码）', throwsCode(() => base64Decode('!!!!'), BRIDGE_ERRORS.PROTOCOL))
 eq('hex → UTF-8（中文）', utf8Decode(hexDecode('e4b8ade69687')), '中文')
 eq('UTF-8 四字节（emoji / 代理对）', utf8Decode(hexDecode('f09f9880')), '😀')

@@ -24,8 +24,7 @@
         </div>
       </div>
 
-      <!-- 提示与倒计时 -->
-      <text class="hint">{{ hint }}</text>
+      <!-- 倒计时 -->
       <text class="countdown" if="{{ countdown > 0 }}">二维码有效期 {{ countdown }}s</text>
 
       <!-- 联调诊断信息 -->
@@ -76,7 +75,6 @@ export default {
     placeholder: "二维码准备中…",
     statusText: STATUS_TEXT.loading,
     statusColor: STATUS_COLOR.loading,
-    hint: "",
     diag: "",
     countdown: 0,
     loggedIn: false,
@@ -125,7 +123,6 @@ export default {
     if (type === "qrcode") {
       this.qrUrl = payload.url || "";
       this.placeholder = "二维码准备中…";
-      this.hint = "手机哔哩哔哩「我的-扫一扫」（点二维码刷新）";
       if (this.qrUrl) {
         this.startCountdown();
       } else {
@@ -145,7 +142,6 @@ export default {
         this.title = "已登录";
         this.qrUrl = "";
         this.placeholder = session.snapshot().uname || "已登录";
-        this.hint = "登录态已保存，可离线保留";
         this.stopCountdown();
         this.countdown = 0;
       } else if (status === "expired" || status === "error") {
@@ -177,7 +173,6 @@ export default {
     this.busy = true;
     this.loggedIn = false;
     this.title = "扫码登录";
-    this.hint = "在手机哔哩哔哩「我的-扫一扫」中扫描";
     this.diag = "";
     this.qrUrl = "";
     this.placeholder = "二维码准备中…";
@@ -199,7 +194,6 @@ export default {
     this.placeholder = info.uname || "已登录";
     this.statusText = info.uname ? info.uname + "（mid " + info.mid + "）" : "登录态有效";
     this.statusColor = STATUS_COLOR.success;
-    this.hint = "";
     this.countdown = 0;
   },
 
@@ -322,16 +316,6 @@ export default {
   text-overflow: ellipsis;
 }
 
-.hint {
-  width: 100%;
-  margin-top: 10px;
-  font-size: 22px;
-  color: rgba(255, 255, 255, 0.6);
-  text-align: center;
-  lines: 2;
-  text-overflow: ellipsis;
-}
-
 .countdown {
   margin-top: 4px;
   font-size: 20px;
@@ -402,11 +386,6 @@ export default {
 
   .placeholder-text {
     font-size: 20px;
-  }
-
-  .hint {
-    width: 100%;
-    font-size: 18px;
   }
 
   .countdown {

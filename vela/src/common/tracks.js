@@ -40,8 +40,65 @@ export function findTrackIndex(list, track) {
   return -1
 }
 
+/**
+ * 曲目上的**易变取流字段**：带时效的 CDN 地址缓存（见 biliApi.resolveTrackUrls）。
+ */
+export const VOLATILE_TRACK_KEYS = ['playUrl', 'streams', 'url']
+
+/** 是否带易变取流字段（不复制、不修改原对象） */
+export function hasVolatileTrackFields(track) {
+  if (!track || typeof track !== 'object') return false
+  for (let i = 0; i < VOLATILE_TRACK_KEYS.length; i++) {
+    if (VOLATILE_TRACK_KEYS[i] in track) return true
+  }
+  return false
+}
+
+/**
+ * 去掉易变取流字段的曲目副本；本来就没有这些字段时原样返回同一个对象
+ * （不额外分配）。只用于落盘 / 跨 VM 读回，当前 VM 内存里的队列不受影响。
+ */
+export function stripVolatileTrackFields(track) {
+  if (!hasVolatileTrackFields(track)) return track
+  const copy = Object.assign({}, track)
+  for (let i = 0; i < VOLATILE_TRACK_KEYS.length; i++) {
+    delete copy[VOLATILE_TRACK_KEYS[i]]
+  }
+  return copy
+}
+
+/**
+ * 队列落盘 / 从 storage 读回时使用的净化版本：
+ * 所有曲目去掉易变取流字段，其余顺序与对象原样保留。
+ * 没有任何曲目带易变字段时返回原数组（零分配）。
+ */
+export function sanitizeQueueForStorage(list) {
+  const arr = Array.isArray(list) ? list : []
+  let out = null
+  for (let i = 0; i < arr.length; i++) {
+    const track = arr[i]
+    if (!hasVolatileTrackFields(track)) continue
+    if (!out) out = arr.slice()
+    out[i] = stripVolatileTrackFields(track)
+  }
+  return out || arr
+}
+
+/** 原地摘掉一条曲目的易变取流字段（用于切歌后释放旧曲目的 CDN 地址内存） */
+export function dropVolatileTrackFields(track) {
+  if (!track || typeof track !== 'object') return
+  for (let i = 0; i < VOLATILE_TRACK_KEYS.length; i++) {
+    if (VOLATILE_TRACK_KEYS[i] in track) delete track[VOLATILE_TRACK_KEYS[i]]
+  }
+}
+
 export default {
   trackKey,
   sameTrack,
   findTrackIndex,
+  VOLATILE_TRACK_KEYS,
+  hasVolatileTrackFields,
+  stripVolatileTrackFields,
+  sanitizeQueueForStorage,
+  dropVolatileTrackFields,
 }

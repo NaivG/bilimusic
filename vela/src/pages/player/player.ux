@@ -258,6 +258,11 @@ export default {
     // 同样不进 data —— 它只服务于 applySnapshot 里那个 O(1) 比较。
     this._rawCover = "";
 
+    // progress 事件 4-5Hz，但 timeText 只需秒级变化：缓存上一次格式化的输入，
+    // 同一秒内不再重复做两次 formatTime / 字符串拼接（减少手表上的短命分配）。
+    this._lastTimeSec = -1;
+    this._lastDurSec = -1;
+
     // 表盘时间那行小字：起表 + 立刻写一次首帧值
     this.startClock();
 
@@ -454,10 +459,13 @@ export default {
     this.syncCoverBg();
     this.setField("isPlaying", snap.isPlaying);
     this.setField("progress", Math.round(snap.percent || 0));
-    this.setField(
-      "timeText",
-      formatTime(snap.currentTime) + " / " + formatTime(snap.duration)
-    );
+    const sec = Math.max(0, Math.floor(Number(snap.currentTime) || 0));
+    const dur = Math.max(0, Math.floor(Number(snap.duration) || 0));
+    if (sec !== this._lastTimeSec || dur !== this._lastDurSec) {
+      this._lastTimeSec = sec;
+      this._lastDurSec = dur;
+      this.setField("timeText", formatTime(sec) + " / " + formatTime(dur));
+    }
     if (!snap.queueLength) {
       this.setField("queueText", "");
     } else if (snap.index >= 0) {

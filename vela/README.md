@@ -30,6 +30,15 @@ npm run build          # 在 build/ 下生成 RPK
 npm run release        # 构建并生成发布包（需要签名）
 ```
 
+> 需要断点看源码映射时显式打开：
+>
+> ```powershell
+> # PowerShell（bash 用 VELA_DEV_SOURCEMAP=1 npm run start）
+> $env:VELA_DEV_SOURCEMAP='1'; npm run start
+> ```
+>
+> 调试完请关掉该变量；映射会让页面 JS 体积回到 MB 量级。
+
 把 RPK 装到设备有五种途径：
 
 - [**AstroBox**](https://astrobox.online/)：推荐，第三方完善的穿戴工具箱。
