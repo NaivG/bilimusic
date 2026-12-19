@@ -249,10 +249,7 @@ void main() {
     final coordinator = _newCoordinator(playlist, audio);
     final service = SleepTimerService(coordinator: coordinator);
 
-    service.start(
-      const Duration(milliseconds: 1),
-      finishCurrentTrack: true,
-    );
+    service.start(const Duration(milliseconds: 1), finishCurrentTrack: true);
     // StopWatchTimer 每 250ms 才检查一次倒计时。
     await Future<void>.delayed(const Duration(milliseconds: 320));
     expect(service.state.value.phase, SleepTimerPhase.waitingTrackEnd);
@@ -278,10 +275,7 @@ void main() {
     final coordinator = _newCoordinator(playlist, audio);
     final service = SleepTimerService(coordinator: coordinator);
 
-    service.start(
-      const Duration(milliseconds: 1),
-      finishCurrentTrack: true,
-    );
+    service.start(const Duration(milliseconds: 1), finishCurrentTrack: true);
     await Future<void>.delayed(const Duration(milliseconds: 320));
 
     expect(service.state.value.phase, SleepTimerPhase.idle);
