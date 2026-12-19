@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/features/player/now_playing/album_section.dart';
 import 'package:bilimusic/features/player/now_playing/long_audio_landscape_column.dart';
+import 'package:bilimusic/features/player/now_playing/now_playing_playlist_panel.dart';
 import 'package:bilimusic/features/lan_sync/lan_sync_providers.dart';
 import 'package:bilimusic/features/lyrics/widgets/lyric_section.dart';
 import 'package:bilimusic/features/lyrics/lyric_source.dart';
@@ -43,6 +44,13 @@ class LandscapeDetailPage extends ConsumerWidget {
   final VoidCallback onShare;
   final VoidCallback onTogglePlay;
   final VoidCallback onPlaylist;
+
+  /// 当前播放列表是否在右栏展开（替换歌词 / 长音频区）。
+  final bool showPlaylist;
+
+  /// 关闭右栏播放列表回到原内容；不传时退回 [onPlaylist]。
+  final VoidCallback? onClosePlaylist;
+
   final Function(String) onLoadLyric;
   final Function(Duration) onSeek;
   final VoidCallback onTogglePlayMode;
@@ -63,6 +71,8 @@ class LandscapeDetailPage extends ConsumerWidget {
     required this.onShare,
     required this.onTogglePlay,
     required this.onPlaylist,
+    this.showPlaylist = false,
+    this.onClosePlaylist,
     required this.onLoadLyric,
     required this.onSeek,
     required this.onTogglePlayMode,
@@ -103,9 +113,18 @@ class LandscapeDetailPage extends ConsumerWidget {
                           : _buildAlbumColumn(context, ref),
                     ),
                     Expanded(
-                      child: longAudio
-                          ? _buildLongAudioRightColumn(context, ref)
-                          : _buildLyricsColumn(context),
+                      child: NowPlayingPlaylistSwitcher(
+                        showPlaylist: showPlaylist,
+                        // 播放列表展开期间歌词 / 长音频右栏不挂载、不构建。
+                        panel: NowPlayingPlaylistPanel(
+                          onClose: onClosePlaylist ?? onPlaylist,
+                          safeTop: false,
+                          safeLeft: false,
+                        ),
+                        child: longAudio
+                            ? _buildLongAudioRightColumn(context, ref)
+                            : _buildLyricsColumn(context),
+                      ),
                     ),
                   ],
                 ),
@@ -138,6 +157,7 @@ class LandscapeDetailPage extends ConsumerWidget {
       onNext: () => ref.read(playbackCommandsProvider.notifier).playNext(),
       onPlayModeToggle: onTogglePlayMode,
       onPlaylist: onPlaylist,
+      playlistActive: showPlaylist,
     );
   }
 
@@ -170,6 +190,7 @@ class LandscapeDetailPage extends ConsumerWidget {
                 ref.read(playbackCommandsProvider.notifier).playNext(),
             onPlayModeToggle: onTogglePlayMode,
             onPlaylist: onPlaylist,
+            playlistActive: showPlaylist,
           ),
         ),
       ],

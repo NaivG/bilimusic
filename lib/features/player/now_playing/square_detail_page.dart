@@ -10,6 +10,7 @@ import 'package:bilimusic/domain/bili_image.dart';
 import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/domain/music.dart' as model;
 import 'package:bilimusic/features/player/long_audio_providers.dart';
+import 'package:bilimusic/features/player/now_playing/now_playing_playlist_panel.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/features/player/widgets/long_audio_bookmark_manager.dart';
 import 'package:bilimusic/features/player/widgets/long_audio_bookmark_sheet.dart';
@@ -62,6 +63,12 @@ class SquareDetailPage extends ConsumerWidget {
   /// 打开播放队列（方屏长音频的第三个 mini 键用它）。
   final VoidCallback? onPlaylist;
 
+  /// 当前播放列表是否展开（替换专辑 / 歌词 / 长音频视图）。
+  final bool showPlaylist;
+
+  /// 关闭播放列表回到原视图；不传时退回 [onPlaylist]。
+  final VoidCallback? onClosePlaylist;
+
   const SquareDetailPage({
     super.key,
     required this.music,
@@ -84,6 +91,8 @@ class SquareDetailPage extends ConsumerWidget {
     required this.onSeek,
     required this.onTogglePlayMode,
     this.onPlaylist,
+    this.showPlaylist = false,
+    this.onClosePlaylist,
   });
 
   @override
@@ -92,8 +101,10 @@ class SquareDetailPage extends ConsumerWidget {
       settingsProvider.select((settings) => settings.fluidBackground),
     );
     final longAudio = isLongAudioDuration(duration ?? music.duration);
-    if (showLyrics && !longAudio) return _buildLyricsView(context, ref, fluid);
+    final lyricsOnly = showLyrics && !longAudio;
 
+    // 歌词页与专辑页共用同一层 Scaffold + Switcher：播放列表展开 / 收回时
+    // 歌词区也能走同一段卷轴过渡，不会因为切换 Scaffold 把退场动画丢掉。
     return Scaffold(
       backgroundColor: Colors.black,
       extendBodyBehindAppBar: true,
@@ -101,28 +112,41 @@ class SquareDetailPage extends ConsumerWidget {
       body: Stack(
         children: [
           Positioned.fill(child: _buildBackground(context, fluid)),
-          SafeArea(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final outerPadding = SquareBreakpoints.getOuterPadding(context);
-                return Padding(
-                  padding: EdgeInsets.all(outerPadding),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _buildHeaderRow(context),
-                      SizedBox(height: outerPadding),
-                      if (longAudio)
-                        _buildLongAudioBlock(context, ref, outerPadding)
-                      else ...[
-                        _buildProgressBar(context),
-                        SizedBox(height: outerPadding),
-                        _buildMainControls(context, ref),
-                      ],
-                    ],
-                  ),
-                );
-              },
+          Positioned.fill(
+            child: NowPlayingPlaylistSwitcher(
+              showPlaylist: showPlaylist,
+              panel: _buildPlaylistView(),
+              child: lyricsOnly
+                  ? _buildLyricsContent(context)
+                  : SafeArea(
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final outerPadding =
+                              SquareBreakpoints.getOuterPadding(context);
+                          return Padding(
+                            padding: EdgeInsets.all(outerPadding),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _buildHeaderRow(context),
+                                SizedBox(height: outerPadding),
+                                if (longAudio)
+                                  _buildLongAudioBlock(
+                                    context,
+                                    ref,
+                                    outerPadding,
+                                  )
+                                else ...[
+                                  _buildProgressBar(context),
+                                  SizedBox(height: outerPadding),
+                                  _buildMainControls(context, ref),
+                                ],
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
             ),
           ),
         ],
@@ -243,6 +267,9 @@ class SquareDetailPage extends ConsumerWidget {
     return AutoAppBar(
       backgroundColor: Colors.transparent,
       elevation: 0,
+      // body 始终延伸到工具栏后方（歌词页也共用这层定位），关掉滚动染色
+      // 才能让透明栏下的封面背景不被切出一条底色。
+      scrolledUnderElevation: 0,
       toolbarHeight: 48,
       leading: IconButton(
         padding: EdgeInsets.zero,
@@ -448,24 +475,31 @@ class SquareDetailPage extends ConsumerWidget {
     );
   }
 
-  Widget _buildLyricsView(BuildContext context, WidgetRef ref, bool fluid) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: _buildAppBar(context, ref),
-      body: Stack(
-        children: [
-          Positioned.fill(child: _buildBackground(context, fluid)),
-          Positioned.fill(
-            child: LyricSection(
-              lyricController: lyricController,
-              lyricSources: lyricSources,
-              selectedLyricId: selectedLyricId,
-              isLoadingLyrics: isLoadingLyrics,
-              onLyricSourceChanged: onLoadLyric,
-              onLyricTap: onSeek,
-            ),
-          ),
-        ],
+  /// 当前播放列表：只替换内容区，AppBar 与背景保持原样。
+  /// 进入 / 退出由 [NowPlayingPlaylistSwitcher] 做卷轴展开与收回。
+  Widget _buildPlaylistView() {
+    return NowPlayingPlaylistPanel(
+      onClose: onClosePlaylist ?? onPlaylist ?? () {},
+      safeTop: true,
+      safeLeft: true,
+      topInset: 48,
+    );
+  }
+
+  /// 方屏歌词内容：保留原先「AppBar 之下」的占位。
+  ///
+  /// 现在整页 body 延伸到 AppBar 后面（播放列表要占满表盘），这里补回工具栏
+  /// 高度，歌词排版与旧版从 AppBar 下方开始完全一致。
+  Widget _buildLyricsContent(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 48),
+      child: LyricSection(
+        lyricController: lyricController,
+        lyricSources: lyricSources,
+        selectedLyricId: selectedLyricId,
+        isLoadingLyrics: isLoadingLyrics,
+        onLyricSourceChanged: onLoadLyric,
+        onLyricTap: onSeek,
       ),
     );
   }

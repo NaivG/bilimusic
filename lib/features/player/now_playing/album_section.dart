@@ -61,6 +61,9 @@ class AlbumSection extends ConsumerStatefulWidget {
   final VoidCallback? onPlayModeToggle;
   final VoidCallback? onPlaylist;
 
+  /// 播放列表是否正在显示：高亮队列按钮。
+  final bool playlistActive;
+
   /// 长音频：是否启用位置语义版式（封面让位 / 时间轴 / 续听 chip）。
   ///
   /// 不看时长自己判，而是由宿主决定 —— 横屏 / 方屏 / 竖屏三套布局对
@@ -90,6 +93,7 @@ class AlbumSection extends ConsumerStatefulWidget {
     this.onNext,
     this.onPlayModeToggle,
     this.onPlaylist,
+    this.playlistActive = false,
     this.longAudio,
     this.showSeekBlock = true,
   });
@@ -491,7 +495,10 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
           icon: Icons.queue_music,
           size: m.sideButtonSize,
           iconSize: m.sideIconSize,
-          iconColor: Colors.white.withValues(alpha: 0.7),
+          iconColor: widget.playlistActive
+              ? Colors.white
+              : Colors.white.withValues(alpha: 0.7),
+          semanticLabel: '播放列表',
           onTap: widget.onPlaylist,
         ),
       ],
