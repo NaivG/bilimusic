@@ -1,23 +1,24 @@
 <template>
   <div class="rec-page">
-    <!-- 安全区容器：左右内缩同一个 px 值（见 common/device.js safeHorizontalInsetPx） -->
     <div
       class="safe"
       style="padding-left: {{ safeInsetPx }}px; padding-right: {{ safeInsetPx }}px"
     >
-      <!-- 头部：官方手表小程序样式 —— 贴顶、居中「‹ 标题」红色返回，上下不做安全区 -->
       <div class="header">
         <text class="header-back" onclick="goBack">‹ 官方推荐</text>
       </div>
 
       <!-- 状态提示 -->
       <text class="state" if="{{ loading }}">加载中…</text>
-      <text class="state error" if="{{ error }}" onclick="reload">{{ error }}</text>
+      <text class="state state-error" if="{{ error }}" onclick="reload">{{ error }}</text>
 
       <list class="list" if="{{ tracks.length }}">
         <!-- 播放全部：用当前已加载的整份推荐建队列，从第 1 首连播，然后回播放器 -->
         <list-item class="play-all" type="playall" onclick="playAll">
-          <text class="play-all-text">▶ 播放全部</text>
+          <div class="play-all-core">
+            <image class="play-all-icon" src="/common/icon/play-dark.png" />
+          </div>
+          <text class="play-all-text">播放全部</text>
           <text class="play-all-desc">{{ tracks.length }} 首</text>
         </list-item>
 
@@ -28,17 +29,20 @@
           tid="id"
           type="song"
         >
-          <text class="item-index {{ index === currentIndex ? 'item-index-current' : '' }}">
-            {{ index === currentIndex ? '♪' : index + 1 }}
-          </text>
-          <div class="detail">
-            <text
-              class="item-title"
-              style="color: {{ index === currentIndex ? '#ff3a3a' : '#ffffff' }};"
-            >{{ item.title }}</text>
-            <text class="item-subtitle">{{ item.artist }}</text>
+          <div class="item-main">
+            <text class="item-index {{ index === currentIndex ? 'item-index-current' : '' }}">
+              {{ index === currentIndex ? '♪' : index + 1 }}
+            </text>
+            <div class="detail">
+              <text
+                class="item-title"
+                style="color: {{ index === currentIndex ? '#fb7299' : '#ffffff' }};"
+              >{{ item.title }}</text>
+              <text class="item-subtitle">{{ item.artist }}</text>
+            </div>
+            <text class="item-duration">{{ duration(item.duration) }}</text>
           </div>
-          <text class="item-duration">{{ duration(item.duration) }}</text>
+          <div class="row-line"></div>
         </list-item>
 
         <list-item class="item load-more" if="{{ hasMore }}" onclick="loadMore" type="more">
@@ -238,17 +242,20 @@ function describe(e) {
 </script>
 
 <style>
+/* ==========================================================================
+   极简主题 · 官方推荐
+   与收藏夹详情同款：粉色小圆「播放全部」+ 无框曲目行 + 发丝线
+   ========================================================================== */
+
 .rec-page {
   width: 100%;
   height: 100%;
-  padding: 20px 0;
   flex-direction: column;
   align-items: center;
-  background-color: black;
+  background-color: #000;
 }
 
-/* 安全区容器：占满整屏宽，左右内缩是同一个 px 值（模板内联 style 绑定）。
-   不用「百分比宽 + 交叉轴居中」的盒子：渲染层会左锚定，见 common/device.js。 */
+/* 安全区容器：全宽 + 左右各内缩同一个 px 值（safeInsetPx） */
 .safe {
   width: 100%;
   height: 100%;
@@ -256,95 +263,123 @@ function describe(e) {
   align-items: center;
 }
 
-/* 头部：贴顶、居中「‹ 官方推荐」红色返回（官方手表小程序样式，上下不做安全区） */
+/* 头部：贴顶居中「‹ 官方推荐」，白色 */
 .header {
   width: 100%;
-  height: 64px;
+  height: 68px;
   flex-direction: row;
   justify-content: center;
   align-items: center;
 }
 
 .header-back {
-  font-size: 30px;
-  color: #ff3a3a;
+  font-size: 28px;
+  color: #ffffff;
   padding: 8px 20px;
 }
 
 .state {
   width: 100%;
-  margin-top: 20px;
-  font-size: 24px;
-  color: rgba(255, 255, 255, 0.6);
+  margin-top: 28px;
+  font-size: 23px;
+  color: rgba(255, 255, 255, 0.45);
   text-align: center;
 }
 
-.state.error {
-  color: #ff8c8c;
+.state-error {
+  color: #ff8f8f;
 }
 
 .list {
   width: 100%;
-  margin-top: 10px;
+  margin-top: 4px;
   flex: 1;
 }
 
-/* 播放全部行：主题红描边卡片，比普通条目更醒目 */
+/* 播放全部：粉色小圆键 + 白字 + 灰色数量 */
 .play-all {
   display: flex;
   flex-direction: row;
   align-items: center;
   width: 100%;
-  height: 88px;
-  margin-bottom: 14px;
-  padding-left: 20px;
-  padding-right: 14px;
-  border: 1px solid rgba(255, 58, 58, 0.6);
-  border-radius: 18px;
-  background-color: rgba(255, 58, 58, 0.12);
+  height: 76px;
+  margin-bottom: 6px;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
+.play-all-core {
+  width: 42px;
+  height: 42px;
+  border-radius: 21px;
+  background-color: #fb7299;
+  justify-content: center;
+  align-items: center;
+}
+
+.play-all-icon {
+  width: 28px;
+  height: 28px;
 }
 
 .play-all-text {
   flex: 1;
-  font-size: 30px;
-  color: #ff3a3a;
+  margin-left: 14px;
+  font-size: 27px;
+  color: #ffffff;
 }
 
 .play-all-desc {
-  font-size: 22px;
-  color: rgba(255, 255, 255, 0.5);
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.4);
 }
 
+/* 曲目行：纵向容器（内容行 87px + 发丝线 1px = 88px） */
 .item {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   width: 100%;
-  height: 100px;
-  padding-bottom: 8px;
+  height: 88px;
+}
+
+.item-main {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  width: 100%;
+  height: 87px;
+  padding-left: 6px;
+  padding-right: 4px;
 }
 
 .item-index {
-  width: 50px;
+  width: 38px;
   height: 100%;
+  line-height: 87px;
   text-align: center;
-  color: white;
-  font-size: 26px;
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.3);
 }
 
 .item-index-current {
-  color: #ff3a3a;
+  font-size: 23px;
+  color: #fb7299;
 }
 
 .detail {
   flex: 1;
   height: 100%;
   flex-direction: column;
+  justify-content: center;
+  padding-left: 4px;
 }
 
 .item-title {
   width: 100%;
-  font-size: 30px;
-  height: 52px;
-  line-height: 52px;
+  height: 38px;
+  line-height: 38px;
+  font-size: 28px;
   color: #ffffff;
   lines: 1;
   text-overflow: ellipsis;
@@ -352,21 +387,26 @@ function describe(e) {
 
 .item-subtitle {
   width: 100%;
-  font-size: 24px;
-  height: 40px;
-  line-height: 40px;
-  color: rgba(255, 255, 255, 0.6);
+  height: 28px;
+  line-height: 28px;
+  margin-top: 2px;
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.42);
   lines: 1;
   text-overflow: ellipsis;
 }
 
 .item-duration {
-  width: 80px;
-  height: 100%;
-  line-height: 100px;
-  font-size: 22px;
-  color: rgba(255, 255, 255, 0.45);
+  width: 56px;
   text-align: right;
+  font-size: 19px;
+  color: rgba(255, 255, 255, 0.32);
+}
+
+.row-line {
+  width: 100%;
+  height: 1px;
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 .load-more {
@@ -375,20 +415,14 @@ function describe(e) {
 }
 
 .load-more-text {
-  font-size: 24px;
-  color: rgba(255, 255, 255, 0.6);
+  font-size: 22px;
+  color: rgba(255, 255, 255, 0.42);
 }
 
-/* 胶囊屏（手环 9 / 10）不是本项目的设计目标，这块只是老版本的兜底；
-   圆屏安全区不走 @media（对 S1 Pro / Redmi Watch 4 不支持），走 .shape-* class。
-   详见 player.ux 同名注释与 common/device.js 顶部说明。 */
+/* 胶囊屏（手环 9 / 10）是兜底，只保证不溢出破版 */
 @media (shape: pill-shaped) or (max-width: 106) {
-  .rec-page {
-    padding: 10px;
-  }
-
   .header {
-    height: 48px;
+    height: 50px;
   }
 
   .header-back {
@@ -396,42 +430,58 @@ function describe(e) {
   }
 
   .play-all {
-    height: 72px;
-    border-radius: 12px;
+    height: 60px;
+    margin-bottom: 4px;
+  }
+
+  .play-all-core {
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+  }
+
+  .play-all-icon {
+    width: 22px;
+    height: 22px;
   }
 
   .play-all-text {
-    font-size: 24px;
+    margin-left: 10px;
+    font-size: 22px;
   }
 
   .play-all-desc {
-    font-size: 18px;
+    font-size: 16px;
   }
 
   .item {
-    height: 80px;
+    height: 76px;
+  }
+
+  .item-main {
+    height: 75px;
   }
 
   .item-index {
-    width: 34px;
-    font-size: 20px;
+    width: 32px;
+    line-height: 75px;
+    font-size: 17px;
   }
 
   .item-title {
-    font-size: 22px;
-    height: 42px;
-    line-height: 42px;
+    height: 32px;
+    line-height: 32px;
+    font-size: 23px;
   }
 
   .item-subtitle {
-    font-size: 18px;
-    height: 32px;
-    line-height: 32px;
+    height: 24px;
+    line-height: 24px;
+    font-size: 17px;
   }
 
   .item-duration {
-    width: 60px;
-    line-height: 80px;
+    width: 48px;
     font-size: 16px;
   }
 

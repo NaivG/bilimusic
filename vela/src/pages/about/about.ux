@@ -1,7 +1,5 @@
 <template>
   <div class="about-page">
-    <!-- 安全区容器：左右内缩同一个 px 值（见 common/device.js safeHorizontalInsetPx）。
-         头部走官方手表小程序样式：贴顶、居中「‹ 关于」红色返回。 -->
     <div
       class="safe"
       style="padding-left: {{ safeInsetPx }}px; padding-right: {{ safeInsetPx }}px"
@@ -11,7 +9,7 @@
       </div>
 
       <list class="info-list">
-        <!-- 应用卡片：图标 + 名称 + 版本，三个值都来自 @system.app 的 getInfo() -->
+        <!-- 应用身份：图标 + 名称 + 版本，三个值都来自 @system.app 的 getInfo() -->
         <list-item class="card-wrap" type="card">
           <div class="app-card">
             <image
@@ -26,11 +24,10 @@
               <text class="app-version" if="{{ versionText }}">{{ versionText }}</text>
             </div>
           </div>
+          <div class="app-line"></div>
         </list-item>
 
-        <!-- 应用信息：逐项来自 getInfo()，页面里不写死任何包名/版本值。
-             取不到的字段（老 runtime 不给）整行不渲染，不留空行；
-             整个接口读不到时连分区标题一起收起。 -->
+        <!-- 应用信息：逐项来自 getInfo()，取不到的字段整行不渲染 -->
         <list-item class="section-wrap" type="section" if="{{ available }}">
           <text class="section-title">应用信息</text>
         </list-item>
@@ -38,7 +35,7 @@
           <text class="kv-key">包名</text>
           <text class="kv-value">{{ packageName }}</text>
         </list-item>
-        <!-- 版本格式和flutter对齐 -->
+        <!-- 版本格式和 flutter 对齐 -->
         <list-item class="kv-item" type="menu" if="{{ versionName }}">
           <text class="kv-key">版本</text>
           <text class="kv-value">{{ versionName }}+{{ versionCodeText }}</text>
@@ -137,16 +134,20 @@ export default {
 </script>
 
 <style>
+/* ==========================================================================
+   极简主题 · 关于页
+   无卡片边框：大图标 + 名称版本，信息项用「小灰标签 + 白值」平铺
+   ========================================================================== */
+
 .about-page {
   width: 100%;
   height: 100%;
   flex-direction: column;
   align-items: center;
-  background-color: black;
+  background-color: #000;
 }
 
-/* 安全区容器：占满整屏宽，左右内缩是同一个 px 值（模板内联 style 绑定）。
-   不用「百分比宽 + 交叉轴居中」的盒子：渲染层会左锚定，见 common/device.js。 */
+/* 安全区容器：全宽 + 左右各内缩同一个 px 值（safeInsetPx） */
 .safe {
   width: 100%;
   height: 100%;
@@ -154,68 +155,65 @@ export default {
   align-items: center;
 }
 
-/* 头部：贴顶、居中「‹ 关于」红色返回（官方手表小程序样式，上下不做安全区） */
+/* 头部：贴顶居中「‹ 关于」，白色 */
 .header {
   width: 100%;
-  height: 64px;
+  height: 68px;
   flex-direction: row;
   justify-content: center;
   align-items: center;
 }
 
 .header-back {
-  font-size: 30px;
-  color: #ff3a3a;
+  font-size: 28px;
+  color: #ffffff;
   padding: 8px 20px;
 }
 
 .info-list {
   width: 100%;
   flex: 1;
-  margin-top: 10px;
+  margin-top: 4px;
 }
 
-/* ------------------------------ 应用卡片 ------------------------------ */
+/* ------------------------------ 应用身份 ------------------------------ */
 
 .card-wrap {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   width: 100%;
-  height: 148px;
-  margin-bottom: 10px;
+  height: 119px;
+  margin-bottom: 4px;
 }
 
-/* 单独卡片：边框 + 圆角 + 深底，与「更多」页用户卡片同风格。
-   图标用圆角方而不是正圆：logo 是方图，切圆会削掉四角。 */
 .app-card {
   display: flex;
   flex-direction: row;
   align-items: center;
   width: 100%;
-  height: 148px;
-  padding-left: 20px;
-  padding-right: 16px;
-  border: 1px solid rgba(255, 58, 58, 0.45);
-  border-radius: 20px;
-  background-color: rgba(255, 255, 255, 0.06);
+  height: 110px;
+  padding-left: 6px;
+  padding-right: 6px;
 }
 
 .app-icon {
-  width: 92px;
-  height: 92px;
-  border-radius: 24px;
+  width: 76px;
+  height: 76px;
+  border-radius: 20px;
 }
 
 .app-icon-fallback {
   color: #ffffff;
-  font-size: 40px;
+  font-size: 32px;
   text-align: center;
-  line-height: 92px;
-  background-color: #2d2d2d;
+  line-height: 76px;
+  background-color: rgba(255, 255, 255, 0.1);
 }
 
 .app-info {
   flex: 1;
-  height: 92px;
+  height: 76px;
   flex-direction: column;
   justify-content: center;
   margin-left: 18px;
@@ -223,6 +221,8 @@ export default {
 
 .app-name {
   width: 100%;
+  height: 38px;
+  line-height: 38px;
   font-size: 30px;
   color: #ffffff;
   lines: 1;
@@ -231,11 +231,19 @@ export default {
 
 .app-version {
   width: 100%;
-  margin-top: 4px;
-  font-size: 22px;
-  color: rgba(255, 255, 255, 0.55);
+  height: 28px;
+  line-height: 28px;
+  margin-top: 2px;
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.42);
   lines: 1;
   text-overflow: ellipsis;
+}
+
+.app-line {
+  width: 100%;
+  height: 1px;
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 /* ------------------------------ 分区标题 ------------------------------ */
@@ -243,44 +251,45 @@ export default {
 .section-wrap {
   display: flex;
   width: 100%;
-  height: 52px;
+  height: 58px;
   align-items: flex-end;
+  padding-left: 8px;
 }
 
 .section-title {
-  font-size: 22px;
-  color: rgba(255, 255, 255, 0.45);
-  padding-bottom: 6px;
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.34);
+  padding-bottom: 10px;
 }
 
 /* ------------------------------ 信息行 ------------------------------ */
 
-/* 尺度与「更多」页条目一致：88px 高 + 14px 留白（偏紧凑，但不挤在一起）。
-   标签在上、值在下：包名这类长值在圆屏上也不用被右对齐截断。 */
+/* 无框平铺：小灰标签在上、白色值在下，长包名也不会和标签挤在一行 */
 .kv-item {
   display: flex;
   flex-direction: column;
   justify-content: center;
   width: 100%;
-  height: 88px;
-  margin-bottom: 14px;
-  padding-left: 20px;
-  padding-right: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 18px;
-  background-color: rgba(255, 255, 255, 0.06);
+  height: 84px;
+  margin-bottom: 8px;
+  padding-left: 8px;
+  padding-right: 6px;
 }
 
 .kv-key {
   width: 100%;
-  font-size: 20px;
-  color: rgba(255, 255, 255, 0.5);
+  height: 26px;
+  line-height: 26px;
+  font-size: 19px;
+  color: rgba(255, 255, 255, 0.36);
 }
 
 .kv-value {
   width: 100%;
+  height: 34px;
+  line-height: 34px;
   margin-top: 2px;
-  font-size: 26px;
+  font-size: 25px;
   color: #ffffff;
   lines: 1;
   text-overflow: ellipsis;
@@ -289,23 +298,21 @@ export default {
 .footnote-wrap {
   display: flex;
   width: 100%;
-  height: 64px;
+  height: 60px;
   justify-content: center;
   align-items: center;
 }
 
 .footnote {
-  font-size: 20px;
-  color: rgba(255, 255, 255, 0.4);
+  font-size: 18px;
+  color: rgba(255, 255, 255, 0.3);
   text-align: center;
 }
 
-/* 胶囊屏（手环 9 / 10）不是本项目的设计目标，这块只是老版本的兜底；
-   圆屏安全区不走 @media（对 S1 Pro / Redmi Watch 4 不支持），走 .shape-* class。
-   详见 player.ux 同名注释与 common/device.js 顶部说明。 */
+/* 胶囊屏（手环 9 / 10）是兜底，只保证不溢出破版 */
 @media (shape: pill-shaped) or (max-width: 106) {
   .header {
-    height: 48px;
+    height: 50px;
   }
 
   .header-back {
@@ -313,64 +320,73 @@ export default {
   }
 
   .card-wrap {
-    height: 116px;
-    margin-bottom: 8px;
+    height: 98px;
   }
 
   .app-card {
-    height: 116px;
-    padding-left: 14px;
-    border-radius: 14px;
+    height: 89px;
   }
 
   .app-icon {
-    width: 72px;
-    height: 72px;
-    border-radius: 18px;
+    width: 60px;
+    height: 60px;
+    border-radius: 16px;
   }
 
   .app-icon-fallback {
-    font-size: 30px;
-    line-height: 72px;
+    font-size: 24px;
+    line-height: 60px;
+  }
+
+  .app-info {
+    height: 60px;
+    margin-left: 12px;
   }
 
   .app-name {
+    height: 30px;
+    line-height: 30px;
     font-size: 24px;
   }
 
   .app-version {
-    font-size: 18px;
+    height: 22px;
+    line-height: 22px;
+    font-size: 16px;
   }
 
   .section-wrap {
-    height: 42px;
+    height: 44px;
   }
 
   .section-title {
-    font-size: 18px;
+    font-size: 17px;
+    padding-bottom: 8px;
   }
 
   .kv-item {
-    height: 72px;
-    margin-bottom: 10px;
-    padding-left: 14px;
-    border-radius: 12px;
+    height: 68px;
+    margin-bottom: 6px;
   }
 
   .kv-key {
+    height: 22px;
+    line-height: 22px;
     font-size: 16px;
   }
 
   .kv-value {
-    font-size: 22px;
+    height: 28px;
+    line-height: 28px;
+    font-size: 21px;
   }
 
   .footnote-wrap {
-    height: 52px;
+    height: 48px;
   }
 
   .footnote {
-    font-size: 16px;
+    font-size: 15px;
   }
 }
 </style>

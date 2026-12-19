@@ -1,50 +1,53 @@
 <template>
   <div class="lf-page">
-    <!-- 安全区容器：左右内缩同一个 px 值（见 common/device.js safeHorizontalInsetPx） -->
     <div
       class="safe"
       style="padding-left: {{ safeInsetPx }}px; padding-right: {{ safeInsetPx }}px"
     >
-      <!-- 头部：官方手表小程序样式 —— 贴顶、居中「‹ 本地收藏」红色返回，上下不做安全区 -->
       <div class="header">
         <text class="header-back" onclick="goBack">‹ 本地收藏</text>
       </div>
 
       <list class="list" if="{{ tracks.length }}">
-        <!-- 播放全部：用当前收藏表建队列，从第 1 首连播，然后回播放器 -->
+        <!-- 播放全部：粉色小圆键 + 白字 + 已收藏数量 -->
         <list-item class="play-all" type="playall" onclick="playAll">
-          <text class="play-all-text">▶ 播放全部</text>
+          <div class="play-all-core">
+            <image class="play-all-icon" src="/common/icon/play-dark.png" />
+          </div>
+          <text class="play-all-text">播放全部</text>
           <text class="play-all-desc">已收藏 {{ tracks.length }} 首</text>
         </list-item>
 
-        <!-- 条目内不嵌套点击：与播放队列同一条纪律 —— 点歌区（中段）与 ♥
-             （取消收藏）是兄弟节点，两者的 onclick 互不嵌套，不依赖事件拦截 -->
+        <!-- 条目内不嵌套点击：点歌区（中段 .detail）与 ♥（取消收藏）是兄弟节点 -->
         <list-item
           for="{{(index, item) in tracks}}"
           class="item"
           tid="key"
           type="song"
         >
-          <text class="item-index {{ index === currentIndex ? 'item-index-current' : '' }}">
-            {{ index === currentIndex ? '♪' : index + 1 }}
-          </text>
-          <div class="detail" onclick="play(index)">
-            <text
-              class="item-title"
-              style="color: {{ index === currentIndex ? '#ff3a3a' : '#ffffff' }};"
-            >{{ item.title }}</text>
-            <text class="item-subtitle">{{ item.artist }}</text>
+          <div class="item-main">
+            <text class="item-index {{ index === currentIndex ? 'item-index-current' : '' }}">
+              {{ index === currentIndex ? '♪' : index + 1 }}
+            </text>
+            <div class="detail" onclick="play(index)">
+              <text
+                class="item-title"
+                style="color: {{ index === currentIndex ? '#fb7299' : '#ffffff' }};"
+              >{{ item.title }}</text>
+              <text class="item-subtitle">{{ item.artist }}</text>
+            </div>
+            <image
+              class="item-fav"
+              src="/common/icon/heart-fill.png"
+              onclick="removeFav(index)"
+            />
           </div>
-          <image
-            class="item-fav"
-            src="/common/icon/heart-fill.png"
-            onclick="removeFav(index)"
-          />
+          <div class="row-line"></div>
         </list-item>
       </list>
 
       <text class="state" if="{{ loaded && !tracks.length }}">还没有本地收藏</text>
-      <text class="state hint" if="{{ loaded && !tracks.length }}">在播放页点 ♥ 收藏正在听的歌</text>
+      <text class="state state-hint" if="{{ loaded && !tracks.length }}">在播放页点 ♥ 收藏正在听的歌</text>
     </div>
   </div>
 </template>
@@ -175,17 +178,20 @@ export default {
 </script>
 
 <style>
+/* ==========================================================================
+   极简主题 · 本地收藏
+   与收藏夹详情同款列表；行尾是一颗粉色实心 ♥（点它取消收藏）
+   ========================================================================== */
+
 .lf-page {
   width: 100%;
   height: 100%;
-  padding: 20px 0;
   flex-direction: column;
   align-items: center;
-  background-color: black;
+  background-color: #000;
 }
 
-/* 安全区容器：占满整屏宽，左右内缩是同一个 px 值（模板内联 style 绑定）。
-   不用「百分比宽 + 交叉轴居中」的盒子：渲染层会左锚定，见 common/device.js。 */
+/* 安全区容器：全宽 + 左右各内缩同一个 px 值（safeInsetPx） */
 .safe {
   width: 100%;
   height: 100%;
@@ -193,85 +199,112 @@ export default {
   align-items: center;
 }
 
-/* 头部：贴顶、居中「‹ 本地收藏」红色返回（官方手表小程序样式，上下不做安全区） */
+/* 头部：贴顶居中「‹ 本地收藏」，白色 */
 .header {
   width: 100%;
-  height: 64px;
+  height: 68px;
   flex-direction: row;
   justify-content: center;
   align-items: center;
 }
 
 .header-back {
-  font-size: 30px;
-  color: #ff3a3a;
+  font-size: 28px;
+  color: #ffffff;
   padding: 8px 20px;
 }
 
 .list {
   width: 100%;
-  margin-top: 10px;
+  margin-top: 4px;
   flex: 1;
 }
 
-/* 播放全部行：主题红描边卡片，与 favDetail / recommend 同款 */
+/* 播放全部：粉色小圆键 + 白字 + 灰色数量 */
 .play-all {
   display: flex;
   flex-direction: row;
   align-items: center;
   width: 100%;
-  height: 88px;
-  margin-bottom: 14px;
-  padding-left: 20px;
-  padding-right: 14px;
-  border: 1px solid rgba(255, 58, 58, 0.6);
-  border-radius: 18px;
-  background-color: rgba(255, 58, 58, 0.12);
+  height: 76px;
+  margin-bottom: 6px;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
+.play-all-core {
+  width: 42px;
+  height: 42px;
+  border-radius: 21px;
+  background-color: #fb7299;
+  justify-content: center;
+  align-items: center;
+}
+
+.play-all-icon {
+  width: 28px;
+  height: 28px;
 }
 
 .play-all-text {
   flex: 1;
-  font-size: 30px;
-  color: #ff3a3a;
+  margin-left: 14px;
+  font-size: 27px;
+  color: #ffffff;
 }
 
 .play-all-desc {
-  font-size: 22px;
-  color: rgba(255, 255, 255, 0.5);
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.4);
 }
 
+/* 曲目行：纵向容器（内容行 87px + 发丝线 1px = 88px） */
 .item {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   width: 100%;
-  height: 100px;
-  padding-bottom: 8px;
+  height: 88px;
+}
+
+.item-main {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  width: 100%;
+  height: 87px;
+  padding-left: 6px;
+  padding-right: 0;
 }
 
 .item-index {
-  width: 50px;
+  width: 38px;
   height: 100%;
+  line-height: 87px;
   text-align: center;
-  color: white;
-  font-size: 26px;
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.3);
 }
 
 .item-index-current {
-  color: #ff3a3a;
+  font-size: 23px;
+  color: #fb7299;
 }
 
-/* 点歌点击区：与播放队列的 .q-detail 同构（中段独立成点击区，
-   ♥ 是兄弟节点 —— 条目内不嵌套点击，见模板注释） */
+/* 点歌点击区：与播放队列 .q-detail 同构（中段独立成点击区，♥ 是兄弟节点） */
 .detail {
   flex: 1;
   height: 100%;
   flex-direction: column;
+  justify-content: center;
+  padding-left: 4px;
 }
 
 .item-title {
   width: 100%;
-  font-size: 30px;
-  height: 52px;
-  line-height: 52px;
+  height: 38px;
+  line-height: 38px;
+  font-size: 28px;
   color: #ffffff;
   lines: 1;
   text-overflow: ellipsis;
@@ -279,47 +312,46 @@ export default {
 
 .item-subtitle {
   width: 100%;
-  font-size: 24px;
-  height: 40px;
-  line-height: 40px;
-  color: rgba(255, 255, 255, 0.6);
+  height: 28px;
+  line-height: 28px;
+  margin-top: 2px;
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.42);
   lines: 1;
   text-overflow: ellipsis;
 }
 
-/* ♥ 取消收藏按钮：实心红心（本列表里所有条目都是已收藏的）；
-   本体 40px 里留 padding 扩大点击热区（与队列的 × 同款做法） */
+/* ♥ 取消收藏：粉色实心图标本体自带留白，44px 热区 */
 .item-fav {
-  width: 40px;
-  height: 40px;
-  padding: 10px;
-  opacity: 0.7;
+  width: 44px;
+  height: 44px;
+  opacity: 0.92;
+}
+
+.row-line {
+  width: 100%;
+  height: 1px;
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 .state {
   width: 100%;
-  margin-top: 20px;
+  margin-top: 40px;
   font-size: 24px;
-  color: rgba(255, 255, 255, 0.6);
+  color: rgba(255, 255, 255, 0.5);
   text-align: center;
 }
 
-.state.hint {
-  margin-top: 8px;
+.state-hint {
+  margin-top: 10px;
   font-size: 20px;
-  color: rgba(255, 255, 255, 0.4);
+  color: rgba(255, 255, 255, 0.34);
 }
 
-/* 胶囊屏（手环 9 / 10）不是本项目的设计目标，这块只是老版本的兜底；
-   圆屏安全区不走 @media（对 S1 Pro / Redmi Watch 4 不支持），走 .shape-* class。
-   详见 player.ux 同名注释与 common/device.js 顶部说明。 */
+/* 胶囊屏（手环 9 / 10）是兜底，只保证不溢出破版 */
 @media (shape: pill-shaped) or (max-width: 106) {
-  .lf-page {
-    padding: 10px;
-  }
-
   .header {
-    height: 48px;
+    height: 50px;
   }
 
   .header-back {
@@ -327,47 +359,67 @@ export default {
   }
 
   .play-all {
-    height: 72px;
-    border-radius: 12px;
+    height: 60px;
+    margin-bottom: 4px;
+  }
+
+  .play-all-core {
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+  }
+
+  .play-all-icon {
+    width: 22px;
+    height: 22px;
   }
 
   .play-all-text {
-    font-size: 24px;
+    margin-left: 10px;
+    font-size: 22px;
   }
 
   .play-all-desc {
-    font-size: 18px;
+    font-size: 16px;
   }
 
   .item {
-    height: 80px;
+    height: 76px;
+  }
+
+  .item-main {
+    height: 75px;
   }
 
   .item-index {
-    width: 34px;
-    font-size: 20px;
+    width: 32px;
+    line-height: 75px;
+    font-size: 17px;
   }
 
   .item-title {
-    font-size: 22px;
-    height: 42px;
-    line-height: 42px;
+    height: 32px;
+    line-height: 32px;
+    font-size: 23px;
   }
 
   .item-subtitle {
-    font-size: 18px;
-    height: 32px;
-    line-height: 32px;
+    height: 24px;
+    line-height: 24px;
+    font-size: 17px;
   }
 
   .item-fav {
-    width: 44px;
-    height: 44px;
-    padding: 8px;
+    width: 38px;
+    height: 38px;
   }
 
   .state {
     font-size: 18px;
+  }
+
+  .state-hint {
+    font-size: 16px;
   }
 }
 </style>
