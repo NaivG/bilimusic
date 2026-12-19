@@ -133,7 +133,7 @@ export async function tvGenerateQrCode() {
 /**
  * 轮询 TV 端扫码状态
  * 状态码在**根级 code**（不是 data.code）：
- *   0 成功 | 86038 已失效 | 86039/86090 已扫码未确认
+ *   0 成功 | 86038 已失效 | 86039/86090 标称已扫码，但该状态不可信、按等待处理
  * 成功时 data.cookie_info.cookies[] 直接给出登录票据
  */
 export function tvPollQrCode(authCode) {

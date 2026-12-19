@@ -1340,6 +1340,22 @@ ok(
     /this\.busy = true;/.test(loginUxSource),
   '缺少 loggedIn / busy 守卫'
 )
+// TV 端接口返回的「已扫码」不可信：登录页与 authService 都不再展示 scanned 状态，
+// 86090/86039 一律按等待扫码处理
+ok(
+  'login.ux 不再有 scanned 状态（文案与颜色）',
+  loginUxSource.indexOf('scanned') < 0 && loginUxSource.indexOf('已扫码') < 0,
+  '登录页仍有 scanned 残留'
+)
+ok(
+  'authService 不再有 SCANNED 状态，也不按 86090/86039 切换 UI',
+  authServiceSource.indexOf('SCANNED') < 0 &&
+    authServiceSource.indexOf("'scanned'") < 0 &&
+    authServiceSource.indexOf('86090') < 0 &&
+    authServiceSource.indexOf('86039') < 0 &&
+    authServiceSource.indexOf('已扫码，请在手机上确认') < 0,
+  'authService 仍信任 TV 端已扫码状态'
+)
 // 登录页永远是被 push 上来的：每个入口都必须是 push，back 才有上一页可回
 ;['more', 'fav'].forEach((name) => {
   const src = readFileSync(new URL(`../src/pages/${name}/${name}.ux`, import.meta.url), 'utf8')

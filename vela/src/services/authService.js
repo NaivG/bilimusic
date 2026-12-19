@@ -23,7 +23,6 @@ const STATUS = {
   IDLE: 'idle',
   LOADING: 'loading',
   WAITING: 'waiting',
-  SCANNED: 'scanned',
   SUCCESS: 'success',
   EXPIRED: 'expired',
   ERROR: 'error',
@@ -161,19 +160,14 @@ async function pollOnce() {
     return
   }
 
-  if (code === 86090 || code === 86039) {
-    setStatus(STATUS.SCANNED, '已扫码，请在手机上确认')
-    scheduleNext(CONFIG.QR_POLL_INTERVAL)
-    return
-  }
-
   if (code === 86101) {
     if (state.status !== STATUS.WAITING) setStatus(STATUS.WAITING, '等待扫码…')
     scheduleNext(CONFIG.QR_POLL_INTERVAL)
     return
   }
 
-  // 其余状态（含未扫码时的返回值）继续等待
+  // 其余状态（含 TV 端接口标称的「已扫码」）继续等待：
+  // TV 端接口返回的已扫描状态不可信，不据此切换 UI
   if (state.status !== STATUS.WAITING) {
     setStatus(STATUS.WAITING, apiMessage || '等待扫码…')
   }
