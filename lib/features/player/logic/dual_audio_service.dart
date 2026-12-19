@@ -989,6 +989,13 @@ class DualAudioService {
     );
   }
 
+  /// 作废尚未落地的 [playActive] 请求。
+  ///
+  /// 暂停 / 定时关闭这类接管随后会调用 [pause]，由它按暂停语义收尾。
+  void invalidatePendingPlay() {
+    _playEpoch++;
+  }
+
   /// 使用活跃播放器播放 URL（或本地文件路径）。
   Future<void> playActive(String url) => _playActive(url);
 
@@ -997,6 +1004,11 @@ class DualAudioService {
     final epoch = ++_playEpoch;
     _abortCrossfade();
     await _abortAutomixTransition();
+    // 装载准备期间可能已被暂停 / 停止 / 定时关闭接管，直接放弃。
+    if (epoch != _playEpoch) {
+      debugPrint('[DualAudioService] 播放请求已过期（装载前），放弃 $url');
+      return;
+    }
     try {
       debugPrint('[DualAudioService] 开始播放 $url');
       _playerState.value = PlayerBuffering();

@@ -99,10 +99,13 @@ class SleepTimerService {
   /// 启动（或重启）定时。
   void start(Duration duration, {bool? finishCurrentTrack}) {
     if (_disposed || duration <= Duration.zero) return;
-    if (finishCurrentTrack != null) _finishCurrentTrack = finishCurrentTrack;
+    // 先记下要保留的模式：清除旧等待时监听回调会把 _finishCurrentTrack
+    // 重置为 false，必须在它之后再落位。
+    final nextFinish = finishCurrentTrack ?? _finishCurrentTrack;
 
     // 重启时清掉上一轮遗留的「播完暂停」标记，语义以最新一次设定为准。
     _coordinator.cancelPauseAfterCurrentTrack();
+    _finishCurrentTrack = nextFinish;
 
     _teardownWatch();
     final watch = StopWatchTimer(
@@ -156,7 +159,7 @@ class SleepTimerService {
 
     if (!value && s.phase == SleepTimerPhase.waitingTrackEnd) {
       _coordinator.cancelPauseAfterCurrentTrack();
-      _coordinator.pause();
+      unawaited(_coordinator.pauseForSleepTimer());
       _teardownWatch();
       state.value = const SleepTimerUiState(phase: SleepTimerPhase.idle);
     }
@@ -174,7 +177,7 @@ class SleepTimerService {
     final s = state.value;
     if (s.phase != SleepTimerPhase.counting) return;
 
-    if (_finishCurrentTrack && _coordinator.isPlaying) {
+    if (_finishCurrentTrack && _coordinator.canWaitForCurrentTrackEnd) {
       // 不立即暂停：等当前歌曲播完，由完成事件触发暂停。
       _coordinator.armPauseAfterCurrentTrack();
       state.value = s.copyWith(phase: SleepTimerPhase.waitingTrackEnd);
@@ -184,8 +187,8 @@ class SleepTimerService {
     _teardownWatch();
     _finishCurrentTrack = false;
     state.value = const SleepTimerUiState(phase: SleepTimerPhase.idle);
-    // 默认行为：到点暂停播放。
-    _coordinator.pause();
+    // 默认行为：到点暂停播放（同时拦住还在途的切歌 / 自动续播）。
+    unawaited(_coordinator.pauseForSleepTimer());
   }
 
   /// 协调器「播完暂停」标记变化 → 同步等待阶段状态。
@@ -195,6 +198,7 @@ class SleepTimerService {
     if (!armed && state.value.phase == SleepTimerPhase.waitingTrackEnd) {
       // 已暂停 / 被手动切歌等操作清除 → 定时流程结束。
       _finishCurrentTrack = false;
+      _teardownWatch();
       state.value = const SleepTimerUiState(phase: SleepTimerPhase.idle);
     }
   }
