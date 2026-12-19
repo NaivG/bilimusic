@@ -3,7 +3,7 @@
 
   # BiliMusic
 
-  <p><strong>刷 B 站的音乐，值得一个正经的播放器。</strong></p>
+  <p><strong>bili? ビリビリ！</strong></p>
   <p>基于 Flutter 的 B 站音乐播放器 · 跨平台 · GUI/TUI/Vela/Extension · 漫游发现 · 局域网同步</p>
 
   <p>
@@ -82,20 +82,17 @@ BiliMusic 是一个用 Flutter 写的 B 站音乐播放器，一套代码覆盖 
 
 ## 平台支持
 
-> [!IMPORTANT]
-> 从 v2.0 起，BiliMusic 会迁到 AGP 9.0，Android SDK 版本跟着升到 14，装之前留意一下兼容性。
-
 | 平台 | 状态 | 备注 |
 | --- | --- | --- |
 | **Windows** 10+ | ✅ 稳定 | 解压即用，`x64` 或 `arm64` 架构 |
 | **Linux** | ✅ 稳定 | Ubuntu 20.04+ 或主流发行版，`x64` 或 `arm64` 架构；需要[安装依赖](#直接安装) |
-| **Android** 12+ | ✅ 稳定 | 按设备架构选择 APK（`arm64-v8a` / `armeabi-v7a` / `x86_64`），或全平台 AAB |
+| **Android** 10+ | ✅ 稳定 | 按设备架构选择 APK（`arm64-v8a` / `armeabi-v7a` / `x86_64`），或全平台 AAB；最低 Android 7.0(API 24，可能缺失原生功能)；支持 [SuperLyric](https://github.com/HChenX/SuperLyric) 歌词推送 |
 | **macOS 12+, with Metal Support** | ⚠️ 实验性 | CI 产出 ad-hoc 签名的未公证 `.app`，也可从源码构建 |
 | **iOS 15+** | ⚠️ 实验性 | CI 产出无签名 `.ipa`，也可从源码构建 |
 | **Web** | ⏸️ 暂停支持 | **1.9.2 为支持 Web 的最新版本**，解压后部署到 Web 服务器，需配置 CORS |
 | **Xiaomi Vela** | ✅ 稳定 | 小米、红米手表系列（API 2+），下载 `.rpk` 安装，详见[小米 Vela 手表端](#小米-vela-手表端) |
 | **Chrome Extension** | ✅ 稳定 | 浏览器内播放，还没打包，需要手动安装，详见[Chrome Extension](#chrome-extension) |
-| **HarmonyOS / OpenHarmony** 5.0+ | ✅ 稳定 | `x86_64` 或 `arm64` 架构；需要使用`hdc`工具侧载至设备 |
+| **HarmonyOS / OpenHarmony** 5.0+ | ✅ 稳定 | `x86_64` 或 `arm64` 架构；未上架，需要使用`hdc`工具侧载至设备 |
 
 应用内更新支持 Android、Windows、Linux；macOS 会跳转到 Releases 页面（见[更新与版本](#更新与版本)）。
 
@@ -276,6 +273,7 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 | [Flutter](https://flutter.dev/) | 跨平台 UI 框架 |
 | [Riverpod](https://riverpod.dev/) | 状态管理与依赖注入 |
 | [mpv_audio_kit](https://pub.dev/packages/mpv_audio_kit) · [audio_service](https://pub.dev/packages/audio_service) | 音频播放（libmpv 引擎）+ 后台与系统媒体控制 |
+| [SuperLyricApi](https://github.com/HChenX/SuperLyricApi) | Android 原生 Binder 歌词发布 |
 | [audio_service_win](https://github.com/NaivG/audio_service_win) · [audio_service_mpris](https://pub.dev/packages/audio_service_mpris) | Windows SMTC + Linux MPRIS 媒体控制 |
 | [tray_manager](https://pub.dev/packages/tray_manager) | 桌面系统托盘 |
 | [http](https://pub.dev/packages/http) | 统一 HTTP 客户端 |
@@ -363,6 +361,7 @@ flutter run           # 调试运行
 - SnowNLP 文本处理：[SnowNLP](https://github.com/isnowfy/snownlp)
 - Apple Music样式参考：[AMLL](https://github.com/Steve-xmh/applemusic-like-lyrics)
 - iOS风味组件设计参考：[prism_ui](https://github.com/chen08209/prism_ui)
+- 基于 Binder 的歌词模块与API：[SuperLyric](https://github.com/HChenX/SuperLyric)
 
 ---
 

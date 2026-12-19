@@ -105,7 +105,7 @@ PlayerCoordinator  ←── RoamingService
 - **DualAudioService**（`features/player/logic/dual_audio_service.dart`）：A/B 双播放器 + equal-power 曲线交叉淡入淡出；音效链（均衡器、压缩器、交叉回馈、回声、立体声增强）与音频输出挂在这一层，播放状态通过 `ValueNotifier` 向上广播。它只接受本地路径或 loopback URL，不直连 CDN。
 - **ApiService**（`core/network/api_service.dart`）：B 站接口语义层——取流、搜索、收藏夹、多 P、推荐等，把接口响应整理成 `domain/` 模型。`getAudioUrl` 只保留给管理器不可用、充电试看和短音频显式离线下载。
 - **BiliClient**（`core/network/bili_client.dart`）：传输层——HTTP、Cookie 装配、WBI 补签、异常体系与重试预算。
-- **旁路订阅**：`NotificationService`（系统媒体通知与媒体会话元数据）、`PipService`、`LanSyncService` 消费播放状态；`OfflineCacheService` 在断网时把取流回退到本地缓存。
+- **旁路订阅**：`NotificationService`（系统媒体通知与媒体会话元数据）、`PipService`、`LanSyncService` 消费播放状态；`OfflineCacheService` 在断网时把取流回退到本地缓存。Android 端另有 SuperLyric 歌词发布桥（`superLyricSyncProvider` → `android/.../superlyric/SuperLyricBridge.kt`）：等系统媒体会话真正切到当前曲目后发布对应歌词文档，停止 / 无歌词时清除；播放进度、暂停与倍速由 SuperLyric 服务端从 MediaSession 采集，客户端不逐帧推送。
 - **数据源**：`PlaylistService` 是歌单 / 收藏 / 历史的单一数据源，UI 通过 Provider 读取，不自行维护副本。
 
 ---

@@ -12,6 +12,9 @@ import 'package:bilimusic/features/lyrics/lyric_progress_source.dart';
 import 'package:bilimusic/features/lyrics/lyric_source.dart';
 import 'package:bilimusic/app/app_providers.dart';
 import 'package:bilimusic/features/lyrics/logic/desktop_lyric_frame_resolver.dart';
+import 'package:bilimusic/features/lyrics/logic/super_lyric_document.dart';
+import 'package:bilimusic/features/lyrics/services/super_lyric_service.dart';
+import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/features/lyrics/lyrics_service.dart';
 import 'package:bilimusic/features/settings/settings_manager.dart';
@@ -412,4 +415,142 @@ class DesktopLyricsSync extends Notifier<void> {
       await settings.setDesktopLyricsPosition(x, y, position.monitorName);
     }());
   }
+}
+
+/// Android 原生侧 SuperLyricApi 歌词推送同步器。
+///
+/// 只负责把「当前曲目有效歌词」与「系统媒体会话实际曲目」对齐后推给原生：
+/// - 媒体会话尚未切到当前曲目（crossfade 中 / 元数据尚未上报）时先不动旧歌词；
+/// - 媒体会话切到当前曲目后发布对应文档；没有有效歌词时清除；
+/// - 会话停止（媒体会话曲目清空）时清除。
+///
+/// 播放进度 / 暂停 / 倍速由 SuperLyric 服务端从 MediaSession 采集，
+/// 这里不逐帧推送。
+final superLyricSyncProvider = NotifierProvider<SuperLyricSync, void>(
+  SuperLyricSync.new,
+);
+
+class SuperLyricSync extends Notifier<void> {
+  static const String _clearKey = 'clear';
+
+  SuperLyricService? _service;
+  _SuperLyricCommand? _pending;
+  Future<void>? _drainFuture;
+  String? _scheduledKey;
+  bool _disposed = false;
+
+  @override
+  void build() {
+    _disposed = false;
+    _service = ref.watch(superLyricServiceProvider);
+    final service = _service;
+    if (service == null) {
+      ref.onDispose(() {
+        _disposed = true;
+      });
+      return;
+    }
+
+    final music = ref.watch(currentMusicProvider);
+    final mediaMusic = ref.watch(mediaSessionMusicProvider);
+    final lyrics = ref.watch(currentMusicLyricsProvider).value;
+
+    ref.onDispose(() {
+      _disposed = true;
+    });
+
+    _reconcile(music, mediaMusic, lyrics);
+  }
+
+  void _reconcile(Music? music, Music? mediaMusic, LyricsPayload? lyrics) {
+    if (_disposed) return;
+    if (mediaMusic == null) {
+      // 启动初期尚未建立媒体会话时不主动打扰服务；曾经推过歌词才需要清除。
+      if (_scheduledKey != null && _scheduledKey != _clearKey) {
+        _enqueueClear();
+      }
+      return;
+    }
+    if (music == null || !music.sameTrackAs(mediaMusic)) {
+      // 队列已指向下一首，但系统媒体会话还停在上一首（crossfade / 取流中）：
+      // 保留上一首的歌词不动，等元数据真正切换时再发布新曲目。
+      return;
+    }
+
+    if (lyrics == null || lyrics.songKey != LyricsService.songKeyOf(music)) {
+      _enqueueClear();
+      return;
+    }
+    final document = SuperLyricDocumentBuilder.build(
+      music: mediaMusic,
+      document: lyrics.document,
+    );
+    if (document == null) {
+      _enqueueClear();
+      return;
+    }
+
+    final payload = lyrics;
+    final key = <Object?>[
+      LyricsService.songKeyOf(mediaMusic),
+      mediaMusic.title,
+      mediaMusic.artist.displayName,
+      mediaMusic.album,
+      mediaMusic.duration?.inMilliseconds,
+      payload.songKey,
+      payload.sourceId,
+      identityHashCode(payload.document),
+    ].join('\u0000');
+    _enqueue(_SuperLyricCommand(key: key, document: document));
+  }
+
+  void _enqueueClear() {
+    if (_disposed) return;
+    if (_scheduledKey == _clearKey) return;
+    _scheduledKey = _clearKey;
+    _pending = const _SuperLyricCommand(key: _clearKey);
+    _kickDrain();
+  }
+
+  void _enqueue(_SuperLyricCommand command) {
+    if (_disposed) return;
+    if (command.key == _scheduledKey) return;
+    _scheduledKey = command.key;
+    _pending = command;
+    _kickDrain();
+  }
+
+  void _kickDrain() {
+    if (_drainFuture != null) return;
+    _drainFuture = _drain().whenComplete(() {
+      _drainFuture = null;
+      if (!_disposed && _pending != null) _kickDrain();
+    });
+  }
+
+  Future<void> _drain() async {
+    final service = _service;
+    if (service == null) return;
+    while (!_disposed) {
+      final command = _pending;
+      if (command == null) return;
+      _pending = null;
+      try {
+        if (command.document != null) {
+          await service.publish(command.document!);
+        } else {
+          await service.clear();
+        }
+      } catch (error) {
+        debugPrint('[SuperLyric] 同步歌词失败: $error');
+      }
+    }
+  }
+}
+
+class _SuperLyricCommand {
+  const _SuperLyricCommand({required this.key, this.document});
+
+  final String key;
+  final Map<String, Object?>? document;
 }

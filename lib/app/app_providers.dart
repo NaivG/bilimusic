@@ -26,6 +26,7 @@ import 'package:bilimusic/features/player/logic/sleep_timer_service.dart';
 import 'package:bilimusic/app/home_widget_service.dart';
 import 'package:bilimusic/features/lyrics/lyric_progress_source.dart';
 import 'package:bilimusic/features/lyrics/lyrics_service.dart';
+import 'package:bilimusic/features/lyrics/services/super_lyric_service.dart';
 import 'package:bilimusic/features/player/logic/notification_service.dart';
 import 'package:bilimusic/features/player/logic/player_coordinator.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
@@ -121,7 +122,9 @@ final audioStreamManagerProvider = Provider<AudioStreamManager?>((ref) {
 });
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {
-  return NotificationService();
+  final svc = NotificationService();
+  ref.onDispose(svc.dispose);
+  return svc;
 });
 
 final pipServiceProvider = Provider<PipService>((ref) {
@@ -414,6 +417,15 @@ final lyricProgressSourceProvider = Provider<PlayerLyricProgressSource>((ref) {
   );
   ref.onDispose(source.dispose);
   return source;
+});
+
+/// Android 原生侧 SuperLyricApi 发布桥。
+///
+/// 只有 Android 有对应的原生 Binder 实现；其它平台返回 null，
+/// `superLyricSyncProvider` 因此不会发起任何推送。
+final superLyricServiceProvider = Provider<SuperLyricService?>((ref) {
+  if (!PlatformHelper.isAndroid) return null;
+  return SuperLyricService();
 });
 
 /// 桌面悬浮歌词的原生控制器（Windows/Linux/macOS）。

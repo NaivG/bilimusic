@@ -219,6 +219,9 @@ Future<void> _bootstrapApp() async {
   // Android 桌面播放器小组件：数据桥只在本平台启用，初始化失败不影响启动。
   if (PlatformHelper.isAndroid) {
     unawaited(container.read(homeWidgetServiceProvider).initialize());
+    // SuperLyricApi 歌词推送同步器。
+    // 它没有 UI 监听者；必须保留一个容器订阅。
+    container.listen(superLyricSyncProvider, (_, _) {}, fireImmediately: true);
   }
 
   // 登记给 AppLifecycleManager：退出前要 stop() 音频服务并显式释放 SMTC，

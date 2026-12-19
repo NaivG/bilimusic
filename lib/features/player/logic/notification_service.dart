@@ -1,4 +1,5 @@
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart';
 import 'package:bilimusic/domain/bili_image.dart';
 import 'package:bilimusic/domain/music.dart';
 
@@ -27,6 +28,11 @@ class NotificationService {
 
   NotificationService();
 
+  /// 最近一次上报给系统媒体会话的曲目（null 表示会话已停止）。
+  ///
+  /// SuperLyric 等服务端需要以系统侧实际曲目为准对齐歌词发布时机。
+  final ValueNotifier<Music?> mediaMusic = ValueNotifier<Music?>(null);
+
   /// 初始化通知服务
   void initialize(BaseAudioHandler audioHandler) {
     _audioHandler = audioHandler;
@@ -45,7 +51,10 @@ class NotificationService {
     );
 
     _lastMediaItem = mediaItem;
+    // 先交给 audio_service 更新系统媒体会话，再通知本进程的同步器，
+    // 避免 SuperLyric 发布先于 MediaSession 元数据切换。
     _audioHandler?.mediaItem.add(mediaItem);
+    mediaMusic.value = music;
   }
 
   /// 更新播放状态
@@ -120,5 +129,10 @@ class NotificationService {
     _lastPlaybackState = state;
     _playbackStatePushCount++;
     _audioHandler?.playbackState.add(state);
+    mediaMusic.value = null;
+  }
+
+  void dispose() {
+    mediaMusic.dispose();
   }
 }

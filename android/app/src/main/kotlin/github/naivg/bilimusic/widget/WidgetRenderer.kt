@@ -10,7 +10,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.View
 import android.widget.RemoteViews
-import com.ryanheise.audioservice.AudioServiceActivity
+import github.naivg.bilimusic.MainActivity
 import github.naivg.bilimusic.R
 
 /** 把一份 [WidgetData.Snapshot] 渲染成 RemoteViews。 */
@@ -201,7 +201,7 @@ internal object WidgetRenderer {
         text.replace(Regex("\\s+"), " ").trim()
 
     private fun openAppPendingIntent(context: Context, appWidgetId: Int): PendingIntent {
-        val intent = Intent(context, AudioServiceActivity::class.java).apply {
+        val intent = Intent(context, MainActivity::class.java).apply {
             action = WIDGET_LAUNCH_ACTION
             data = Uri.parse("bilimusic://widget/open/$appWidgetId")
         }

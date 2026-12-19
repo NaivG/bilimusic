@@ -12,7 +12,7 @@ import android.support.v4.media.session.MediaControllerCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
 import com.ryanheise.audioservice.AudioService
-import com.ryanheise.audioservice.AudioServiceActivity
+import github.naivg.bilimusic.MainActivity
 
 /**
  * 小组件上的播放控制。
@@ -133,7 +133,7 @@ class PlayerWidgetActionReceiver : BroadcastReceiver() {
     }
 
     private fun launchApp(context: Context) {
-        val launchIntent = Intent(context, AudioServiceActivity::class.java).apply {
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
             action = WIDGET_LAUNCH_ACTION
             data = Uri.parse("bilimusic://widget/open/controls")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
