@@ -320,7 +320,7 @@ class LandscapeDetailPage extends ConsumerWidget {
           icon: Icons.timer_outlined,
           // 实时文案：倒计时进行中随剩余时间刷新。
           labelListenable: ref.read(sleepTimerServiceProvider).menuLabel,
-          onTap: () => showSleepTimerSheet(anchorContext),
+          onTap: () => showSleepTimerDialog(anchorContext),
         ),
         if (longAudio)
           SheetAction(

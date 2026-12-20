@@ -159,6 +159,35 @@ void main() {
     expect(find.text('未开启定时关闭'), findsOneWidget);
   });
 
+  testWidgets('横屏以弹窗式打开：展示在 BmDialog 中且可操作、关闭', (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(844, 390);
+    addTearDown(tester.view.reset);
+
+    final service = _FakeSleepTimerService();
+    await _pumpHost(tester, service, dialog: true);
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(BmDialog), findsOneWidget);
+    expect(find.byType(BmSheet), findsNothing);
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.text('定时关闭'), findsOneWidget);
+    expect(find.text('快捷定时'), findsOneWidget);
+    expect(find.byIcon(Icons.close_rounded), findsNothing);
+
+    await tester.ensureVisible(find.text('30'));
+    await tester.tap(find.text('30'));
+    await tester.pumpAndSettle();
+    expect(service.started, [(const Duration(minutes: 30), false)]);
+    expect(find.text('30:00'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BmDialog), findsNothing);
+  });
+
   testWidgets('窄屏 + 倒计时状态不溢出', (tester) async {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(320, 568);
@@ -180,8 +209,9 @@ void main() {
 
 Future<void> _pumpHost(
   WidgetTester tester,
-  _FakeSleepTimerService service,
-) async {
+  _FakeSleepTimerService service, {
+  bool dialog = false,
+}) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [sleepTimerServiceProvider.overrideWithValue(service)],
@@ -191,7 +221,9 @@ Future<void> _pumpHost(
           body: Builder(
             builder: (context) => Center(
               child: ElevatedButton(
-                onPressed: () => showSleepTimerSheet(context),
+                onPressed: () => dialog
+                    ? showSleepTimerDialog(context)
+                    : showSleepTimerSheet(context),
                 child: const Text('open'),
               ),
             ),

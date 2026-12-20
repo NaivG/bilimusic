@@ -7,6 +7,7 @@ import 'package:bilimusic/shared/motion/bm_pressable.dart';
 import 'package:bilimusic/shared/motion/motion_scope.dart';
 import 'package:bilimusic/shared/motion/motion_tokens.dart';
 import 'package:bilimusic/shared/ui/controls/bm_icon_button.dart';
+import 'package:bilimusic/shared/ui/overlay/bm_dialog.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_sheet.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
@@ -28,15 +29,51 @@ void showSleepTimerSheet(BuildContext context) {
   );
 }
 
-/// 定时关闭弹层内容。直接订阅 [SleepTimerService.state] 渲染。
-class SleepTimerSheet extends ConsumerStatefulWidget {
+/// 横屏详情页「更多」菜单 → 定时关闭弹窗。
+void showSleepTimerDialog(BuildContext context) {
+  showBmDialog<void>(
+    context: context,
+    builder: (dialogContext) => BmDialog(
+      title: '定时关闭',
+      content: const _SleepTimerPanel(showHeader: false),
+      actions: [
+        BmDialogAction(
+          label: '关闭',
+          onPressed: () => Navigator.of(dialogContext).pop(),
+        ),
+      ],
+    ),
+  );
+}
+
+/// 定时关闭底部单内容。直接订阅 [SleepTimerService.state] 渲染。
+class SleepTimerSheet extends StatelessWidget {
   const SleepTimerSheet({super.key});
 
   @override
-  ConsumerState<SleepTimerSheet> createState() => _SleepTimerSheetState();
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: const _SleepTimerPanel(showHeader: true),
+        ),
+      ),
+    );
+  }
 }
 
-class _SleepTimerSheetState extends ConsumerState<SleepTimerSheet> {
+/// 定时关闭内容面板：底部单带标题栏，弹窗由 [BmDialog] 提供标题栏。
+class _SleepTimerPanel extends ConsumerStatefulWidget {
+  const _SleepTimerPanel({required this.showHeader});
+
+  final bool showHeader;
+
+  @override
+  ConsumerState<_SleepTimerPanel> createState() => _SleepTimerPanelState();
+}
+
+class _SleepTimerPanelState extends ConsumerState<_SleepTimerPanel> {
   /// 自定义时长（分钟）。
   int _customMinutes = 25;
 
@@ -54,39 +91,34 @@ class _SleepTimerSheetState extends ConsumerState<SleepTimerSheet> {
       valueListenable: _service.state,
       builder: (context, timer, _) {
         final waiting = timer.phase == SleepTimerPhase.waitingTrackEnd;
-        return SingleChildScrollView(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildHeader(),
-                  const SizedBox(height: BmTokens.s2),
-                  _StatusCard(
-                    timer: timer,
-                    onExtend: () => _service.extend(const Duration(minutes: 5)),
-                    onCancel: _service.cancel,
-                    onPauseNow: () => _service.setFinishCurrentTrack(false),
-                  ),
-                  const SizedBox(height: BmTokens.s5),
-                  const _SectionLabel(title: '快捷定时', trailing: '点按即开始'),
-                  const SizedBox(height: BmTokens.s2),
-                  _buildPresets(timer),
-                  const SizedBox(height: BmTokens.s3),
-                  _buildCustomCard(timer),
-                  // 等待本曲结束时已经到点，不再提供停止时机切换。
-                  if (!waiting) ...[
-                    const SizedBox(height: BmTokens.s5),
-                    const _SectionLabel(title: '停止时机'),
-                    const SizedBox(height: BmTokens.s2),
-                    _buildModeSelector(timer),
-                  ],
-                ],
-              ),
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (widget.showHeader) ...[
+              _buildHeader(),
+              const SizedBox(height: BmTokens.s2),
+            ],
+            _StatusCard(
+              timer: timer,
+              onExtend: () => _service.extend(const Duration(minutes: 5)),
+              onCancel: _service.cancel,
+              onPauseNow: () => _service.setFinishCurrentTrack(false),
             ),
-          ),
+            const SizedBox(height: BmTokens.s5),
+            const _SectionLabel(title: '快捷定时', trailing: '点按即开始'),
+            const SizedBox(height: BmTokens.s2),
+            _buildPresets(timer),
+            const SizedBox(height: BmTokens.s3),
+            _buildCustomCard(timer),
+            // 等待本曲结束时已经到点，不再提供停止时机切换。
+            if (!waiting) ...[
+              const SizedBox(height: BmTokens.s5),
+              const _SectionLabel(title: '停止时机'),
+              const SizedBox(height: BmTokens.s2),
+              _buildModeSelector(timer),
+            ],
+          ],
         );
       },
     );

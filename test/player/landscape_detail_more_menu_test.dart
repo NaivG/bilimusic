@@ -96,6 +96,15 @@ void main() {
 
     expect(favorited, isTrue);
     expect(find.byType(BmMenuSurface), findsNothing);
+
+    await tester.tap(moreButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('定时关闭'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(BmDialog), findsOneWidget);
+    expect(find.byType(BmSheet), findsNothing);
+    expect(find.text('快捷定时'), findsOneWidget);
   });
 }
 
@@ -104,12 +113,23 @@ class _StubSettingsNotifier extends SettingsNotifier {
   SettingsState build() => const SettingsState();
 }
 
-/// 只暴露菜单文案的定时服务替身，不建 StopWatchTimer 或播放器。
+/// 只暴露菜单文案与空闲状态的定时服务替身，不建 StopWatchTimer 或播放器。
 class _FakeSleepTimerService implements SleepTimerService {
   final ValueNotifier<String> _menuLabel = ValueNotifier<String>('定时关闭');
 
   @override
+  final ValueNotifier<SleepTimerUiState> state = ValueNotifier(
+    const SleepTimerUiState(phase: SleepTimerPhase.idle),
+  );
+
+  @override
   ValueNotifier<String> get menuLabel => _menuLabel;
+
+  @override
+  SleepTimerUiState get uiState => state.value;
+
+  @override
+  bool get isActive => state.value.isActive;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
