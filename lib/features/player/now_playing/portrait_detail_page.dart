@@ -10,6 +10,7 @@ import 'package:bilimusic/features/lyrics/widgets/lyric_section.dart';
 import 'package:bilimusic/features/lyrics/lyric_source.dart';
 import 'package:bilimusic/features/player/now_playing/album_section.dart';
 import 'package:bilimusic/features/player/now_playing/now_playing_action_bar.dart';
+import 'package:bilimusic/features/player/now_playing/now_playing_playlist_panel.dart';
 import 'package:bilimusic/features/player/long_audio_providers.dart';
 import 'package:bilimusic/features/player/widgets/long_audio_bookmark_manager.dart';
 import 'package:bilimusic/features/player/widgets/long_audio_bookmark_sheet.dart';
@@ -50,6 +51,13 @@ class PortraitDetailPage extends ConsumerStatefulWidget {
   final VoidCallback onTogglePlay;
   final VoidCallback onToggleShowLyrics;
   final VoidCallback onPlaylist;
+
+  /// 当前播放列表是否在内容区展开（替换专辑 / 歌词视图）。
+  final bool showPlaylist;
+
+  /// 关闭播放列表回到原视图；不传时退回 [onPlaylist]。
+  final VoidCallback? onClosePlaylist;
+
   final Function(String) onLoadLyric;
   final Function(Duration) onSeek;
   final VoidCallback onTogglePlayMode;
@@ -72,6 +80,8 @@ class PortraitDetailPage extends ConsumerStatefulWidget {
     required this.onTogglePlay,
     required this.onToggleShowLyrics,
     required this.onPlaylist,
+    this.showPlaylist = false,
+    this.onClosePlaylist,
     required this.onLoadLyric,
     required this.onSeek,
     required this.onTogglePlayMode,
@@ -165,13 +175,34 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
       body: Stack(
         children: [
           Positioned.fill(child: _buildBackground(context, fluid)),
-          Column(
-            children: [
-              Expanded(child: _buildContentStack()),
-              _buildActionBar(),
-            ],
+          Positioned.fill(
+            child: NowPlayingPlaylistSwitcher(
+              showPlaylist: widget.showPlaylist,
+              panel: _buildPlaylistView(context),
+              child: Column(
+                children: [
+                  Expanded(child: _buildContentStack()),
+                  _buildActionBar(),
+                ],
+              ),
+            ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// 当前播放列表：替换 AppBar 以下的整块内容区（含底部操作条）。
+  /// 进入 / 退出由 [NowPlayingPlaylistSwitcher] 做卷轴展开与收回。
+  Widget _buildPlaylistView(BuildContext context) {
+    final appBarHeight = MediaQuery.paddingOf(context).top + kToolbarHeight;
+    return Padding(
+      padding: EdgeInsets.only(top: appBarHeight),
+      child: NowPlayingPlaylistPanel(
+        onClose: widget.onClosePlaylist ?? widget.onPlaylist,
+        safeTop: false,
+        safeLeft: true,
+        safeBottom: false,
       ),
     );
   }

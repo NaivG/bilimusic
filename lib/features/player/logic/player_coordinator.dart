@@ -49,8 +49,8 @@ class PlayerCoordinator {
   final ApiService _apiService;
   final RoamingService _roamingService;
 
-  // AutoMix 运行时（解码 + 分析 + 规划）。null 表示不可用（OHOS 占位模式 /
-  // 测试没传），此时整条 AutoMix 链路完全不存在，行为与引入它之前一模一样。
+  // AutoMix 运行时（解码 + 分析 + 规划）。null 表示不可用（测试没传 /
+  // 未注入服务），此时整条 AutoMix 链路完全不存在，行为与引入它之前一模一样。
   // 公开字段 + `this.automix` 形参：与上面几个 required 依赖不同，它是可选的，
   // 现有测试不传它也照常工作。
   final AutomixService? automix;
@@ -58,6 +58,10 @@ class PlayerCoordinator {
   final Random _random = Random();
   bool _isHandlingCompletion = false;
   Timer? _debounceTimer;
+  // 自动续播（自然播完后自动切下一首）是否处于 100ms 防抖窗口，或对应
+  //  intent 仍在取流 / 装载。
+  bool _autoAdvanceScheduled = false;
+  int? _autoAdvanceEpoch;
   Timer? _countdownTimer; // 倒计时定时器
   DateTime? _crossfadeStartTime; // crossfade开始时间戳
   int? _activeCrossfadeMs; // 本次 crossfade 实际采用的 fade 时长（倒计时展示用）
@@ -358,6 +362,13 @@ class PlayerCoordinator {
     _pendingPlayIntent = null;
   }
 
+  /// 取消尚未触发的下一首 / 上一首防抖，并清掉其中的自动续播标记。
+  void _cancelDebouncedSwitch() {
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _autoAdvanceScheduled = false;
+  }
+
   void _clearPreloadState() {
     _preloadedMusic = null;
     _preloadedIndex = null;
@@ -410,11 +421,14 @@ class PlayerCoordinator {
 
   bool get _standbyReady => _hasValidPreload && _audioService.isStandbyReady;
 
-  /// 播放当前曲目
-  Future<void> _playCurrentTrack() async {
+  /// 播放当前曲目。
+  ///
+  /// [autoAdvance] 表示这是自然播完后的自动续播（而非用户切歌）。
+  Future<void> _playCurrentTrack({bool autoAdvance = false}) async {
     final intent = _beginPlayIntent();
+    _autoAdvanceEpoch = autoAdvance ? intent : null;
     // 明确的切歌动作优先于还在防抖窗口里的「下一首」。
-    _debounceTimer?.cancel();
+    _cancelDebouncedSwitch();
 
     // 任何一次实际切歌（手动/漫游等）都视为用户接管，
     // 清除定时关闭的「播完暂停」等待。
@@ -431,6 +445,7 @@ class PlayerCoordinator {
     if (music == null) {
       await _audioService.stop();
       if (_pendingPlayIntent == intent) _pendingPlayIntent = null;
+      if (_autoAdvanceEpoch == intent) _autoAdvanceEpoch = null;
       return;
     }
 
@@ -479,10 +494,11 @@ class PlayerCoordinator {
 
       // 播放已开始，后续记账不再阻塞完成事件 / 预加载。
       if (_pendingPlayIntent == intent) _pendingPlayIntent = null;
+      if (_autoAdvanceEpoch == intent) _autoAdvanceEpoch = null;
 
       // AutoMix：当前曲目一开始播就后台分析它（结果进服务缓存），这样预载
       // 下一首时只剩一首要算，90 秒的预载窗口才够用。分析失败只记日志，
-      // 不影响播放；AutoMix 关闭 / 占位模式下 automix 为 null，整段不存在。
+      // 不影响播放；AutoMix 关闭时 automix 为空，整段不存在。
       //
       // 流任务不做 AutoMix：分析器按本地文件解码，经 loopback 边下边分析会受
       // task 生命周期影响，而且长音频也不该整份分析。
@@ -509,11 +525,14 @@ class PlayerCoordinator {
       debugPrint('[PlayerCoordinator] Error playing current track: $e');
       _detachActiveStreamSession();
       _activeRemoteMusic = null;
+      // 播放器已经停掉，不会再有完成事件；别让「播完暂停」挂空。
+      pauseAfterCurrentTrack.value = false;
       await _audioService.stop();
     } finally {
       if (_pendingPlayIntent == intent) {
         _pendingPlayIntent = null;
       }
+      if (_autoAdvanceEpoch == intent) _autoAdvanceEpoch = null;
     }
   }
 
@@ -789,6 +808,34 @@ class PlayerCoordinator {
     _updateNotificationControls();
   }
 
+  /// 「播完本曲后暂停」此刻能否挂到当前曲目的完成事件上。
+  ///
+  /// 自动续播 / crossfade / AutoMix 过渡已在途、或当前曲目已经播完 / 处于
+  /// 暂停、空闲时返回 false。
+  bool get canWaitForCurrentTrackEnd {
+    if (_isCountdownActive || _isHandlingCompletion) return false;
+    if (_autoAdvanceScheduled) return false;
+    final autoEpoch = _autoAdvanceEpoch;
+    if (autoEpoch != null && _pendingPlayIntent == autoEpoch) return false;
+
+    final state = _audioService.playerState.value;
+    if (state is PlayerPaused || state is PlayerIdle) return false;
+    if (state is PlayerCompleted && !_hasPendingPlayIntent) return false;
+    return _audioService.isPlaying || _hasPendingPlayIntent;
+  }
+
+  /// 定时关闭到点：立即暂停。
+  ///
+  /// 暂停当前活跃播放器，并作废还在取流 / 装载 / 自动续播的旧请求。
+  Future<void> pauseForSleepTimer() async {
+    pauseAfterCurrentTrack.value = false;
+    _cancelDebouncedSwitch();
+    _cancelPendingPlayIntent();
+    _audioService.invalidatePendingPlay();
+    await _audioService.pause();
+    _updateNotificationControls();
+  }
+
   /// 定时关闭：等待当前歌曲播完后暂停（不打断正在播放的这首歌）。
   void armPauseAfterCurrentTrack() {
     debugPrint('[PlayerCoordinator] 定时关闭：等待当前歌曲播放完毕后暂停');
@@ -803,7 +850,9 @@ class PlayerCoordinator {
   /// 停止播放
   Future<void> stop() async {
     _cancelPendingPlayIntent();
-    _debounceTimer?.cancel();
+    _cancelDebouncedSwitch();
+    // 用户停播即接管：结束可能还挂着的「播完暂停」等待。
+    pauseAfterCurrentTrack.value = false;
     // 先卸载播放器再取消流任务：反过来的话，loopback body 被掐断可能先触发
     // mpv 的 EOF/完成事件，把「用户停止」误当成自然播完而自动切下一首。
     await _audioService.stop();
@@ -836,21 +885,28 @@ class PlayerCoordinator {
   }
 
   /// 播放下一首(手动触发,不使用crossfade)
-  Future<void> playNext() async {
+  Future<void> playNext() => _playNextDebounced(auto: false);
+
+  /// 播放下一首的共用编排。[auto] 为 true 表示自然播完后的自动续播。
+  Future<void> _playNextDebounced({required bool auto}) async {
     // 如果正在crossfade或倒计时中,取消并立即切换
     if (_isCountdownActive || _audioService.isFading) {
       debugPrint('[PlayerCoordinator] 取消倒计时/crossfade，执行手动下一首');
       _stopCountdown();
+      _cancelDebouncedSwitch();
       // 取消crossfade并播放当前曲目
       await _audioService.cancelAndPlay(null);
-      await _playCurrentTrack();
+      await _playCurrentTrack(autoAdvance: auto);
       _notificationService.sendCustomEvent({'type': 'next'});
       return;
     }
 
     // 防抖: 100ms内的多次点击只执行最后一次
-    _debounceTimer?.cancel();
+    _cancelDebouncedSwitch();
+    _autoAdvanceScheduled = auto;
     _debounceTimer = Timer(const Duration(milliseconds: 100), () async {
+      _debounceTimer = null;
+      _autoAdvanceScheduled = false;
       final nextIndex = _playlistService.getNextIndex(
         _audioService.playMode.value,
         random: _random,
@@ -860,7 +916,7 @@ class PlayerCoordinator {
         _playlistService.setCurrentIndex(nextIndex);
         // 取消预加载
         _clearPreloadState();
-        await _playCurrentTrack();
+        await _playCurrentTrack(autoAdvance: auto);
         _notificationService.sendCustomEvent({'type': 'next'});
       }
     });
@@ -880,8 +936,9 @@ class PlayerCoordinator {
     }
 
     // 防抖
-    _debounceTimer?.cancel();
+    _cancelDebouncedSwitch();
     _debounceTimer = Timer(const Duration(milliseconds: 100), () async {
+      _debounceTimer = null;
       // 如果当前歌曲播放超过3秒,则重新播放当前歌曲
       if (_audioService.currentPosition > const Duration(seconds: 3)) {
         await _audioService.seek(Duration.zero);
@@ -954,7 +1011,7 @@ class PlayerCoordinator {
 
     // 被删曲目的在途取流不得再落到播放器上（它已经不在队列里了）。
     _cancelPendingPlayIntent();
-    _debounceTimer?.cancel();
+    _cancelDebouncedSwitch();
     _clearPreloadState();
     if (_isCountdownActive || _audioService.isFading) {
       // 与手动切歌一致：crossfade 进行中先取消过渡，再照常切下一首。
@@ -973,7 +1030,9 @@ class PlayerCoordinator {
   /// 清空播放列表（带停播放器副作用；纯数据操作由 UI 经 playlistCommands 直连 Service）
   Future<void> clearPlaylist() async {
     _cancelPendingPlayIntent();
-    _debounceTimer?.cancel();
+    _cancelDebouncedSwitch();
+    // 队列清空后当前等待中的「播完暂停」也失去意义。
+    pauseAfterCurrentTrack.value = false;
     // 同 stop()：先卸载播放器，再取消流任务，避免 body 中断被误判为播完。
     await _playlistService.clearPlaylist();
     await _audioService.stop();
@@ -1665,7 +1724,7 @@ class PlayerCoordinator {
         return;
       }
 
-      // 定时关闭（播完整首）：当前曲目播完即暂停，不再自动切歌
+      // 定时关闭（播完本曲）：当前曲目播完即暂停，不再自动切歌
       if (pauseAfterCurrentTrack.value) {
         debugPrint('[PlayerCoordinator] 定时关闭：当前歌曲播放完毕，暂停播放');
         pauseAfterCurrentTrack.value = false;
@@ -1682,10 +1741,14 @@ class PlayerCoordinator {
       }
 
       final playMode = _audioService.playMode.value;
+      // 定时关闭可能在本回调的 await 期间到点接管（pauseForSleepTimer 会
+      // 递增意图世代）：loop 分支 seek 完先确认没被接管，再决定是否 resume。
+      final completionIntent = _playIntentEpoch;
 
       if (playMode == PlayMode.loop) {
         // 单曲循环:直接重播
         await _audioService.seek(Duration.zero);
+        if (!_isCurrentIntent(completionIntent)) return;
         await _audioService.resume();
       } else if (!_automixOn &&
           _settingsManager.crossfadeEnabled &&
@@ -1724,7 +1787,7 @@ class PlayerCoordinator {
         // 降级:普通切换
         if (!_settingsManager.autoPlayNext) return;
         debugPrint('[PlayerCoordinator] 降级为普通切换');
-        await playNext();
+        await _playNextDebounced(auto: true);
       }
 
       _notificationService.sendCustomEvent({'type': 'trackChanged'});
@@ -2079,7 +2142,7 @@ class PlayerCoordinator {
     _playlistService.currentIndex.removeListener(_onCurrentIndexChanged);
     _playlistService.favorites.removeListener(_onFavoritesChanged);
 
-    _debounceTimer?.cancel();
+    _cancelDebouncedSwitch();
     _countdownTimer?.cancel();
     pauseAfterCurrentTrack.dispose();
     roamingNotifier.dispose();

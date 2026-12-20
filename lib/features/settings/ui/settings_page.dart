@@ -8,6 +8,7 @@ import 'package:bilimusic/features/lyrics/lyrics_providers.dart';
 import 'package:bilimusic/features/settings/settings_manager.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/features/onboarding/ui/open_onboarding.dart';
+import 'package:bilimusic/features/settings/ui/widgets/app_background_settings_section.dart';
 import 'package:bilimusic/features/settings/ui/widgets/theme_picker.dart';
 import 'package:bilimusic/shared/theme/theme_registry.dart';
 import 'package:bilimusic/shared/ui/gallery/bm_gallery_page.dart';
@@ -22,10 +23,10 @@ import 'package:bilimusic/shared/utils/app_version.dart';
 import 'package:bilimusic/shared/utils/platform_helper.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
 
-/// 设置页：页头 + 分组白卡，共八组。
+/// 设置页：页头 + 分组白卡，共九组。
 ///
-/// 分区顺序固定为通知 → 播放 → 音频 → 外观 → 歌词 → 设备与同步 →
-/// 数据 → 关于；横屏壳直接复用本页（[showAppBar] 传 false）。
+/// 分区顺序固定为通知 → 播放 → 音频 → 外观 → 背景 → 歌词 →
+/// 设备与同步 → 数据 → 关于；横屏壳直接复用本页（[showAppBar] 传 false）。
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
 
@@ -142,6 +143,7 @@ class SettingsPage extends ConsumerWidget {
           ),
           _buildAudioGroup(ref, settings),
           _buildAppearanceGroup(ref, settings),
+          const AppBackgroundSettingsSection(),
           _buildLyricsGroup(ref, settings, ref.read(settingsProvider.notifier)),
           _buildDeviceGroup(ref, settings),
           _buildDataGroup(settings, ref.read(settingsProvider.notifier)),
@@ -368,7 +370,7 @@ class SettingsPage extends ConsumerWidget {
         ),
         BmSettingsSwitchRow(
           title: '流体背景效果',
-          subtitle: '为页面启用模糊背景',
+          subtitle: '为播放详情页启用模糊背景',
           icon: Icons.auto_awesome_outlined,
           value: settings.fluidBackground,
           onChanged: notifier.setFluidBackground,

@@ -11,6 +11,7 @@ import 'package:bilimusic/shared/motion/motion_tokens.dart';
 import 'package:bilimusic/shared/ui/menu/bm_menu_row.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_typography.dart';
 
 /// Lucent 移动端菜单 builder。
 ///
@@ -54,6 +55,7 @@ class AppMobileMenuWidgetBuilder extends MobileMenuWidgetBuilder {
     Widget child,
   ) {
     final colors = context.bmColors;
+    final type = context.bmType;
     return Container(
       decoration: BoxDecoration(
         color: colors.floating,
@@ -61,7 +63,16 @@ class AppMobileMenuWidgetBuilder extends MobileMenuWidgetBuilder {
         border: Border.all(color: colors.hairline, width: 0.5),
       ),
       padding: const EdgeInsets.all(BmTokens.menuInset),
-      child: child,
+      // 菜单浮层挂在根 Overlay 上、没有 Material 祖先，必须自己提供
+      // DefaultTextStyle；否则会继承 MaterialApp 的黄色双下划线 fallback。
+      // 孩子们这其实是个bug，不是我的小巧思设计
+      child: DefaultTextStyle(
+        style: type.body.copyWith(
+          color: colors.textPrimary,
+          decoration: TextDecoration.none,
+        ),
+        child: child,
+      ),
     );
   }
 

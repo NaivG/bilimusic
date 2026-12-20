@@ -1,22 +1,17 @@
 <template>
   <div class="login-page">
-    <!-- 安全区容器：左右内缩同一个 px 值（见 common/device.js safeHorizontalInsetPx）。
-         标题行在最顶部，不收进来的话会被圆弧切掉。 -->
     <div
       class="safe"
       style="padding-left: {{ safeInsetPx }}px; padding-right: {{ safeInsetPx }}px"
     >
-      <!-- 标题与状态：官方手表小程序样式 —— 贴顶、居中「‹ 标题」红色返回 -->
+      <!-- 标题与状态：贴顶居中「‹ 标题」白色返回 -->
       <div class="header">
         <text class="header-back" onclick="goBack">‹ {{ title }}</text>
         <text class="status" style="color: {{ statusColor }};">{{ statusText }}</text>
       </div>
 
-      <!-- 二维码 / 已登录信息：整块可点 —— 未登录时点它重新出码
-           （失效、加载失败也靠点这里重试，页面底部不再放「刷新」按钮）。
-           <qrcode> 自己也绑一遍：二维码在屏时正是最想刷新的时候，
-           万一该组件在某个 runtime 上不把点击冒泡给父层，这一层还能兜住
-           （onQrTap 有 busy 守卫，重复触发只跑一次）。 -->
+      <!-- 二维码 / 已登录信息：整块可点（失效、加载失败都点它重试）。
+           <qrcode> 自己也绑一遍，防止点击不冒泡。 -->
       <div class="qr-box" onclick="onQrTap">
         <qrcode if="{{ qrUrl }}" class="qr" value="{{ qrUrl }}" onclick="onQrTap"></qrcode>
         <div else class="qr-placeholder">
@@ -24,15 +19,13 @@
         </div>
       </div>
 
-      <!-- 提示与倒计时 -->
-      <text class="hint">{{ hint }}</text>
+      <!-- 倒计时 -->
       <text class="countdown" if="{{ countdown > 0 }}">二维码有效期 {{ countdown }}s</text>
 
       <!-- 联调诊断信息 -->
       <text class="diag" if="{{ diag }}">{{ diag }}</text>
 
-      <!-- 操作：只有居中一个「返回」。重新出码走二维码本身（点二维码）
-           —— 本页的去处只有一个，不再并排第二个同义按钮 -->
+      <!-- 操作：只有居中一个「返回」 -->
       <div class="actions">
         <div class="btn" onclick="goBack">
           <text class="btn-text">返回</text>
@@ -53,20 +46,18 @@ const STATUS_TEXT = {
   idle: "未开始",
   loading: "正在申请二维码…",
   waiting: "请用哔哩哔哩客户端扫码",
-  scanned: "已扫码，请在手机上确认",
   success: "登录成功",
   expired: "二维码已失效",
   error: "出错了",
 };
 
 const STATUS_COLOR = {
-  idle: "#aaaaaa",
-  loading: "#aaaaaa",
-  waiting: "#ffffff",
-  scanned: "#ffcc44",
-  success: "#4ade80",
-  expired: "#ff8c8c",
-  error: "#ff5a5a",
+  idle: "rgba(255, 255, 255, 0.45)",
+  loading: "rgba(255, 255, 255, 0.45)",
+  waiting: "rgba(255, 255, 255, 0.82)",
+  success: "#6ee7a0",
+  expired: "#ff8f8f",
+  error: "#ff7b7b",
 };
 
 export default {
@@ -76,7 +67,6 @@ export default {
     placeholder: "二维码准备中…",
     statusText: STATUS_TEXT.loading,
     statusColor: STATUS_COLOR.loading,
-    hint: "",
     diag: "",
     countdown: 0,
     loggedIn: false,
@@ -125,7 +115,6 @@ export default {
     if (type === "qrcode") {
       this.qrUrl = payload.url || "";
       this.placeholder = "二维码准备中…";
-      this.hint = "手机哔哩哔哩「我的-扫一扫」（点二维码刷新）";
       if (this.qrUrl) {
         this.startCountdown();
       } else {
@@ -145,7 +134,6 @@ export default {
         this.title = "已登录";
         this.qrUrl = "";
         this.placeholder = session.snapshot().uname || "已登录";
-        this.hint = "登录态已保存，可离线保留";
         this.stopCountdown();
         this.countdown = 0;
       } else if (status === "expired" || status === "error") {
@@ -177,7 +165,6 @@ export default {
     this.busy = true;
     this.loggedIn = false;
     this.title = "扫码登录";
-    this.hint = "在手机哔哩哔哩「我的-扫一扫」中扫描";
     this.diag = "";
     this.qrUrl = "";
     this.placeholder = "二维码准备中…";
@@ -199,7 +186,6 @@ export default {
     this.placeholder = info.uname || "已登录";
     this.statusText = info.uname ? info.uname + "（mid " + info.mid + "）" : "登录态有效";
     this.statusColor = STATUS_COLOR.success;
-    this.hint = "";
     this.countdown = 0;
   },
 
@@ -239,6 +225,11 @@ export default {
 </script>
 
 <style>
+/* ==========================================================================
+   极简主题 · 扫码登录
+   白色码卡是页面唯一亮块，状态行与返回键都克制退后
+   ========================================================================== */
+
 .login-page {
   width: 100%;
   height: 100%;
@@ -248,8 +239,7 @@ export default {
   background-color: #000;
 }
 
-/* 安全区容器：占满整屏宽，左右内缩是同一个 px 值（模板内联 style 绑定）。
-   不用「百分比宽 + 交叉轴居中」的盒子：渲染层会左锚定，见 common/device.js。 */
+/* 安全区容器：全宽 + 左右各内缩同一个 px 值（safeInsetPx） */
 .safe {
   width: 100%;
   height: 100%;
@@ -258,11 +248,10 @@ export default {
   align-items: center;
 }
 
-/* 头部：贴顶、居中「‹ 标题」红色返回（官方手表小程序样式，上下不做安全区）；
-   状态行跟在标题下面。本页还留着底部按钮作大号操作区 */
+/* 头部：标题 + 状态行，上下不做额外安全区 */
 .header {
   width: 100%;
-  height: 96px;
+  height: 84px;
   flex-direction: column;
   justify-content: center;
   align-items: center;
@@ -270,38 +259,40 @@ export default {
 
 .header-back {
   width: 100%;
-  font-size: 32px;
-  color: #ff3a3a;
-  text-align: center;
-  lines: 1;
-  text-overflow: ellipsis;
-  padding: 8px 20px;
-}
-
-.status {
-  width: 100%;
-  margin-top: 6px;
-  font-size: 24px;
+  font-size: 28px;
   color: #ffffff;
   text-align: center;
   lines: 1;
   text-overflow: ellipsis;
+  padding: 6px 20px;
 }
 
-/* 二维码/账号信息块 = 未登录时的「刷新」按钮（模板里绑了 onclick="onQrTap"） */
+.status {
+  width: 100%;
+  height: 28px;
+  line-height: 28px;
+  margin-top: 2px;
+  font-size: 21px;
+  color: rgba(255, 255, 255, 0.5);
+  text-align: center;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+/* 二维码 / 账号信息块 = 未登录时的「刷新」按钮（模板里绑了 onclick="onQrTap"） */
 .qr-box {
-  width: 220px;
-  height: 220px;
-  margin-top: 8px;
+  width: 200px;
+  height: 200px;
+  margin-top: 10px;
   justify-content: center;
   align-items: center;
   background-color: #ffffff;
-  border-radius: 16px;
+  border-radius: 22px;
 }
 
 .qr {
-  width: 200px;
-  height: 200px;
+  width: 176px;
+  height: 176px;
 }
 
 .qr-placeholder {
@@ -309,22 +300,12 @@ export default {
   height: 100%;
   justify-content: center;
   align-items: center;
-  background-color: #1c1c1c;
-  border-radius: 16px;
+  background-color: #141414;
+  border-radius: 22px;
 }
 
 .placeholder-text {
-  width: 90%;
-  font-size: 24px;
-  color: rgba(255, 255, 255, 0.75);
-  text-align: center;
-  lines: 2;
-  text-overflow: ellipsis;
-}
-
-.hint {
-  width: 100%;
-  margin-top: 10px;
+  width: 82%;
   font-size: 22px;
   color: rgba(255, 255, 255, 0.6);
   text-align: center;
@@ -333,9 +314,11 @@ export default {
 }
 
 .countdown {
-  margin-top: 4px;
-  font-size: 20px;
-  color: rgba(255, 255, 255, 0.45);
+  height: 24px;
+  line-height: 24px;
+  margin-top: 10px;
+  font-size: 19px;
+  color: rgba(255, 255, 255, 0.36);
   text-align: center;
 }
 
@@ -343,70 +326,63 @@ export default {
   width: 100%;
   margin-top: 6px;
   font-size: 16px;
-  color: rgba(120, 200, 255, 0.85);
+  color: rgba(255, 255, 255, 0.4);
   text-align: center;
   lines: 3;
   text-overflow: ellipsis;
 }
 
-/* 底部只有一个居中的「返回」；重新出码走二维码本身（点二维码），所以这里不再是两按钮排布 */
+/* 底部只有一个居中的「返回」：幽灵胶囊按钮 */
 .actions {
   width: 100%;
-  height: 88px;
-  margin-top: 12px;
+  height: 56px;
+  margin-top: 16px;
   justify-content: center;
   align-items: center;
 }
 
 .btn {
-  width: 160px;
-  height: 64px;
+  width: 152px;
+  height: 52px;
   justify-content: center;
   align-items: center;
-  background-color: #2d2d2d;
-  border-radius: 32px;
+  background-color: rgba(255, 255, 255, 0.08);
+  border-radius: 26px;
 }
 
 .btn-text {
-  font-size: 26px;
+  font-size: 23px;
   color: #ffffff;
 }
 
-/* 胶囊屏（手环 9 / 10）不是本项目的设计目标，这块只是老版本的兜底；
-   圆屏安全区不走 @media（对 S1 Pro / Redmi Watch 4 不支持），走 .shape-* class。
-   详见 player.ux 同名注释与 common/device.js 顶部说明。 */
+/* 胶囊屏（手环 9 / 10）是兜底，只保证不溢出破版 */
 @media (shape: pill-shaped) or (max-width: 106) {
   .header {
-    width: 100%;
-    height: 72px;
+    height: 64px;
   }
 
   .header-back {
-    font-size: 26px;
+    font-size: 24px;
   }
 
   .status {
-    font-size: 20px;
+    font-size: 18px;
   }
 
   .qr-box {
-    width: 170px;
-    height: 170px;
-    margin-top: 4px;
+    width: 164px;
+    height: 164px;
+    margin-top: 6px;
+    border-radius: 18px;
   }
 
   .qr {
-    width: 156px;
-    height: 156px;
+    width: 144px;
+    height: 144px;
   }
 
   .placeholder-text {
-    font-size: 20px;
-  }
-
-  .hint {
-    width: 100%;
-    font-size: 18px;
+    font-size: 19px;
   }
 
   .countdown {
@@ -414,24 +390,22 @@ export default {
   }
 
   .diag {
-    width: 100%;
     font-size: 14px;
   }
 
   .actions {
-    width: 100%;
-    height: 72px;
-    margin-top: 6px;
+    height: 48px;
+    margin-top: 10px;
   }
 
   .btn {
-    width: 130px;
-    height: 54px;
-    border-radius: 27px;
+    width: 128px;
+    height: 44px;
+    border-radius: 22px;
   }
 
   .btn-text {
-    font-size: 22px;
+    font-size: 20px;
   }
 }
 </style>

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'package:bilimusic/features/player/pip/pip_service.dart';
+import 'package:bilimusic/features/settings/app_background_provider.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/shared/motion/bm_pressable.dart';
 import 'package:bilimusic/shared/ui/chrome/bm_chrome.dart';
@@ -103,10 +104,14 @@ class DesktopNavBar extends ConsumerWidget {
     final blur = ref.watch(
       settingsProvider.select((settings) => settings.blurEffect),
     );
+    final hasBackground = ref.watch(
+      appBackgroundProvider.select((state) => state.hasBackground),
+    );
 
     return BmChromeSurface(
       edges: const <BmChromeEdge>{BmChromeEdge.bottom},
       blur: blur,
+      transparent: hasBackground,
       child: SizedBox(
         height: BmTokens.controlLg,
         child: Row(

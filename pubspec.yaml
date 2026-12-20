@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.12.1+390
+version: 1.12.2+425
 
 environment:
   sdk: ^3.13.0
@@ -77,6 +77,8 @@ dependencies:
   dart_tui: ^2.0.0 # TUI 客户端,不参与 App UI
   ffi: ^2.2.0 # TUI 的 libmpv FFI 封装使用
   window_manager: ^0.4.3
+  # 应用背景图：EXIF 摆正、缩放最长边 2560 与 PNG 重编码（在 isolate 内执行）
+  image: ^4.13.1
   restart_app: ^1.8.3
   flutter_native_splash: ^2.4.4
   super_context_menu: ^0.9.1
@@ -98,6 +100,12 @@ dependencies:
       url: https://github.com/NaivG/flutter_app_update.git
       ref: fix/spm-package-layout
   permission_handler: ^11.4.0
+  home_widget: ^0.10.0 # Android 桌面播放器小组件的数据桥（原生 RemoteViews 渲染）
+  # 详情页背景渐进模糊，Impeller ImageFilter.shader 实现。
+  progressive_blur:
+    git:
+      url: https://github.com/kekland/progressive_blur.git
+      ref: cd04cda88e5b0658b39283ee457c8a67f7876fa3
   jni: ^1.0.3 # for arm64 global_jni_env build fix (dart-lang/native#3498)
   tray_manager: ^0.7.0
 #  just_aaudio:
@@ -164,12 +172,21 @@ dependency_overrides:
   audio_session:
     path: packages/audio_session
 
+  # super_context_menu 的 platform 补接 OHOS 走 Flutter 实现。
+  super_native_extensions:
+    path: packages/super_native_extensions
+
   # Windows 的 mDNS 实现：bonsoir_windows 7.3.1（pub.dev 最新版）原生 C++ 里
   # DNS-SD 回调线程与平台线程会并发改/读同一个 BonsoirService，只要打开局域网同步后每次退出
   # 会必定把进程崩飞。
   # 修复对应上游 Issue #156 和 #159
   bonsoir_windows:
     path: packages/bonsoir_windows
+
+  # tray_manager 0.7.0 的 Windows 原生菜单实现修复（KB135788）。
+  cnativeapi:
+    git:
+      url: https://github.com/NaivG/cnativeapi.git
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

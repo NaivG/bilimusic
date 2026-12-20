@@ -1,17 +1,22 @@
 <template>
   <div class="volume">
-    <!-- 控制音量按钮：官方音量示例的布局 —— 音量条整条垂直居中，圆屏中线就是
-         整屏最宽处，所以本页不做左右安全区、音量条直接吃满屏宽-->
+    <!-- 顶部读数：小标签 + 大号数字，音量本身就是页面主角 -->
+    <div class="readout">
+      <text class="volume-label">音量</text>
+      <text class="volume-value">{{ volume }}</text>
+    </div>
+    <!-- 调节条：细进度条居中、两侧为轻量 −/+ 图标（本页不做左右安全区，
+         圆屏中线就是整屏最宽处，条直接吃满屏宽） -->
     <div class="volume-bar-container">
-      <image class="action-icon" src="/common/icon/minus.png" onclick="changeVolume(-1)"></image>
+      <image class="step-icon" src="/common/icon/minus.png" onclick="changeVolume(-1)"></image>
       <div class="volume-progress-container">
         <progress class="volume-progress" percent="{{volume}}"></progress>
       </div>
-      <image class="action-icon" src="/common/icon/plus.png" onclick="changeVolume(1)"></image>
+      <image class="step-icon" src="/common/icon/plus.png" onclick="changeVolume(1)"></image>
     </div>
-    <!-- 返回播放页面：官方示例的贴底圆形关闭钮（本页不做「‹ 标题」头部） -->
-    <div class="cancel-container">
-      <image class="action-icon" src="/common/icon/cancel.png" onclick="goBack"></image>
+    <!-- 贴底圆形关闭钮（本页不做「‹ 标题」头部） -->
+    <div class="cancel-container" onclick="goBack">
+      <image class="cancel-icon" src="/common/icon/cancel.png"></image>
     </div>
   </div>
 </template>
@@ -69,97 +74,141 @@ export default {
 </script>
 
 <style>
-/* 整页样式照搬官方音量示例（与其它页的「头部统一样式」是两条路线）：
-   音量条垂直居中 + 贴底圆形关闭钮，上下左右都不做安全区。 */
+/* ==========================================================================
+   极简主题 · 音量页
+   大号读数 + 一条细进度条 + 贴底幽灵关闭钮
+   ========================================================================== */
+
 .volume {
   width: 100%;
   height: 100%;
+  flex-direction: column;
   justify-content: center;
   align-items: center;
   background-color: #000;
 }
 
-.volume-bar-container {
+/* 读数：小标签在上，大号百分比数字在下 */
+.readout {
   width: 100%;
-  height: 140px;
-  justify-content: space-around;
+  flex-direction: column;
   align-items: center;
-  background-color: #2a2a2a;
-  border-radius: 70px;
-}
-.volume-progress-container {
-  width: 50%;
-  height: 30px;
-  justify-content: center;
-  align-items: center;
+  margin-bottom: 12px;
 }
 
-.action-icon {
-  width: 60px;
-  height: 60px;
+.volume-label {
+  width: 100%;
+  height: 28px;
+  line-height: 28px;
+  font-size: 21px;
+  color: rgba(255, 255, 255, 0.38);
+  text-align: center;
+}
+
+.volume-value {
+  width: 100%;
+  height: 108px;
+  line-height: 108px;
+  font-size: 92px;
+  color: #ffffff;
+  text-align: center;
+}
+
+/* 调节条容器：吃满屏宽，垂直居中（圆屏中线最宽） */
+.volume-bar-container {
+  width: 100%;
+  height: 92px;
+  padding-left: 14px;
+  padding-right: 14px;
+  flex-direction: row;
+  justify-content: space-around;
+  align-items: center;
+  background-color: transparent;
+}
+
+.step-icon {
+  width: 56px;
+  height: 56px;
+  opacity: 0.86;
+}
+
+.volume-progress-container {
+  width: 50%;
+  height: 20px;
+  justify-content: center;
+  align-items: center;
 }
 
 .volume-progress {
-  color: #ff3a3a;
-  stroke-width: 30px;
-  layer-color: rgba(255, 255, 255, 0.1);
+  width: 100%;
+  stroke-width: 6px;
+  color: #fb7299;
+  layer-color: rgba(255, 255, 255, 0.14);
 }
 
+/* 贴底圆形关闭钮：8% 白幽灵底 + 细 × 图标 */
 .cancel-container {
   position: absolute;
-  width: 100px;
-  height: 100px;
-  bottom: 18px;
+  width: 72px;
+  height: 72px;
+  bottom: 28px;
   justify-content: center;
   align-items: center;
-  background-color: #2d2d2d;
+  background-color: rgba(255, 255, 255, 0.08);
   border-radius: 50%;
 }
 
-/* 胶囊屏（手环 9 / 10）不是本项目的设计目标，这块只是官方示例的老版本兜底；
-   圆屏不走 @media 也不需要安全区：本页音量条垂直居中，圆屏中线放得下整条 bar，
-   所以不参与 deviceService 的形状 class 体系（见 common/device.js 顶部说明）。 */
+.cancel-icon {
+  width: 30px;
+  height: 30px;
+  opacity: 0.72;
+}
+
+/* 胶囊屏（手环 9 / 10）是兜底：不参与设计目标，只保证不溢出 */
 @media (shape: pill-shaped) or (max-width: 106) {
   .volume {
     align-items: flex-start;
   }
-  .volume-bar-container {
-    width: 100%;
-    height: 370px;
+
+  .readout {
     margin-top: 20px;
-    padding: 10px;
-    justify-content: space-around;
-    flex-direction: column;
-    align-items: center;
-    background-color: #2a2a2a;
-    border-radius: 200px;
+    margin-bottom: 0;
   }
 
-  .action-icon {
-    width: 60px;
-    height: 60px;
-    border-radius: 60px;
+  .volume-value {
+    height: 72px;
+    line-height: 72px;
+    font-size: 60px;
+  }
+
+  .volume-bar-container {
+    width: 100%;
+    height: 300px;
+    padding: 10px;
+    flex-direction: column;
+    justify-content: space-around;
+    align-items: center;
+  }
+
+  .step-icon {
+    width: 48px;
+    height: 48px;
   }
 
   .volume-progress-container {
-    width: 95%;
-    height: 220px;
-  }
-
-  .volume-progress {
-    color: #ff3a3a;
-    stroke-width: 30px;
-    layer-color: rgba(255, 255, 255, 0.1);
+    width: 90%;
+    height: 24px;
   }
 
   .cancel-container {
-    position: absolute;
-    width: 70px;
-    height: 70px;
-    justify-content: center;
-    align-items: center;
-    background-color: #2d2d2d;
-    border-radius: 50%;
+    width: 60px;
+    height: 60px;
+    bottom: 16px;
+  }
+
+  .cancel-icon {
+    width: 26px;
+    height: 26px;
   }
 }
 </style>

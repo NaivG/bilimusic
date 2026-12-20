@@ -55,3 +55,10 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // 小组件原生播放控制直接绑定 audio_service 的 MediaBrowserServiceCompat。
+    implementation("androidx.media:media:1.7.0")
+    // Android 原生侧 SuperLyricApi Binder 歌词发布（AAR 自带 consumer 混淆规则）。
+    implementation("com.github.HChenX:SuperLyricApi:4.0")
+}

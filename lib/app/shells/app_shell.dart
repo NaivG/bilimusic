@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:bilimusic/features/lyrics/lyrics_providers.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
+import 'package:bilimusic/features/settings/app_background_provider.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_toast.dart';
+import 'package:bilimusic/shared/ui/theme/bm_app_backdrop.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
 import 'package:bilimusic/shared/utils/platform_helper.dart';
 import 'package:bilimusic/features/playlist/widgets/playlist_sheet.dart';
@@ -12,6 +14,25 @@ import 'package:bilimusic/app/shells/landscape_shell.dart';
 import 'package:bilimusic/app/shells/player_shortcuts.dart';
 import 'package:bilimusic/app/shells/portrait_shell.dart';
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
+
+/// 应用级背景宿主，铺在整个壳层之外。
+class AppBackgroundHost extends ConsumerWidget {
+  const AppBackgroundHost({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final background = ref.watch(appBackgroundProvider).image;
+    return Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        BmAppBackdrop(image: background),
+        child,
+      ],
+    );
+  }
+}
 
 /// 统一入口Shell - 根据屏幕方向路由到对应的Shell
 class AppShell extends ConsumerStatefulWidget {

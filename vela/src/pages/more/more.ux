@@ -1,8 +1,5 @@
 <template>
   <div class="more-page">
-    <!-- 安全区容器：左右内缩同一个 px 值（见 common/device.js safeHorizontalInsetPx）。
-         头部走官方手表小程序样式：贴顶、居中「‹ 标题」红色返回 ——
-         上下不做安全区，居中的短标题在圆屏上也不会被圆边切掉。 -->
     <div
       class="safe"
       style="padding-left: {{ safeInsetPx }}px; padding-right: {{ safeInsetPx }}px"
@@ -12,8 +9,8 @@
       </div>
 
       <list class="menu">
-        <!-- 用户卡片（单独卡片形式）：头像 + 用户名；未登录时是「点击登录」入口 -->
-        <list-item class="card-wrap" type="card">
+        <!-- 用户区：无边框平铺，头像 + 名称 + 副标题；未登录时右侧是「去登录」 -->
+        <list-item class="user-wrap" type="card">
           <div class="user-card" onclick="onUserCard">
             <image
               class="avatar"
@@ -27,7 +24,9 @@
               <text class="user-sub">{{ userSub }}</text>
             </div>
             <text class="user-action" if="{{ !loggedIn }}">去登录</text>
+            <image class="row-chevron" else src="/common/icon/chevron.png" />
           </div>
+          <div class="user-line"></div>
         </list-item>
 
         <!-- 内容入口 -->
@@ -37,25 +36,24 @@
         <list-item class="menu-item" type="menu" onclick="goRecommend">
           <div class="menu-main">
             <text class="menu-name">官方推荐</text>
-            <text class="menu-desc">B 站推荐流，免登录可听</text>
+            <text class="menu-desc">B 站推荐流 · 免登录</text>
           </div>
-          <text class="menu-arrow">›</text>
+          <image class="row-chevron" src="/common/icon/chevron.png" />
         </list-item>
         <list-item class="menu-item" type="menu" onclick="goFav">
           <div class="menu-main">
             <text class="menu-name">收藏夹</text>
             <text class="menu-desc">我的 B 站收藏</text>
           </div>
-          <text class="menu-arrow">›</text>
+          <image class="row-chevron" src="/common/icon/chevron.png" />
         </list-item>
-        <!-- 本地收藏：手表本机的收藏夹，与登录无关（收藏数据在 @system.storage 上，
-             不进 B 站账号）。免登录可直接进，入口副标题是当前收藏数。 -->
+        <!-- 本地收藏：手表本机收藏夹，与登录无关，免登录直达 -->
         <list-item class="menu-item" type="menu" onclick="goLocalFav">
           <div class="menu-main">
             <text class="menu-name">本地收藏</text>
             <text class="menu-desc">{{ localFavDesc }}</text>
           </div>
-          <text class="menu-arrow">›</text>
+          <image class="row-chevron" src="/common/icon/chevron.png" />
         </list-item>
 
         <!-- 设置项 -->
@@ -67,9 +65,9 @@
             <text class="menu-name">单曲循环</text>
             <text class="menu-desc">播完自动重播当前曲目</text>
           </div>
-          <text class="loop-state {{ loopOn ? 'loop-on' : '' }}">
-            {{ loopOn ? '开' : '关' }}
-          </text>
+          <div class="switch {{ loopOn ? 'switch-on' : '' }}">
+            <div class="switch-knob"></div>
+          </div>
         </list-item>
         <list-item class="menu-item" type="menu" onclick="onClearCache">
           <div class="menu-main">
@@ -82,7 +80,7 @@
             <text class="menu-name">关于</text>
             <text class="menu-desc">应用信息与版本</text>
           </div>
-          <text class="menu-arrow">›</text>
+          <image class="row-chevron" src="/common/icon/chevron.png" />
         </list-item>
         <list-item
           class="menu-item"
@@ -91,7 +89,7 @@
           onclick="onLogout"
         >
           <div class="menu-main">
-            <text class="menu-name danger">退出登录</text>
+            <text class="menu-name menu-name-danger">退出登录</text>
             <text class="menu-desc">{{ loggingOut ? '正在退出…' : '清除本机登录态' }}</text>
           </div>
         </list-item>
@@ -274,16 +272,20 @@ export default {
 </script>
 
 <style>
+/* ==========================================================================
+   极简主题 · 更多页
+   纯黑画布，去掉所有卡片描边：靠字号、灰阶与留白分层
+   ========================================================================== */
+
 .more-page {
   width: 100%;
   height: 100%;
   flex-direction: column;
   align-items: center;
-  background-color: black;
+  background-color: #000;
 }
 
-/* 安全区容器：占满整屏宽，左右内缩是同一个 px 值（模板内联 style 绑定）。
-   不用「百分比宽 + 交叉轴居中」的盒子：部分机型上会左锚定。 */
+/* 安全区容器：全宽 + 左右各内缩同一个 px 值（safeInsetPx） */
 .safe {
   width: 100%;
   height: 100%;
@@ -291,67 +293,70 @@ export default {
   align-items: center;
 }
 
-/* 头部：贴顶、居中「‹ 更多」红色返回（官方手表小程序样式，上下不做安全区） */
+/* 头部：贴顶居中「‹ 更多」，白色 */
 .header {
   width: 100%;
-  height: 64px;
+  height: 68px;
   flex-direction: row;
   justify-content: center;
   align-items: center;
 }
 
 .header-back {
-  font-size: 30px;
-  color: #ff3a3a;
+  font-size: 28px;
+  color: #ffffff;
   padding: 8px 20px;
 }
 
 .menu {
   width: 100%;
   flex: 1;
-  margin-top: 10px;
 }
 
-/* ------------------------------ 用户卡片 ------------------------------ */
+/* ------------------------------ 用户区 ------------------------------ */
 
-.card-wrap {
+.user-wrap {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   width: 100%;
-  height: 148px;
-  margin-bottom: 10px;
+  height: 118px;
+  margin-bottom: 4px;
 }
 
-/* 单独卡片：边框 + 圆角 + 深底，与播放队列条目同风格 */
 .user-card {
   display: flex;
   flex-direction: row;
   align-items: center;
   width: 100%;
-  height: 148px;
-  padding-left: 20px;
-  padding-right: 16px;
-  border: 1px solid rgba(255, 58, 58, 0.45);
-  border-radius: 20px;
-  background-color: rgba(255, 255, 255, 0.06);
+  height: 109px;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
+.user-line {
+  width: 100%;
+  height: 1px;
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 .avatar {
-  width: 92px;
-  height: 92px;
-  border-radius: 46px;
+  width: 76px;
+  height: 76px;
+  border-radius: 38px;
+  background-color: rgba(255, 255, 255, 0.1);
 }
 
 .avatar-fallback {
   color: #ffffff;
-  font-size: 40px;
+  font-size: 30px;
   text-align: center;
-  line-height: 92px;
-  background-color: #2d2d2d;
+  line-height: 76px;
 }
 
 .user-info {
   flex: 1;
-  height: 92px;
+  height: 76px;
   flex-direction: column;
   justify-content: center;
   margin-left: 18px;
@@ -359,6 +364,8 @@ export default {
 
 .user-name {
   width: 100%;
+  height: 38px;
+  line-height: 38px;
   font-size: 30px;
   color: #ffffff;
   lines: 1;
@@ -367,16 +374,25 @@ export default {
 
 .user-sub {
   width: 100%;
-  margin-top: 4px;
-  font-size: 22px;
-  color: rgba(255, 255, 255, 0.55);
+  height: 28px;
+  line-height: 28px;
+  margin-top: 2px;
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.42);
   lines: 1;
   text-overflow: ellipsis;
 }
 
 .user-action {
-  font-size: 24px;
-  color: #ff3a3a;
+  font-size: 23px;
+  color: #fb7299;
+  padding-right: 6px;
+}
+
+.row-chevron {
+  width: 24px;
+  height: 24px;
+  opacity: 0.36;
 }
 
 /* ------------------------------ 分区标题 ------------------------------ */
@@ -384,33 +400,29 @@ export default {
 .section-wrap {
   display: flex;
   width: 100%;
-  height: 52px;
+  height: 58px;
   align-items: flex-end;
+  padding-left: 8px;
 }
 
 .section-title {
-  font-size: 22px;
-  color: rgba(255, 255, 255, 0.45);
-  padding-bottom: 6px;
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.34);
+  padding-bottom: 10px;
 }
 
 /* ------------------------------ 菜单行 ------------------------------ */
 
-/* 尺度向播放队列（player.ux 的 .q-item）看齐：条目本身压到 88px，
-   但条目之间留 14px 空隙 —— 偏紧凑，又不至于挤成一片。
-   队列条目是 84px + 14px，这里多 4px 是因为右侧还有箭头/开关要摆。 */
+/* 无框平铺行：高度与播放队列条目同尺度（84px），行与行之间留 12px 呼吸 */
 .menu-item {
   display: flex;
   flex-direction: row;
   align-items: center;
   width: 100%;
-  height: 88px;
-  margin-bottom: 14px;
-  padding-left: 20px;
-  padding-right: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 18px;
-  background-color: rgba(255, 255, 255, 0.06);
+  height: 84px;
+  margin-bottom: 12px;
+  padding-left: 8px;
+  padding-right: 6px;
 }
 
 .menu-main {
@@ -420,120 +432,143 @@ export default {
   justify-content: center;
 }
 
-/* 字号与队列歌名同号（28px），两行文字在 88px 里仍然留白充足 */
 .menu-name {
   width: 100%;
+  height: 38px;
+  line-height: 38px;
   font-size: 28px;
   color: #ffffff;
   lines: 1;
   text-overflow: ellipsis;
 }
 
-.menu-name.danger {
-  color: #ff8c8c;
+/* 注意：Vela 对复合选择器（.a.b）支持不可靠，变体一律用独立 class */
+.menu-name-danger {
+  color: #ff7b7b;
 }
 
 .menu-desc {
   width: 100%;
+  height: 28px;
+  line-height: 28px;
   margin-top: 2px;
   font-size: 20px;
-  color: rgba(255, 255, 255, 0.5);
+  color: rgba(255, 255, 255, 0.42);
   lines: 1;
   text-overflow: ellipsis;
 }
 
-.menu-arrow {
-  width: 40px;
-  text-align: center;
-  font-size: 36px;
-  color: rgba(255, 255, 255, 0.35);
+/* 单曲循环开关：52×32 胶囊，开 = 主题色底 + 滑到右侧，关 = 半透明白底 */
+.switch {
+  width: 52px;
+  height: 32px;
+  border-radius: 16px;
+  padding: 4px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  background-color: rgba(255, 255, 255, 0.14);
 }
 
-.loop-state {
-  font-size: 24px;
-  color: rgba(255, 255, 255, 0.5);
+.switch-on {
+  background-color: #fb7299;
+  justify-content: flex-end;
 }
 
-.loop-state.loop-on {
-  color: #ff3a3a;
+.switch-knob {
+  width: 24px;
+  height: 24px;
+  border-radius: 12px;
+  background-color: #ffffff;
 }
 
-/* 胶囊屏（手环 9 / 10）不是本项目的设计目标，这块只是老版本的兜底；
-   圆屏安全区不走 @media（对 S1 Pro / Redmi Watch 4 不支持），走 .shape-* class。
-   详见 player.ux 同名注释与 common/device.js 顶部说明。 */
+/* 胶囊屏（手环 9 / 10）是兜底，只保证不溢出破版 */
 @media (shape: pill-shaped) or (max-width: 106) {
   .header {
-    height: 48px;
+    height: 50px;
   }
 
   .header-back {
     font-size: 24px;
   }
 
-  .card-wrap {
-    height: 116px;
-    margin-bottom: 8px;
+  .user-wrap {
+    height: 96px;
   }
 
   .user-card {
-    height: 116px;
-    padding-left: 14px;
-    border-radius: 14px;
+    height: 89px;
   }
 
   .avatar {
-    width: 72px;
-    height: 72px;
-    border-radius: 36px;
+    width: 60px;
+    height: 60px;
+    border-radius: 30px;
   }
 
   .avatar-fallback {
-    font-size: 30px;
-    line-height: 72px;
+    font-size: 24px;
+    line-height: 60px;
+  }
+
+  .user-info {
+    height: 60px;
+    margin-left: 12px;
   }
 
   .user-name {
+    height: 30px;
+    line-height: 30px;
     font-size: 24px;
   }
 
   .user-sub {
-    font-size: 18px;
-  }
-
-  .user-action {
-    font-size: 20px;
-  }
-
-  .section-wrap {
-    height: 42px;
-  }
-
-  .section-title {
-    font-size: 18px;
-  }
-
-  .menu-item {
-    height: 72px;
-    margin-bottom: 10px;
-    padding-left: 14px;
-    border-radius: 12px;
-  }
-
-  .menu-name {
-    font-size: 22px;
-  }
-
-  .menu-desc {
+    height: 22px;
+    line-height: 22px;
     font-size: 16px;
   }
 
-  .menu-arrow {
-    width: 30px;
-    font-size: 28px;
+  .user-action {
+    font-size: 19px;
   }
 
-  .loop-state {
-    font-size: 20px;
+  .section-wrap {
+    height: 44px;
+  }
+
+  .section-title {
+    font-size: 17px;
+    padding-bottom: 8px;
+  }
+
+  .menu-item {
+    height: 68px;
+    margin-bottom: 10px;
+  }
+
+  .menu-name {
+    height: 30px;
+    line-height: 30px;
+    font-size: 23px;
+  }
+
+  .menu-desc {
+    height: 22px;
+    line-height: 22px;
+    font-size: 16px;
+  }
+
+  .switch {
+    width: 44px;
+    height: 28px;
+    border-radius: 14px;
+    padding: 3px;
+  }
+
+  .switch-knob {
+    width: 22px;
+    height: 22px;
+    border-radius: 11px;
   }
 }
 </style>

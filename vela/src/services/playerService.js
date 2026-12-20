@@ -21,7 +21,12 @@ import {
   isShareNewer,
   isQueueNewer,
 } from '../common/playstate'
-import { findTrackIndex, sameTrack } from '../common/tracks'
+import {
+  findTrackIndex,
+  sameTrack,
+  sanitizeQueueForStorage,
+  dropVolatileTrackFields,
+} from '../common/tracks'
 // Vela 每个 page 跑在独立的 JS VM 里，playerService 模块在每个 VM 里都是独立实例，
 // app.ux 里 setUrlResolver 注入的是 app VM 的 urlResolver，list.ux / volume.ux 等
 // page VM 里的那份仍是 null。所以直接 import biliApi 并把 resolveTrackUrl 作为
@@ -130,6 +135,8 @@ export function subscribe(fn) {
 }
 
 function emit(type, extra) {
+  // 没有订阅方时不必构造快照对象（app VM 只绑控制事件、不订阅，切歌路径少几次分配）
+  if (!listeners.length) return
   const snap = getSnapshot()
   listeners.forEach((fn) => {
     try {
@@ -348,7 +355,8 @@ export async function adopt(force) {
   if (first || isQueueNewer(share.queueVer, player._queueVer)) {
     let queue = await Storage.getJson(CONFIG.STORAGE_KEYS.PLAYLIST, null)
     if (!Array.isArray(queue)) queue = []
-    player.queue = queue
+    // 净化落盘内容。
+    player.queue = sanitizeQueueForStorage(queue)
     player._queueVer = share.queueVer
     queueChanged = true
   }
@@ -414,6 +422,17 @@ async function ensureAdopted() {
 /* ------------------------------ 队列 ------------------------------ */
 
 /**
+ * 队列落盘：先剥掉曲目上的易变取流字段（streams/playUrl/url）。
+ * 内存里的 player.queue 不受影响。
+ */
+function persistQueue() {
+  return Storage.setJson(
+    CONFIG.STORAGE_KEYS.PLAYLIST,
+    sanitizeQueueForStorage(player.queue)
+  )
+}
+
+/**
  * 设置播放队列
  * @param {Array} tracks 曲目数组
  * @param {number} startIndex 起始下标
@@ -423,7 +442,7 @@ export async function setQueue(tracks, startIndex = 0) {
   player.index = -1
   player._queueVer = Date.now() // 队列版本号：时间戳足够区分先后
   audioCache.cancelPrefetch(null) // 换了来源/队列：旧队列的预取全部作废
-  await Storage.setJson(CONFIG.STORAGE_KEYS.PLAYLIST, player.queue)
+  await persistQueue()
   await publishShareState({ queueVer: player._queueVer })
   emit('queue')
   if (player.queue.length) {
@@ -438,7 +457,7 @@ export async function appendToQueue(tracks) {
   if (!Array.isArray(tracks) || !tracks.length) return player.queue.length
   player.queue = player.queue.concat(tracks)
   player._queueVer = Date.now()
-  await Storage.setJson(CONFIG.STORAGE_KEYS.PLAYLIST, player.queue)
+  await persistQueue()
   await publishShareState({ queueVer: player._queueVer })
   emit('queue')
   return player.queue.length
@@ -489,7 +508,7 @@ export async function playTrackNow(track) {
   const at = player.index + 1
   player.queue.splice(at, 0, track)
   player._queueVer = Date.now()
-  await Storage.setJson(CONFIG.STORAGE_KEYS.PLAYLIST, player.queue)
+  await persistQueue()
   await publishShareState({ queueVer: player._queueVer })
   emit('queue')
   await playAt(at)
@@ -513,11 +532,10 @@ export async function removeFromQueue(index) {
   const wasCurrent = i === player.index
   player.queue.splice(i, 1)
   player._queueVer = Date.now()
-  await Storage.setJson(CONFIG.STORAGE_KEYS.PLAYLIST, player.queue)
+  await persistQueue()
 
   // 移除的曲目在当前曲目之前 → 当前曲目下标整体前移一位。
-  // 本地与共享态必须在同一次 publish 里改掉：否则别的 VM 对账回来按旧 index
-  // 取到错的歌（显示错、切歌也错）。
+  // 本地与共享态必须在同一次 publish 里改掉。
   const shifted = !wasCurrent && i < player.index
   if (shifted) player.index -= 1
   await publishShareState(
@@ -559,6 +577,7 @@ export async function playAt(index) {
   }
   const i = (index + player.queue.length) % player.queue.length
   player.index = i
+  releaseOldTrackUrls(i)
   player._retriedLocal = false
   player._recovering = false
   player.fromCache = false
@@ -655,6 +674,23 @@ export async function playAt(index) {
 
   player._pendingUrl = url
   startUrl(url)
+}
+
+/**
+ * 切歌时释放旧曲目挂在队列对象上的易变取流字段（streams/playUrl/url）。
+ *
+ * 只保留当前曲目与下一首（下一首可能正被 prefetchTrack 挂着取流结果）。
+ * 当前 VM 内存里「刚取到的候选 / 正在兜底的地址」仍在本曲目与 _urls 上，不受影响。
+ */
+function releaseOldTrackUrls(currentIndex) {
+  const q = player.queue
+  const len = q.length
+  if (len <= 2) return // 队列只有 1-2 首时「其它曲目」正是当前/下一首，不用扫
+  const keepNext = (currentIndex + 1) % len
+  for (let j = 0; j < len; j++) {
+    if (j === currentIndex || j === keepNext) continue
+    dropVolatileTrackFields(q[j])
+  }
 }
 
 /** 当前曲目 + 前后各一首的缓存键：pruneCache 的保留名单（CONFIG.AUDIO_CACHE.MAX_KEEP 份） */
@@ -1178,10 +1214,14 @@ function shouldEmitProgress() {
  * 页面可见性（主页 onShow → true，onHide → false）。
  *
  * 页面不可见时：进度不再广播（见 shouldEmitProgress），订阅方的快照计算随之归零。
+ * 同时停掉对账定时器。回到前台时由 onShow 的 startTicking() 重新起表。
  * 幂等：重复 set 同一个值没有副作用。
  */
 export function setVisible(visible) {
-  player._visible = visible !== false
+  const next = visible !== false
+  if (player._visible === next) return
+  player._visible = next
+  if (!next) stopReconcileTimer()
 }
 
 /**
@@ -1274,6 +1314,8 @@ export async function syncPlayState() {
  * 不可见时那 4HZ 由 setVisible(false) 挡住广播，两者要成对使用。
  */
 function startReconcileTimer() {
+  // 不可见页面绝不起 1 秒对账表。
+  if (player._visible === false) return
   if (player._timer) return
   player._timer = setInterval(onTick, CONFIG.PROGRESS_INTERVAL)
 }

@@ -10,6 +10,15 @@ class FavImportRecord {
   /// 对应的本地歌单 ID
   final String playlistId;
 
+  /// 收藏夹 / 合集创建者 mid（合集资源接口需要）
+  final int folderMid;
+
+  /// 创建者昵称（合集资源条目不带 UP 主信息时兜底）
+  final String upperName;
+
+  /// 是否为追的合集（`type=21`）
+  final bool isSeason;
+
   /// 上次成功导入的时间
   final DateTime lastImportedAt;
 
@@ -27,6 +36,9 @@ class FavImportRecord {
     required this.folderTitle,
     required this.playlistId,
     required this.lastImportedAt,
+    this.folderMid = 0,
+    this.upperName = '',
+    this.isSeason = false,
     this.importedCount = 0,
     this.failedCount = 0,
     this.status = ImportStatus.pending,
@@ -36,6 +48,9 @@ class FavImportRecord {
     int? folderMediaId,
     String? folderTitle,
     String? playlistId,
+    int? folderMid,
+    String? upperName,
+    bool? isSeason,
     DateTime? lastImportedAt,
     int? importedCount,
     int? failedCount,
@@ -45,6 +60,9 @@ class FavImportRecord {
       folderMediaId: folderMediaId ?? this.folderMediaId,
       folderTitle: folderTitle ?? this.folderTitle,
       playlistId: playlistId ?? this.playlistId,
+      folderMid: folderMid ?? this.folderMid,
+      upperName: upperName ?? this.upperName,
+      isSeason: isSeason ?? this.isSeason,
       lastImportedAt: lastImportedAt ?? this.lastImportedAt,
       importedCount: importedCount ?? this.importedCount,
       failedCount: failedCount ?? this.failedCount,
@@ -56,6 +74,9 @@ class FavImportRecord {
     'folderMediaId': folderMediaId,
     'folderTitle': folderTitle,
     'playlistId': playlistId,
+    'folderMid': folderMid,
+    'upperName': upperName,
+    'isSeason': isSeason,
     'lastImportedAt': lastImportedAt.millisecondsSinceEpoch,
     'importedCount': importedCount,
     'failedCount': failedCount,
@@ -67,6 +88,9 @@ class FavImportRecord {
       folderMediaId: json['folderMediaId'] ?? 0,
       folderTitle: json['folderTitle'] ?? '',
       playlistId: json['playlistId'] ?? '',
+      folderMid: json['folderMid'] is int ? json['folderMid'] as int : 0,
+      upperName: json['upperName']?.toString() ?? '',
+      isSeason: json['isSeason'] == true,
       lastImportedAt: DateTime.fromMillisecondsSinceEpoch(
         json['lastImportedAt'] ?? DateTime.now().millisecondsSinceEpoch,
       ),

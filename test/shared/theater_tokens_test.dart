@@ -187,6 +187,7 @@ void main() {
       expect(BmAlpha.stageFill, 0.12);
       expect(BmAlpha.stageBorder, 0.20);
       expect(BmAlpha.stageCover, 0.70);
+      expect(BmAlpha.stageCoverScrim, 0.34);
       expect(BmAlpha.shadow, 0.12);
       expect(BmAlpha.shadowStrong, 0.20);
       expect(BmAlpha.scrim, 0.32);

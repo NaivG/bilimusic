@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 小组件根布局靠 clipToOutline 裁切圆角；
+    系统圆角半径统一使用与 Material You 接近的 20dp。 -->
+    <dimen name="widget_corner_radius">20dp</dimen>
+</resources>

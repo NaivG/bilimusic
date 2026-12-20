@@ -81,18 +81,30 @@ const B64_LOOKUP = (() => {
   return table
 })()
 
+/** 每攒够这么多字节码元再一次性 fromCharCode（避免逐字节字符串拼接的临时对象/绳索） */
+const DECODE_CHUNK = 1024
+
 /**
  * base64 → 「二进制字符串」（每个字符一个字节）
  *
  * Vela 的 JS VM 不保证有 atob/TextDecoder，所以自己查表解。
  * 返回二进制字符串而不是数组，是为了跟 crypto.js 里 utf8Encode 的表示法一致：
  * 拼接、比对长度都便宜，最后整段过一次 utf8Decode。
+ *
+ * 按 DECODE_CHUNK 攒字节码元再 `String.fromCharCode.apply` 一次成串。
+ * 分块转换后每帧只产生几个 chunk。
  */
 export function base64Decode(input) {
   const s = String(input === undefined || input === null ? '' : input)
+  const codes = []
   let out = ''
   let buffer = 0
   let bits = 0
+  const flush = () => {
+    if (!codes.length) return
+    out += String.fromCharCode.apply(null, codes)
+    codes.length = 0
+  }
   for (let i = 0; i < s.length; i++) {
     const ch = s.charAt(i)
     if (ch === '=') break // 填充之后不可能再有有效数据
@@ -105,11 +117,13 @@ export function base64Decode(input) {
     bits += 6
     if (bits >= 8) {
       bits -= 8
-      out += String.fromCharCode((buffer >>> bits) & 0xff)
+      codes.push((buffer >>> bits) & 0xff)
       // 只留还没用掉低位，避免 buffer 越移越大（32 位溢出后解出来全是错的）
       buffer = bits > 0 ? buffer & ((1 << bits) - 1) : 0
+      if (codes.length === DECODE_CHUNK) flush()
     }
   }
+  flush()
   return out
 }
 
@@ -119,14 +133,20 @@ export function hexDecode(input) {
   if (s.length % 2 !== 0) {
     throw makeBridgeError(BRIDGE_ERRORS.PROTOCOL, 'hex 解码失败：长度为奇数 ' + s.length)
   }
+  const codes = []
   let out = ''
   for (let i = 0; i < s.length; i += 2) {
     const byte = parseInt(s.substr(i, 2), 16)
     if (isNaN(byte)) {
       throw makeBridgeError(BRIDGE_ERRORS.PROTOCOL, 'hex 解码失败：' + s.substr(i, 2))
     }
-    out += String.fromCharCode(byte)
+    codes.push(byte)
+    if (codes.length === DECODE_CHUNK) {
+      out += String.fromCharCode.apply(null, codes)
+      codes.length = 0
+    }
   }
+  if (codes.length) out += String.fromCharCode.apply(null, codes)
   return out
 }
 
@@ -138,12 +158,23 @@ export function hexDecode(input) {
  */
 export function utf8Decode(binary) {
   const s = String(binary === undefined || binary === null ? '' : binary)
+  // 同样攒块成串：整段响应 JSON / 中文正文可能有几十 KB，逐码元 += 会造出一串短命绳索
+  const codes = []
   let out = ''
+  const flush = () => {
+    if (!codes.length) return
+    out += String.fromCharCode.apply(null, codes)
+    codes.length = 0
+  }
+  const push = (code) => {
+    codes.push(code)
+    if (codes.length >= DECODE_CHUNK) flush()
+  }
   let i = 0
   while (i < s.length) {
     const b0 = s.charCodeAt(i++)
     if (b0 < 0x80) {
-      out += String.fromCharCode(b0)
+      push(b0)
       continue
     }
     let extra = 0
@@ -158,11 +189,11 @@ export function utf8Decode(binary) {
       extra = 3
       cp = b0 & 0x07
     } else {
-      out += '\uFFFD'
+      push(0xfffd)
       continue
     }
     if (i + extra > s.length) {
-      out += '\uFFFD'
+      push(0xfffd)
       break
     }
     let valid = true
@@ -176,17 +207,19 @@ export function utf8Decode(binary) {
     }
     if (!valid) {
       // 不推进 i：作为续字节的那个字符交给下一轮自己判（保证每轮都有进展）
-      out += '\uFFFD'
+      push(0xfffd)
       continue
     }
     i += extra
     if (cp > 0xffff) {
       cp -= 0x10000
-      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff))
+      push(0xd800 + (cp >> 10))
+      push(0xdc00 + (cp & 0x3ff))
     } else {
-      out += String.fromCharCode(cp)
+      push(cp)
     }
   }
+  flush()
   return out
 }
 

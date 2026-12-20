@@ -30,6 +30,15 @@ npm run build          # 在 build/ 下生成 RPK
 npm run release        # 构建并生成发布包（需要签名）
 ```
 
+> 需要断点看源码映射时显式打开：
+>
+> ```powershell
+> # PowerShell（bash 用 VELA_DEV_SOURCEMAP=1 npm run start）
+> $env:VELA_DEV_SOURCEMAP='1'; npm run start
+> ```
+>
+> 调试完请关掉该变量；映射会让页面 JS 体积回到 MB 量级。
+
 把 RPK 装到设备有五种途径：
 
 - [**AstroBox**](https://astrobox.online/)：推荐，第三方完善的穿戴工具箱。
@@ -91,11 +100,11 @@ B 站账号必须登录后才能使用收藏夹功能。推荐流和热门无需
 
 手表本机的收藏夹，与 B 站账号的收藏夹互不相干：
 
-- **收藏**：播放页底部 ♥ 一键收藏 / 取消收藏当前曲目（实心红心 = 已收藏），无需登录。
+- **收藏**：播放页底部 ♥ 一键收藏 / 取消收藏当前曲目（实心粉色 ♥ = 已收藏），无需登录。
 - **回听**：更多 → 本地收藏。单曲点播、播放全部、点 ♥ 移除，最新收藏排在最前。
 - **存储**：数据落在手表的 `@system.storage` 上，重装应用 / 清除数据会一起清空，不参与任何同步。
 
-> 收藏图标来自 [竹尔](https://www.iconfont.cn/user/detail?uid=51853&nid=TldVNTVYEKXk) 的 Ant Design 。
+> 界面图标来自 [Font Awesome Free](https://fontawesome.com)（CC BY 4.0），统一转换为 96×96 PNG 存放于 `src/common/icon/`。
 
 ### 播放
 

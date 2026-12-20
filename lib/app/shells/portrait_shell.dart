@@ -147,6 +147,8 @@ class _PortraitShellState extends ConsumerState<PortraitShell> {
     // 每个页面帧按自己的类型取值，见 [_chromeInsetFor]。
 
     return Scaffold(
+      // 透明让最外层的应用背景从顶部导航栏到页面连续透出。
+      backgroundColor: Colors.transparent,
       appBar: widget.isPcPlatform
           ? PreferredSize(
               preferredSize: const Size.fromHeight(40),
@@ -159,7 +161,6 @@ class _PortraitShellState extends ConsumerState<PortraitShell> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          buildShellBackground(context, ref),
           NotificationListener<ScrollNotification>(
             onNotification: (notification) => _onScrollNotification(
               notification,

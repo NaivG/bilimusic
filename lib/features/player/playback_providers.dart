@@ -143,6 +143,28 @@ final chargePreviewNoticeProvider =
       _ChargePreviewNoticeWatcher.new,
     );
 
+/// 最近一次上报给系统媒体会话的曲目。
+///
+/// null 表示媒体会话尚未建立或已停止。crossfade / 取流期间队列索引可能
+/// 先于通知元数据切换，下游用它判断系统侧实际认的是哪一首。
+class _MediaSessionMusicWatcher extends Notifier<Music?> {
+  @override
+  Music? build() {
+    final vn = ref.read(notificationServiceProvider).mediaMusic;
+    vn.addListener(_onChanged);
+    ref.onDispose(() => vn.removeListener(_onChanged));
+    return vn.value;
+  }
+
+  void _onChanged() =>
+      state = ref.read(notificationServiceProvider).mediaMusic.value;
+}
+
+final mediaSessionMusicProvider =
+    NotifierProvider<_MediaSessionMusicWatcher, Music?>(
+      _MediaSessionMusicWatcher.new,
+    );
+
 /// 派生：当前正在播放的音乐（来自 PlayerCoordinator 内部的 playlist+index 组合）
 final currentMusicFromCoordinatorProvider = Provider<Music?>((ref) {
   final pc = ref.read(_playerCoordinatorProvider);

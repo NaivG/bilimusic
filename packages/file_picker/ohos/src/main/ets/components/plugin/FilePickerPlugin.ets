@@ -96,10 +96,20 @@ onMethodCall(call: MethodCall, result: MethodResult): void {
       let fileName: string = args.get("fileName") as string;
       let type: string = args.get("fileType") as string;
       let initialDirectory: string = args.get("initialDirectory") as string;
-      let allowedExtensions: List<string> = args.get("allowedExtensions") as List<string>;
       let bytes: Uint8Array = args.get("bytes") as Uint8Array;
+      // Dart 侧的 allowedExtensions 是 ["json"] 形式，DocumentSaveOptions
+      // 需要 [".json"]；这里统一补点，避免把 save 的过滤器丢掉。
+      let saveExtensions: Array<string> = new Array<string>();
+      let rawExtensions: Object = args.get("allowedExtensions") as Object;
+      if (rawExtensions instanceof Array) {
+        (rawExtensions as Array<string>).forEach((item: string) => {
+          if (item != null && item.length > 0) {
+            saveExtensions.push(item.startsWith('.') ? item : `.${item}`);
+          }
+        });
+      }
       this.delegate?.setPendingBytes(bytes);
-      this.delegate?.saveFile([fileName], type, initialDirectory, this.allowedExtensions as Array<string>, result)
+      this.delegate?.saveFile([fileName], type, initialDirectory, saveExtensions, result);
       return;
     }
     if (this.fileType == null) {

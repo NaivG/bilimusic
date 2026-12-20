@@ -15,9 +15,12 @@ import 'package:bilimusic/features/fav_sync/fav_sync_manager.dart';
 import 'package:bilimusic/features/fav_sync/models/fav_import_record.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
 
-/// 收藏夹只按 mediaId 提供全部资源，忽略分页。
+/// 收藏夹 / 合集只按 id 提供全部资源，忽略分页。
 class _FakeApi implements ApiService {
   final Map<int, List<FavResource>> resourcesByFolder = {};
+  final Map<int, List<FavResource>> resourcesBySeason = {};
+  final List<int> folderCalls = [];
+  final List<int> seasonCalls = [];
 
   @override
   Future<FavResourcePage> fetchFolderResources(
@@ -25,7 +28,24 @@ class _FakeApi implements ApiService {
     int page = 1,
     int pageSize = 20,
   }) async {
+    folderCalls.add(mediaId);
     final all = resourcesByFolder[mediaId] ?? const <FavResource>[];
+    return FavResourcePage(
+      resources: all,
+      hasMore: false,
+      mediaCount: all.length,
+    );
+  }
+
+  @override
+  Future<FavResourcePage> fetchSeasonResources(
+    int seasonId, {
+    required int mid,
+    int page = 1,
+    int pageSize = 20,
+  }) async {
+    seasonCalls.add(seasonId);
+    final all = resourcesBySeason[seasonId] ?? const <FavResource>[];
     return FavResourcePage(
       resources: all,
       hasMore: false,
@@ -158,6 +178,8 @@ void main() {
     final oldPlaylistId = manager.records.single.playlistId;
     await playlistService.deletePlaylist(oldPlaylistId);
 
+    expect(manager.isImported(folder.mediaId), isFalse);
+
     api.resourcesByFolder[folder.mediaId] = [resource('BV1'), resource('BV2')];
     await Future<void>.delayed(const Duration(milliseconds: 5));
     await manager.syncSingleFolder(folder);
@@ -170,7 +192,37 @@ void main() {
     expect(await playlistService.loadPlaylistSongs(rebuilt.id), hasLength(2));
   });
 
+  test('删除本地歌单后导入记录清理，可以重新导入全部歌曲', () async {
+    api.resourcesByFolder[folder.mediaId] = [resource('BV1'), resource('BV2')];
+    await manager.importFolderAsNewPlaylist(folder);
+    final oldPlaylistId = manager.records.single.playlistId;
+
+    await playlistService.deletePlaylist(oldPlaylistId);
+
+    expect(manager.findRecord(folder.mediaId), isNull);
+    expect(manager.isImported(folder.mediaId), isFalse);
+    expect(manager.records, isEmpty);
+
+    api.resourcesByFolder[folder.mediaId] = [resource('BV1'), resource('BV2')];
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final result = await manager.importFolderAsNewPlaylist(folder);
+
+    expect(result.successCount, 2);
+    expect(result.failedCount, 0);
+    expect(importedPlaylists(), hasLength(1));
+    final rebuilt = importedPlaylists().single;
+    expect(rebuilt.id, isNot(oldPlaylistId));
+    expect(manager.records, hasLength(1));
+    expect(manager.records.single.playlistId, rebuilt.id);
+    expect(manager.isImported(folder.mediaId), isTrue);
+    expect(await playlistService.loadPlaylistSongs(rebuilt.id), hasLength(2));
+  });
+
   test('初始化时按收藏夹去重历史记录，保留最近一次导入', () async {
+    final livePlaylist = await playlistService.createPlaylist(
+      name: '最新导入的歌单',
+      source: PlaylistSource.imported,
+    );
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       FavSyncManager.prefsKey,
@@ -178,7 +230,7 @@ void main() {
         for (final entry in [
           ('playlist_old', 1000),
           ('playlist_mid', 2000),
-          ('playlist_new', 3000),
+          (livePlaylist.id, 3000),
         ])
           FavImportRecord(
             folderMediaId: folder.mediaId,
@@ -195,11 +247,161 @@ void main() {
     await restored.initialize();
 
     expect(restored.records, hasLength(1));
-    expect(restored.records.single.playlistId, 'playlist_new');
+    expect(restored.records.single.playlistId, livePlaylist.id);
 
     final persisted =
         jsonDecode(prefs.getString(FavSyncManager.prefsKey)!) as List;
     expect(persisted, hasLength(1));
+    restored.dispose();
+  });
+
+  test('初始化时清理指向已删除歌单的导入记录', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      FavSyncManager.prefsKey,
+      jsonEncode([
+        FavImportRecord(
+          folderMediaId: folder.mediaId,
+          folderTitle: folder.title,
+          playlistId: 'playlist_deleted',
+          lastImportedAt: DateTime.fromMillisecondsSinceEpoch(1000),
+          importedCount: 2,
+          status: ImportStatus.synced,
+        ).toJson(),
+      ]),
+    );
+
+    final restored = FavSyncManager(api: api, playlistService: playlistService);
+    await restored.initialize();
+
+    expect(restored.records, isEmpty);
+    expect(restored.findRecord(folder.mediaId), isNull);
+    expect(restored.isImported(folder.mediaId), isFalse);
+    final persisted =
+        jsonDecode(prefs.getString(FavSyncManager.prefsKey)!) as List;
+    expect(persisted, isEmpty);
+
+    api.resourcesByFolder[folder.mediaId] = [resource('BV1')];
+    final result = await restored.importFolderAsNewPlaylist(folder);
+    expect(result.successCount, 1);
+    expect(importedPlaylists(), hasLength(1));
+    restored.dispose();
+  });
+
+  test('追的合集走合集接口导入，不拿 season_id 查收藏夹资源', () async {
+    const seasonFolder = BiliFavFolder(
+      mediaId: 8299360,
+      fid: 0,
+      mid: 630015974,
+      title: '跨圈大周报',
+      upperName: '合集 UP',
+      mediaCount: 2,
+      folderType: BiliFavFolderType.collected,
+      type: BiliFavFolder.typeSeason,
+    );
+    FavResource seasonResource(String bvid) => FavResource(
+      id: bvid.hashCode,
+      type: 2,
+      title: bvid,
+      bvid: bvid,
+      duration: 60,
+    );
+    api.resourcesBySeason[seasonFolder.mediaId] = [
+      seasonResource('BV1season1'),
+      seasonResource('BV1season2'),
+    ];
+
+    final result = await manager.importFolderAsNewPlaylist(seasonFolder);
+
+    expect(result.successCount, 2);
+    expect(result.failedCount, 0);
+    expect(api.seasonCalls, [seasonFolder.mediaId]);
+    expect(api.folderCalls, isEmpty);
+    expect(manager.records.single.isSeason, isTrue);
+    expect(manager.records.single.folderMid, seasonFolder.mid);
+    expect(manager.records.single.upperName, seasonFolder.upperName);
+
+    final playlistId = manager.records.single.playlistId;
+    final songs = await playlistService.loadPlaylistSongs(playlistId);
+    expect(songs.map((m) => m.id).toList(), ['BV1season1', 'BV1season2']);
+    expect(songs.first.artist.mid, seasonFolder.mid);
+    expect(songs.first.artist.name, seasonFolder.upperName);
+  });
+
+  test('全量同步追的合集时沿用合集接口并更新歌单', () async {
+    const seasonFolder = BiliFavFolder(
+      mediaId: 8299360,
+      fid: 0,
+      mid: 630015974,
+      title: '跨圈大周报',
+      upperName: '合集 UP',
+      mediaCount: 1,
+      folderType: BiliFavFolderType.collected,
+      type: BiliFavFolder.typeSeason,
+    );
+    api.resourcesBySeason[seasonFolder.mediaId] = [resource('BV1old')];
+    await manager.importFolderAsNewPlaylist(seasonFolder);
+    final playlistId = manager.records.single.playlistId;
+
+    api.resourcesBySeason[seasonFolder.mediaId] = [
+      resource('BV1new1'),
+      resource('BV1new2'),
+    ];
+    final summary = await manager.syncAllFolders();
+
+    expect(summary.syncedFolderCount, 1);
+    expect(summary.totalSuccess, 2);
+    expect(api.seasonCalls, [seasonFolder.mediaId, seasonFolder.mediaId]);
+    expect(api.folderCalls, isEmpty);
+    final songs = await playlistService.loadPlaylistSongs(playlistId);
+    expect(songs.map((m) => m.id).toList(), ['BV1new1', 'BV1new2']);
+  });
+
+  test('旧版本残留的 0/0 合集导入记录不再拦截重新导入', () async {
+    final playlist = await playlistService.createPlaylist(
+      name: '跨圈大周报',
+      source: PlaylistSource.imported,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      FavSyncManager.prefsKey,
+      jsonEncode([
+        FavImportRecord(
+          folderMediaId: 8299360,
+          folderTitle: '跨圈大周报',
+          playlistId: playlist.id,
+          lastImportedAt: DateTime.fromMillisecondsSinceEpoch(1000),
+          importedCount: 0,
+          failedCount: 0,
+          status: ImportStatus.synced,
+        ).toJson(),
+      ]),
+    );
+    final restored = FavSyncManager(api: api, playlistService: playlistService);
+    await restored.initialize();
+
+    const season = BiliFavFolder(
+      mediaId: 8299360,
+      fid: 0,
+      mid: 630015974,
+      title: '跨圈大周报',
+      mediaCount: 14,
+      folderType: BiliFavFolderType.collected,
+      type: BiliFavFolder.typeSeason,
+    );
+    const regularFolder = BiliFavFolder(
+      mediaId: 8299360,
+      fid: 82993,
+      mid: 1,
+      title: '普通收藏夹',
+      folderType: BiliFavFolderType.collected,
+      type: BiliFavFolder.typeFolder,
+    );
+
+    expect(restored.findRecord(8299360), isNotNull);
+    expect(restored.findRecordForFolder(season), isNull);
+    expect(restored.isFolderImported(season), isFalse);
+    expect(restored.isFolderImported(regularFolder), isTrue);
     restored.dispose();
   });
 }

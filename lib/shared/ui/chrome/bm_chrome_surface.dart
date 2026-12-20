@@ -23,6 +23,7 @@ enum BmChromeTone {
 /// [BmColors.hairline]；浮块（[floating] 为 true）默认 14 圆角、四边 hairline
 /// 与 `shadow` 投影，可用 [radius] 覆盖（迷你播放器 26、Dock 30）。
 /// 开启 [blur] 时叠加 24 高斯模糊；关闭时改用不透明底且不挂 [BackdropFilter]。
+/// [transparent] 为 true 时不铺 chrome 底色，下层应用背景直接透出。
 ///
 /// 只负责材质、裁剪与描边，不读设置；模糊开关与内边距由调用点传入。
 class BmChromeSurface extends StatelessWidget {
@@ -31,6 +32,7 @@ class BmChromeSurface extends StatelessWidget {
     required this.child,
     this.floating = false,
     this.blur = true,
+    this.transparent = false,
     this.edges = const <BmChromeEdge>{BmChromeEdge.bottom},
     this.padding,
     this.radius,
@@ -45,6 +47,12 @@ class BmChromeSurface extends StatelessWidget {
 
   /// 是否启用背景模糊；关闭时不创建 [BackdropFilter]。
   final bool blur;
+
+  /// 是否去掉 chrome 底色，让下层应用背景直接透出。
+  ///
+  /// 应用设置自定义背景后，贴边 chrome（标题栏 / 图标轨 / 播放底栏）与页面
+  /// 共用同一张背景图时传 true；浮块与抽屉保持默认材质。
+  final bool transparent;
 
   /// 贴边栏需要描边的边，仅 [floating] 为 false 时生效。
   final Set<BmChromeEdge> edges;
@@ -80,10 +88,12 @@ class BmChromeSurface extends StatelessWidget {
       BmChromeTone.raised => (colors.chromeRaised, colors.chromeRaisedOpaque),
     };
 
-    Widget content = ColoredBox(
-      color: blur ? fill : opaqueFill,
-      child: padding == null ? child : Padding(padding: padding!, child: child),
-    );
+    Widget content = padding == null
+        ? child
+        : Padding(padding: padding!, child: child);
+    if (!transparent) {
+      content = ColoredBox(color: blur ? fill : opaqueFill, child: content);
+    }
     if (blur) {
       content = BackdropFilter(
         filter: ImageFilter.blur(

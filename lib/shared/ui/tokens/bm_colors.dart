@@ -398,6 +398,9 @@ abstract class BmAlpha {
   /// Stage 封面虚化纹理的透明度（AM 式背景的主层）。
   static const double stageCover = 0.70;
 
+  /// Stage 封面虚化层上的整体压暗（文字可读性遮罩）。
+  static const double stageCoverScrim = 0.34;
+
   /// 浮层阴影。
   static const double shadow = 0.12;
 

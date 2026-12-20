@@ -37,7 +37,10 @@ export class FileInfo {
     data.set("path", this.path);
     data.set("name", this.name);
     data.set("size", this.size);
-    data.set("bytes", this.bytes);
+    // 未请求 withData 时不传空 Uint8Array。
+    if (this.bytes != null && this.bytes.length > 0) {
+      data.set("bytes", this.bytes);
+    }
     data.set("identifier", this.uri);
     return data;
   }

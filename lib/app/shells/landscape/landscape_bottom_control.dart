@@ -13,6 +13,7 @@ import 'package:bilimusic/features/player/widgets/playback_buttons.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/features/roam/roam_providers.dart';
 import 'package:bilimusic/features/roam/ui/roam_info_dialog.dart';
+import 'package:bilimusic/features/settings/app_background_provider.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/shared/motion/bm_pressable.dart';
 import 'package:bilimusic/shared/motion/motion_tokens.dart';
@@ -47,6 +48,9 @@ class LandscapeBottomControl extends ConsumerWidget {
     final blurEnabled = ref.watch(
       settingsProvider.select((settings) => settings.blurEffect),
     );
+    final hasBackground = ref.watch(
+      appBackgroundProvider.select((state) => state.hasBackground),
+    );
 
     final currentMusic = ref.watch(currentMusicProvider);
     final playMode = ref.watch(playModeProvider);
@@ -58,6 +62,7 @@ class LandscapeBottomControl extends ConsumerWidget {
       child: BmChromeSurface(
         edges: const <BmChromeEdge>{BmChromeEdge.top},
         blur: blurEnabled,
+        transparent: hasBackground,
         child: Stack(
           children: [
             Positioned.fill(

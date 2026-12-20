@@ -32,7 +32,7 @@ class MpvOhosBootResult {
     this.error,
   });
 
-  /// libmpv 是否可用（false 时应用应退回占位播放器）。
+  /// libmpv 是否可用（false 时 [error] 记录自检失败原因）。
   final bool ready;
 
   /// `Platform.operatingSystem`，非 OHOS 平台也会原样记录。

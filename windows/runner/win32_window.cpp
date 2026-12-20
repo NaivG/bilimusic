@@ -208,7 +208,10 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ACTIVATE:
-      if (child_content_ != nullptr) {
+      // 只在窗口真正被激活时把焦点交给 Flutter 视图。失活（WA_INACTIVE）时
+      // 不能 SetFocus。
+      // 与 Flutter 引擎 HostWindow::HandleWindowActivation 保持一致。
+      if (LOWORD(wparam) != WA_INACTIVE && child_content_ != nullptr) {
         SetFocus(child_content_);
       }
       return 0;

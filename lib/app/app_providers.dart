@@ -23,8 +23,10 @@ import 'package:bilimusic/features/player/logic/audio_effects_service.dart';
 import 'package:bilimusic/features/player/logic/dual_audio_service.dart';
 import 'package:bilimusic/features/player/logic/long_audio_store.dart';
 import 'package:bilimusic/features/player/logic/sleep_timer_service.dart';
+import 'package:bilimusic/app/home_widget_service.dart';
 import 'package:bilimusic/features/lyrics/lyric_progress_source.dart';
 import 'package:bilimusic/features/lyrics/lyrics_service.dart';
+import 'package:bilimusic/features/lyrics/services/super_lyric_service.dart';
 import 'package:bilimusic/features/player/logic/notification_service.dart';
 import 'package:bilimusic/features/player/logic/player_coordinator.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
@@ -44,7 +46,6 @@ import 'package:bilimusic/features/fav_sync/fav_sync_manager.dart';
 import 'package:bilimusic/features/following/following_service.dart';
 import 'package:bilimusic/features/artist/artist_service.dart';
 import 'package:bilimusic/shared/utils/platform_helper.dart';
-import 'package:mpv_audio_kit_ohos/mpv_audio_kit_ohos.dart';
 
 /// 应用级服务 / 管理器的依赖容器。
 ///
@@ -121,7 +122,9 @@ final audioStreamManagerProvider = Provider<AudioStreamManager?>((ref) {
 });
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {
-  return NotificationService();
+  final svc = NotificationService();
+  ref.onDispose(svc.dispose);
+  return svc;
 });
 
 final pipServiceProvider = Provider<PipService>((ref) {
@@ -131,12 +134,7 @@ final pipServiceProvider = Provider<PipService>((ref) {
 // ==================== 双播放器服务 ====================
 
 final dualAudioServiceProvider = Provider<DualAudioService>((ref) {
-  // OHOS 上 libmpv 由 main() 里的 MpvAudioKitOhos 先自检；自检失败（HAP 里缺
-  // libmpv.so / 依赖解析不了）才退回占位服务：播放器不创建，但状态
-  // ValueNotifier 仍然可供 UI 读取。
-  final svc = DualAudioService(
-    placeholder: PlatformHelper.isOhos && !MpvAudioKitOhos.isReady,
-  );
+  final svc = DualAudioService();
   svc.initialize();
   ref.onDispose(svc.dispose);
   return svc;
@@ -151,15 +149,7 @@ final dualAudioServiceProvider = Provider<DualAudioService>((ref) {
 /// PlayerCoordinator 只在 `SettingsManager.automixEnabled` 为 true 时调用
 /// `warmCurrent` / `prepareTransition` / `prepareSegment`，并在片段不可用时
 /// 回退固定 crossfade。关闭时不会创建第三播放器，也不会有任何分析 / 渲染。
-///
-/// OHOS 占位模式（libmpv 引导失败）下返回 null：它的解码器要新建一个
-/// mpv.Player，没有 libmpv 只会白建一个必然失败的实例、白挂一串错误日志。
 final automixServiceProvider = Provider<AutomixService?>((ref) {
-  // 占位标志与 dualAudioServiceProvider 同源（同一个实例），不另判平台。
-  if (ref.watch(dualAudioServiceProvider).isPlaceholder) {
-    debugPrint('[app_providers] 占位模式，不创建 AutoMix 服务');
-    return null;
-  }
   final db = ref.watch(databaseServiceProvider);
   final service = createAutomixService(kvGet: db.kvGet, kvSet: db.kvSet);
   ref.onDispose(service.dispose);
@@ -265,7 +255,8 @@ final favSyncManagerProvider = Provider<FavSyncManager>((ref) {
     api: ref.watch(apiServiceProvider),
     playlistService: ref.watch(playlistServiceProvider),
   );
-  mgr.initialize();
+  unawaited(mgr.initialize());
+  ref.onDispose(mgr.dispose);
   return mgr;
 });
 
@@ -335,6 +326,21 @@ final playerCoordinatorProvider = Provider<PlayerCoordinator>((ref) {
   pc.initialize();
   ref.onDispose(pc.dispose);
   return pc;
+});
+
+// ==================== Android 桌面小组件 ====================
+
+/// Android 桌面播放器小组件的数据桥。
+///
+/// 由 `main.dart` 在音频服务就绪后显式读取并 initialize：它只监听
+/// PlayerCoordinator 的状态，不参与播放链路；非 Android 平台不会创建监听。
+final homeWidgetServiceProvider = Provider<HomeWidgetService>((ref) {
+  final svc = HomeWidgetService(
+    ref.watch(playerCoordinatorProvider),
+    ref.watch(playlistServiceProvider),
+  );
+  ref.onDispose(svc.dispose);
+  return svc;
 });
 
 // ==================== 音频焦点 ====================
@@ -411,6 +417,15 @@ final lyricProgressSourceProvider = Provider<PlayerLyricProgressSource>((ref) {
   );
   ref.onDispose(source.dispose);
   return source;
+});
+
+/// Android 原生侧 SuperLyricApi 发布桥。
+///
+/// 只有 Android 有对应的原生 Binder 实现；其它平台返回 null，
+/// `superLyricSyncProvider` 因此不会发起任何推送。
+final superLyricServiceProvider = Provider<SuperLyricService?>((ref) {
+  if (!PlatformHelper.isAndroid) return null;
+  return SuperLyricService();
 });
 
 /// 桌面悬浮歌词的原生控制器（Windows/Linux/macOS）。

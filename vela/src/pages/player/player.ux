@@ -1,10 +1,8 @@
 <template>
   <div class="demo-page">
     <!-- 封面背景层：只在白名单机型渲染（依据见 common/device.js 的 COVER_BACKGROUND_DEVICES）。
-         用 <image> 而不是 CSS background-image 有两个原因：
-           1. src 是最基础的属性绑定，不依赖「内联 style 对象绑定」；
-           2. image 组件的 object-fit 默认值就是 cover，正好是背景图要的效果；
-         alt="blank" 是官方专门给的「远程图不显示占位图」开关，避免首帧灰块闪烁。
+         用 <image> 而不是 CSS background-image：src 是最基础的属性绑定；
+         object-fit 默认 cover，正好是背景图要的效果；alt="blank" 关掉远程图占位。
          背景层放在 scroll 外面：两屏共用同一张封面底，滚动不重载。 -->
     <image
       class="cover-bg"
@@ -13,51 +11,24 @@
       alt="blank"
       onerror="onCoverError"
     />
-    <!-- 压暗层：Vela 没有 filter/backdrop-filter，
-         所谓「模糊背景」在本平台只能做到「半透明压暗」，靠它保住前景对比度。 -->
+    <!-- 压暗层：极简风格里封面只做很淡的氛围底，前景靠纯黑 + 白字拉开层次。
+         Vela 没有 filter/backdrop-filter，只能靠半透明压暗。 -->
     <div class="cover-mask" if="{{ showCoverBg }}"></div>
 
-    <!-- 横向翻页容器：第 1 屏播放器，向左滑进入第 2 屏播放队列。
-         ★ 横向是故意的 feature：左右滑 = 换页、上下滑 = 滚内容更符合操作直觉，
-           且上下手势整轴让给第 2 屏的队列 list，不会与外层翻页抢同一根轴。
-           代价（明知且接受）：表冠旋转是纵向滚动，翻不了横向页，第 1 屏上表冠
-           无事可做；第 2 屏表冠仍滚队列（见 settlePagerPage / focusCrownTarget）。
-         为什么是 scroll 而不是 swiper：本机实测 swiper 既无原生旋转翻页、也不
-         派发表冠事件、翻页手势同样不可靠，而 Vela 又没有滑动手势事件可供自补；
-         scroll 手指滚动原生、官方文档明确支持嵌套子滚动容器，性能也更好。
-         scroll-x 显式绑定布尔值，不赌运行时对字符串 "true"/"false" 的转换。
-         两屏宽度 = 屏宽（pageW 由 deviceService 按 getInfo 的 screenWidth 给定；
-         官方 scroll 文档：「竖向滚动需要设置定高，水平滚动需要设置定宽」，子项
-         不定宽横向滚不起来），高度 = 屏高（pageH，与纵向版同理）。
-         靠 scroll-snap 样式吸附成整页（见 .pager/.screen；APILevel 3+ 的增强，
-         不支持的机型自由滚动，JS 侧逻辑不依赖吸附）。
-         「落定在哪一屏」只有 onscroll 一路信号：官方 scroll 只收录 scrolltop /
-         scrollbottom（纵向边界），没有 scrollleft / scrollright，横向落定靠
-         scrollX 贴边带（≤8px / ≥pageW-8px）汇入 settlePagerPage —— 落定第 1 屏
-         焦点交回本容器（横向容器上表冠无事可做，落焦只为焦点确定性），落定
-         第 2 屏焦点交给队列 list（表冠滚队列）。 -->
+    <!-- 横向翻页容器：第 1 屏播放器，向左滑进入第 2 屏播放队列。 -->
     <scroll
       class="pager"
       id="pager"
       scroll-x="{{ true }}"
       onscroll="onPagerScroll"
     >
-      <!-- 第 1 屏：播放器（宽度 = 屏宽、高度 = 屏高：scroll 的子项必须有确定
-           尺寸才能成页，水平滚动尤其要定宽） -->
+      <!-- 第 1 屏：播放器 -->
       <div class="screen" style="width: {{ pageW }}px; height: {{ pageH }}px">
-        <!-- 安全区容器：左右内缩同一个 px 值（deviceService 按「屏宽 × 内缩比例」算好），
-             对称由构造保证。为何不用「百分比宽 + flex 居中」的盒子：渲染层会左锚定，
-             见 common/device.js 的 safeHorizontalInsetPx 注释 -->
         <div
           class="safe"
           style="padding-left: {{ safeInsetPx }}px; padding-right: {{ safeInsetPx }}px"
         >
-          <!-- 当前时间（小字）：放在歌曲信息**上方**，用来协调第 1 屏的纵向排版 ——
-               标题之上本来是整块空白死区，加一行小字后视觉重心上移、上下留白对称。
-               只显示 HH:MM（要日期/星期的话 common/clock.js 里现成有，
-               formatClockParts().date / .weekday，这里故意不用：小字越小越不抢戏）。
-               时间由本 VM 的定时器按 1 秒对账（startClock），跨分钟才真的重绘。
-               拿不到合法时刻时整行不渲染（见 syncClock），不留空行也不显示 NaN:NaN。 -->
+          <!-- 当前时间（小字）：不抢戏的顶栏刻度 -->
           <div class="clock-row" if="{{ clockText }}">
             <text class="clock-text">{{ clockText }}</text>
           </div>
@@ -72,41 +43,33 @@
               {{ hint || artist }}
             </marquee>
           </div>
-          <!-- 播放控制按钮 -->
+          <!-- 播放控制：左/右为细线切歌键，中间是官方极简样式：细进度环 + 白色图标 -->
           <div class="controls">
-            <image class="icon" src="/common/icon/prev.png" onclick="onPrev" />
-            <div class="play-button">
-              <!-- 播放进度条 -->
+            <image class="side-icon" src="/common/icon/prev.png" onclick="onPrev" />
+            <div class="play-button" onclick="playOrPause">
+              <!-- 播放进度环（官方推荐样式）：细环 + 主题色进度 -->
               <div class="progress-container">
                 <progress class="play-progress" type="arc" percent="{{progress}}"></progress>
               </div>
               <image
-                class="icon"
+                class="play-icon"
                 if="{{isPlaying}}"
                 src="/common/icon/pause.png"
-                onclick="playOrPause"
               />
               <image
-                class="icon"
+                class="play-icon"
                 else
                 src="/common/icon/play.png"
-                onclick="playOrPause"
               />
             </div>
-            <image class="icon" src="/common/icon/next.png" onclick="onNext" />
+            <image class="side-icon" src="/common/icon/next.png" onclick="onNext" />
           </div>
-          <!-- 进度时间 -->
+          <!-- 进度时间 / 队列位置 -->
           <div class="time-row">
             <text class="time-text">{{ timeText }}</text>
             <text class="time-text" if="{{ queueText }}">{{ queueText }}</text>
           </div>
-          <!-- 错误 / 提示：短提示居中静态显示；长报错（60-120 字的诊断信息）走跑马灯。
-               屏幕只有 4xx px 宽、text 又是 lines:2 + ellipsis，「为什么失败」那半句
-               会被截掉 —— 而排查要看的恰恰是那半句，所以长文案交给 marquee。
-               marquee 是官方组件（dom/marquee.d.ts），歌名/歌手行一直在用它；
-               text-offset 是 Vela 独有的首尾间距，滚到接头处更好认从哪读起。
-               scrollamount 比歌名行（36）小一半：歌名只要认出来就行，诊断信息要一个字
-               一个字读，默认速度（18px/步 ≈ 9 字/秒）刚好是能跟上的节奏。 -->
+          <!-- 错误 / 提示：短提示居中静态显示，长报错走跑马灯（避免被截断） -->
           <div class="notice-row" if="{{ notice }}">
             <marquee
               class="notice notice-scroll"
@@ -116,40 +79,28 @@
             >{{ notice }}</marquee>
             <text class="notice" else>{{ notice }}</text>
           </div>
-          <!-- 底部操作按钮：音量 / ♥ 本地收藏 / 更多。
-               ♥ 是**手表本机**的收藏夹（services/favorites，与 B 站账号收藏夹无关）：
-               收藏的是「当前正在播的这首」，实心红心 = 已收藏。
-               没在播任何曲目时点击静默忽略（没有可收藏的对象）。 -->
+          <!-- 底部操作：音量 / ♥ 本地收藏 / 更多（弱化的三枚小图标） -->
           <div class="footer">
-            <image class="icon" src="/common/icon/volume.png" onclick="goToVolume" />
+            <image class="foot-icon" src="/common/icon/volume.png" onclick="goToVolume" />
             <image
-              class="icon"
+              class="foot-icon heart-icon"
               src="{{ isFav ? '/common/icon/heart-fill.png' : '/common/icon/heart.png' }}"
               onclick="toggleFav"
             />
-            <image class="icon" src="/common/icon/more.png" onclick="goToMore" />
+            <image class="foot-icon" src="/common/icon/more.png" onclick="goToMore" />
           </div>
         </div>
       </div>
 
-      <!-- 第 2 屏：播放队列。
-           手势说明：本屏主体是可纵向滚动的 list，上下手势归 list、左右手势归
-           外层翻页 —— 两轴分离互不抢（这正是横向翻页换来的好处）。头部
-           「‹ 播放队列」走 scrollTo({left:0}) 仍是保留的兜底返回路径：不依赖
-           手势，也省掉「想起手势怎么滑」的心智。
-           表冠说明：落定在第 2 屏后焦点交给 qList，旋转 = 滚队列（纵向、原生）；
-           第 1 屏时焦点在外层横向 scroll，表冠无事可做（可接受的取舍）。
-           见 settlePagerPage / focusCrownTarget。 -->
-      <div class="screen" style="width: {{ pageW }}px; height: {{ pageH }}px">
+      <!-- 第 2 屏：播放队列（无卡片描边，细线分隔的极简列表）。
+           纯黑底盖住封面背景：列表文字密集，不让封面干扰阅读 -->
+      <div class="screen q-screen" style="width: {{ pageW }}px; height: {{ pageH }}px">
         <div
           class="safe q-safe"
           style="padding-left: {{ safeInsetPx }}px; padding-right: {{ safeInsetPx }}px"
         >
           <div class="q-header">
-            <!-- 官方手表小程序的头部样式：居中「‹ 标题」，整块红色、可点返回。
-                 贴顶不留上边距 —— 上下不做安全区，省出的高度给列表 -->
             <text class="q-back" onclick="collapseQueue">‹ 播放队列</text>
-            <text class="q-count" if="{{ queueText }}">{{ queueText }}</text>
           </div>
 
           <list
@@ -163,26 +114,27 @@
               type="qsong"
               class="q-item {{ item.isCurrent ? 'q-item-current' : '' }}"
             >
-              <text class="q-index {{ item.isCurrent ? 'q-index-current' : '' }}">
-                {{ item.isCurrent ? '♪' : index + 1 }}
-              </text>
-              <!-- 中段（歌名+歌手）是「点歌」点击区；右侧 × 是兄弟节点而非子节点，
-                   两者的 onclick 互不嵌套，不依赖事件拦截 -->
-              <div class="q-detail" onclick="playQueueItem(index)">
-                <!-- 正在播放的条目标题用跑马灯：长标题不截断（短标题时静止显示） -->
-                <marquee
-                  if="{{ item.isCurrent }}"
-                  class="q-name-mq"
-                  scrollamount="{{24}}"
-                >{{ item.title }}</marquee>
-                <text else class="q-name">{{ item.title }}</text>
-                <text class="q-artist">{{ item.artist }}</text>
+              <div class="q-main">
+                <text class="q-index {{ item.isCurrent ? 'q-index-current' : '' }}">
+                  {{ item.isCurrent ? '♪' : index + 1 }}
+                </text>
+                <!-- 中段（歌名+歌手）是点歌点击区；右侧 × 是兄弟节点，互不嵌套 -->
+                <div class="q-detail" onclick="playQueueItem(index)">
+                  <marquee
+                    if="{{ item.isCurrent }}"
+                    class="q-name-mq"
+                    scrollamount="{{24}}"
+                  >{{ item.title }}</marquee>
+                  <text else class="q-name">{{ item.title }}</text>
+                  <text class="q-artist">{{ item.artist }}</text>
+                </div>
+                <image
+                  class="q-remove"
+                  src="/common/icon/cancel.png"
+                  onclick="removeQueueItem(index)"
+                />
               </div>
-              <image
-                class="q-remove"
-                src="/common/icon/cancel.png"
-                onclick="removeQueueItem(index)"
-              />
+              <div class="q-line"></div>
             </list-item>
           </list>
 
@@ -257,6 +209,11 @@ export default {
     // 上一份快照的**原始** cover 串（未归一化）：只有它变了才需要跑 normalizeCoverUrl。
     // 同样不进 data —— 它只服务于 applySnapshot 里那个 O(1) 比较。
     this._rawCover = "";
+
+    // progress 事件 4-5Hz，但 timeText 只需秒级变化：缓存上一次格式化的输入，
+    // 同一秒内不再重复做两次 formatTime / 字符串拼接（减少手表上的短命分配）。
+    this._lastTimeSec = -1;
+    this._lastDurSec = -1;
 
     // 表盘时间那行小字：起表 + 立刻写一次首帧值
     this.startClock();
@@ -454,10 +411,13 @@ export default {
     this.syncCoverBg();
     this.setField("isPlaying", snap.isPlaying);
     this.setField("progress", Math.round(snap.percent || 0));
-    this.setField(
-      "timeText",
-      formatTime(snap.currentTime) + " / " + formatTime(snap.duration)
-    );
+    const sec = Math.max(0, Math.floor(Number(snap.currentTime) || 0));
+    const dur = Math.max(0, Math.floor(Number(snap.duration) || 0));
+    if (sec !== this._lastTimeSec || dur !== this._lastDurSec) {
+      this._lastTimeSec = sec;
+      this._lastDurSec = dur;
+      this.setField("timeText", formatTime(sec) + " / " + formatTime(dur));
+    }
     if (!snap.queueLength) {
       this.setField("queueText", "");
     } else if (snap.index >= 0) {
@@ -669,6 +629,11 @@ function formatTime(seconds) {
 </script>
 
 <style>
+/* ==========================================================================
+   极简主题 · 播放页
+   纯黑画布 / 白字 / 灰阶层级 / 一条极细的樱花粉只给「进度、正在播放、已收藏」
+   ========================================================================== */
+
 .demo-page {
   width: 100%;
   height: 100%;
@@ -681,8 +646,7 @@ function formatTime(seconds) {
 /* ------------------------------ 背景层 ------------------------------ */
 
 /* 绝对定位 = 不参与 flex 排版；写在 DOM 最前 = 画在最底层。
-   object-fit 显式写 cover：不依赖组件默认值，方形封面铺非方形屏时
-   按「放大到盖满 + 居中裁切」处理，绝不留边。 */
+   object-fit 显式写 cover：按「放大到盖满 + 居中裁切」处理，绝不留边。 */
 .cover-bg {
   position: absolute;
   left: 0;
@@ -692,23 +656,19 @@ function formatTime(seconds) {
   object-fit: cover;
 }
 
-/* 压暗层：Vela 没有 filter: blur() / backdrop-filter，
-   「模糊背景」只能退化成半透明压暗，0.62 是能保住白色文字与图标对比度的一档 */
+/* 压暗层：只留一层很淡的封面氛围，白色文字与粉色进度环保持绝对主角 */
 .cover-mask {
   position: absolute;
   left: 0;
   top: 0;
   width: 100%;
   height: 100%;
-  background-color: rgba(0, 0, 0, 0.62);
+  background-color: rgba(0, 0, 0, 0.8);
 }
 
 /* ------------------------------ 安全区 ------------------------------ */
 
-/* 安全区容器：占满整屏宽，左右内缩是**同一个 px 值**（模板内联 style 绑定
-   deviceService.capabilities().safeInsetPx）。
-   不用「百分比宽 + 交叉轴居中」的盒子：渲染层会左锚定（详见 common/device.js）；
-   全宽 + 对称 padding 让左右留白由构造保证相等，不经过 flex 对齐。 */
+/* 安全区容器：全宽 + 左右各内缩同一个 px 值（safeInsetPx），对称由构造保证 */
 .safe {
   width: 100%;
   height: 100%;
@@ -719,90 +679,83 @@ function formatTime(seconds) {
 
 /* ------------------------ 横向翻页 · 第 2 屏：播放队列 ------------------------ */
 
-/* 翻页容器：铺满整屏，scroll-x 横向翻页（为什么是 feature 不是 bug，见模板
-   顶部注释）。为什么用 scroll 不用 swiper：本机实测 swiper 无原生旋转翻页、
-   不派发表冠事件、翻页手势也不可靠，而 scroll 手指滚动原生、还支持嵌套子滚动
-   容器，性能也更好。
-   scroll-snap 是 APILevel 3+ / toolkit 1.1.4+ 的增强：两屏吸附成整页（x mandatory
-   = 停在最近的屏幕锚点）；不支持的机型忽略此样式自由滚动，JS 侧落定逻辑不依赖
-   吸附。 */
 .pager {
   width: 100%;
   height: 100%;
   scroll-snap-type: x mandatory;
 }
 
-/* 翻页的每一屏：宽度与高度由模板内联绑定 pageW / pageH（= 屏宽屏高 px）。
-   官方 scroll 文档：竖向滚动需要设置定高，水平滚动需要设置定宽 —— 子项不定宽
-   横向滚不起来。flex-shrink: 0 防止两屏在行布局里被压窄（压窄了就滚不成整页），
-   内部交给各自的 .safe 排版 */
+/* 每一屏宽高由模板内联绑定 pageW / pageH（= 屏宽屏高 px），flex-shrink: 0 防压窄 */
 .screen {
   flex-shrink: 0;
   scroll-snap-align: start;
 }
 
-/* 第 2 屏覆盖：内容顶对齐（.safe 的整体垂直居中是第 1 屏的排版） */
+/* 第 2 屏：纯黑底（盖住共享的封面背景层） + 内容顶对齐 */
+.q-screen {
+  background-color: #000;
+}
+
 .q-safe {
   justify-content: flex-start;
 }
 
-/* 队列屏头部：贴顶、居中「‹ 播放队列」红色返回（官方手表小程序样式），
-   上下不做安全区 —— 省出的高度全部给列表 */
+/* 队列屏头部：贴顶居中「‹ 播放队列」，白色细字（不做上下安全区） */
 .q-header {
   width: 100%;
-  height: 64px;
+  height: 68px;
   flex-direction: row;
   justify-content: center;
   align-items: center;
 }
 
 .q-back {
-  font-size: 30px;
-  color: #ff3a3a;
+  font-size: 28px;
+  color: #ffffff;
   padding: 8px 20px;
-}
-
-.q-count {
-  font-size: 22px;
-  color: rgba(255, 255, 255, 0.5);
-  margin-left: 8px;
 }
 
 /* 队列列表：占头部以下剩余的全部高度 */
 .q-list {
   width: 100%;
   flex: 1;
-  margin-top: 12px;
+  margin-top: 4px;
 }
 
-/* 条目：边框 + 圆角 + 底色 + 间距，正在播放的条目描红加淡红底 */
+/* 条目：无框无底，仅底部一条 8% 白的发丝线分隔。
+   list-item 本身是纵向容器：.q-main 放内容，.q-line 画分隔线 */
 .q-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  height: 84px;
+}
+
+.q-main {
   display: flex;
   flex-direction: row;
   align-items: center;
-  height: 84px;
-  margin-bottom: 14px;
-  padding-left: 16px;
-  padding-right: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 18px;
-  background-color: rgba(255, 255, 255, 0.06);
+  width: 100%;
+  height: 83px;
 }
 
-.q-item-current {
-  border-color: rgba(255, 58, 58, 0.7);
-  background-color: rgba(255, 58, 58, 0.12);
+.q-line {
+  width: 100%;
+  height: 1px;
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 .q-index {
-  width: 44px;
+  width: 40px;
   text-align: center;
-  font-size: 24px;
-  color: rgba(255, 255, 255, 0.45);
+  font-size: 21px;
+  color: rgba(255, 255, 255, 0.32);
 }
 
 .q-index-current {
-  color: #ff3a3a;
+  font-size: 24px;
+  color: #fb7299;
 }
 
 /* 中段（歌名 + 歌手）：点歌的点击区；× 是兄弟节点，互不嵌套 */
@@ -815,6 +768,8 @@ function formatTime(seconds) {
 
 .q-name {
   width: 100%;
+  height: 38px;
+  line-height: 38px;
   font-size: 28px;
   color: #ffffff;
   lines: 1;
@@ -825,89 +780,60 @@ function formatTime(seconds) {
    高度写死一行，避免跑马灯组件在纵向 flex 里测量塌陷 */
 .q-name-mq {
   width: 100%;
-  height: 40px;
+  height: 38px;
   font-size: 28px;
-  color: #ff3a3a;
+  color: #fb7299;
 }
 
 .q-artist {
   width: 100%;
-  font-size: 22px;
-  color: rgba(255, 255, 255, 0.55);
+  height: 28px;
+  line-height: 28px;
+  font-size: 21px;
+  color: rgba(255, 255, 255, 0.45);
   lines: 1;
   text-overflow: ellipsis;
   margin-top: 2px;
 }
 
-/* × 移除按钮：复用音量页的 cancel 图标；本体 40px 里留 padding 扩大点击热区 */
+/* × 移除按钮：图标本体自带留白，44px 热区够大又克制 */
 .q-remove {
-  width: 40px;
-  height: 40px;
-  padding: 10px;
-  opacity: 0.7;
+  width: 44px;
+  height: 44px;
+  opacity: 0.32;
 }
 
 .q-empty {
   width: 100%;
   margin-top: 40px;
   font-size: 24px;
-  color: rgba(255, 255, 255, 0.6);
+  color: rgba(255, 255, 255, 0.5);
   text-align: center;
 }
 
-.progress-container {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 200px;
-  height: 200px;
-  justify-content: center;
-  align-items: center;
-}
+/* ------------------------------ 第 1 屏 · 顶部时间 ------------------------------ */
 
-.play-button {
-  width: 200px;
-  height: 200px;
-  justify-content: center;
-  align-items: center;
-}
-
-.play-progress {
-  radius: 74px;
-  stroke-width: 14px;
-  start-angle: 4deg;
-  total-angle: 360deg;
-  color: #ff3a3a;
-  layer-color: rgba(255, 255, 255, 0.1);
-}
-
-/* 下面这些行的宽度都写 100%：实际可用宽度由 .safe 的左右内缩 padding 决定，
-   这里写死 px 会在圆屏上顶出圆弧。 */
-
-/* 标题上方的小字时间：与歌名/歌手同为居中一行（居中对齐由 text-align 保证，
-   不靠父容器交叉轴居中 —— .safe 全宽 + 子项 100% 宽，这个组合在各机型上都稳）。
-   高度写死一行：定时器每分钟只改文字、不改排版，布局不会随秒跳动。
-   颜色用 0.45 的白：比歌手行（0.8）更退后一层，小字不抢标题的焦点。 */
-
-/* 添加10px上边距，避免顶满不好看 */
+/* 顶部小字时间：全宽居中、高度写死一行，颜色比歌手行更退一层 */
 .clock-row {
   width: 100%;
-  height: 32px;
-  padding-top: 10px; 
+  height: 30px;
   justify-content: center;
   align-items: center;
 }
 
 .clock-text {
-  font-size: 24px;
-  color: rgba(255, 255, 255, 0.45);
+  font-size: 21px;
+  color: rgba(255, 255, 255, 0.42);
   text-align: center;
   lines: 1;
 }
 
+/* ------------------------------ 歌曲信息 ------------------------------ */
+
 .song {
   width: 100%;
-  height: 150px;
+  height: 106px;
+  margin-top: 2px;
   flex-direction: column;
   justify-content: center;
   align-items: center;
@@ -915,7 +841,9 @@ function formatTime(seconds) {
 
 .song-name {
   width: 100%;
-  font-size: 42px;
+  height: 56px;
+  line-height: 56px;
+  font-size: 40px;
   color: #ffffff;
   lines: 1;
   text-overflow: ellipsis;
@@ -924,49 +852,105 @@ function formatTime(seconds) {
 
 .singer-name {
   width: 100%;
-  font-size: 26px;
-  color: rgba(255, 255, 255, 0.8);
+  height: 34px;
+  line-height: 34px;
+  margin-top: 4px;
+  font-size: 23px;
+  color: rgba(255, 255, 255, 0.55);
   lines: 1;
   text-overflow: ellipsis;
   text-align: center;
 }
 
+/* ------------------------------ 播放控制区 ------------------------------ */
+
+/* 三键横向排布：两侧切歌图标小而轻，中间 172px 的进度环 + 播放核心 */
 .controls {
   width: 100%;
-  height: 160px;
+  height: 172px;
+  margin-top: 12px;
+  flex-direction: row;
   justify-content: space-between;
   align-items: center;
 }
 
-.icon {
-  width: 64px;
-  height: 64px;
+.side-icon {
+  width: 56px;
+  height: 56px;
+  opacity: 0.86;
 }
+
+.play-button {
+  position: relative;
+  width: 172px;
+  height: 172px;
+  justify-content: center;
+  align-items: center;
+}
+
+/* 进度环：官方推荐样式（type="arc"）。细环 7px，从 12 点方向顺时针整圈 */
+.progress-container {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 172px;
+  height: 172px;
+  justify-content: center;
+  align-items: center;
+}
+
+.play-progress {
+  radius: 80px;
+  stroke-width: 12px;
+  start-angle: 0deg;
+  total-angle: 360deg;
+  color: #fb7299;
+  layer-color: rgba(255, 255, 255, 0.12);
+}
+
+/* 播放图标：直接落在进度环中心，不加实心圆底（官方极简样式） */
+.play-icon {
+  width: 92px;
+  height: 92px;
+}
+
+/* ------------------------------ 时间 / 队列位置 ------------------------------ */
 
 .time-row {
   width: 100%;
-  height: 34px;
+  height: 28px;
+  margin-top: 2px;
+  flex-direction: row;
   justify-content: space-between;
   align-items: center;
+  padding-left: 4px;
+  padding-right: 4px;
 }
 
 .time-text {
-  font-size: 22px;
-  color: rgba(255, 255, 255, 0.5);
+  font-size: 19px;
+  color: rgba(255, 255, 255, 0.38);
+}
+
+/* ------------------------------ 错误 / 提示 ------------------------------ */
+
+.notice-row {
+  width: 100%;
+  margin-top: 4px;
+  justify-content: center;
+  align-items: center;
 }
 
 .notice {
   width: 100%;
-  margin-top: 4px;
   font-size: 20px;
-  color: #ff8c8c;
+  color: #ff8f8f;
   text-align: center;
   lines: 2;
   text-overflow: ellipsis;
 }
 
-/* 跑马灯分支只有一行（marquee 本来就是单行滚动），所以不再需要 lines/ellipsis；
-   height 写死一行，避免滚动文本把下面的底部按钮顶动。 */
+/* 跑马灯分支只有一行，高度写死避免把底部按钮顶动 */
 .notice-scroll {
   height: 28px;
   text-align: left;
@@ -974,52 +958,33 @@ function formatTime(seconds) {
   text-overflow: clip;
 }
 
+/* ------------------------------ 底部操作 ------------------------------ */
+
+/* 三枚弱化的小图标：宽度收窄到 100% - 左右各 44px，沿圆屏底部弧线自然内收 */
 .footer {
   width: 100%;
-  height: 140px;
-  justify-content: space-around;
+  height: 50px;
+  margin-top: 14px;
+  padding-left: 44px;
+  padding-right: 44px;
+  flex-direction: row;
+  justify-content: space-between;
   align-items: center;
 }
 
-/* 胶囊屏（手环 9 / 10）**不是本项目的设计目标** —— 屏幕太窄，放不下
-   「歌名 + 歌手 + 控制」这几行文字，没有可用的排版方案。下面这块只是
-   老版本的兜底，保证真装上不会溢出破版；不再继续投入适配。
-   注意它本身就是 @media（APILevel 2+），而手环 8 Pro / Redmi Watch 4 等机型
-   连媒体查询都不支持 —— 圆屏安全区因此改走 @system.device + 形状 class，
-   不走这里（见 common/device.js 顶部注释）。 */
+.foot-icon {
+  width: 48px;
+  height: 48px;
+  opacity: 0.6;
+}
+
+.heart-icon {
+  opacity: 0.78;
+}
+
+/* 胶囊屏（手环 9 / 10）不是本项目的设计目标，这块只是兜底防溢出 */
 @media (shape: pill-shaped) or (max-width: 106) {
-  .footer {
-    width: 100%;
-    height: 110px;
-  }
-
-  .controls {
-    width: 100%;
-  }
-
-  .singer-name {
-    width: 100%;
-  }
-
-  .progress-container {
-    width: 100%;
-  }
-
-  .play-button {
-    width: 100px;
-  }
-
-  .play-progress {
-    radius: 46px;
-  }
-
-  .song {
-    width: 100%;
-    height: 110px;
-  }
-
   .clock-row {
-    width: 100%;
     height: 24px;
   }
 
@@ -1027,79 +992,120 @@ function formatTime(seconds) {
     font-size: 18px;
   }
 
+  .song {
+    height: 96px;
+  }
+
   .song-name {
-    width: 100%;
-    font-size: 34px;
+    height: 44px;
+    line-height: 44px;
+    font-size: 32px;
   }
 
-  .icon {
-    width: 48px;
-    height: 48px;
+  .singer-name {
+    height: 28px;
+    line-height: 28px;
+    font-size: 20px;
   }
 
-  .time-row {
-    width: 100%;
+  .controls {
+    height: 120px;
+  }
+
+  .play-button {
+    width: 120px;
+    height: 120px;
+  }
+
+  .progress-container {
+    width: 120px;
+    height: 120px;
+  }
+
+  .play-progress {
+    radius: 54px;
+    stroke-width: 6px;
+  }
+
+  .play-icon {
+    width: 64px;
+    height: 64px;
+  }
+
+  .side-icon {
+    width: 44px;
+    height: 44px;
   }
 
   .time-text {
-    font-size: 18px;
+    font-size: 17px;
   }
 
   .notice {
-    width: 100%;
-    font-size: 16px;
+    font-size: 17px;
   }
 
-  /* 跑马灯那行在窄屏上跟着字号缩（高度写死是为了不把底部按钮顶动） */
   .notice-scroll {
-    height: 22px;
+    height: 24px;
   }
 
-  /* 队列屏的胶囊屏兜底（不是设计目标，只保证不破版） */
+  .footer {
+    height: 44px;
+    margin-top: 8px;
+    padding-left: 30px;
+    padding-right: 30px;
+  }
+
+  .foot-icon {
+    width: 40px;
+    height: 40px;
+  }
+
   .q-header {
-    height: 48px;
+    height: 52px;
   }
 
   .q-back {
     font-size: 24px;
   }
 
-  .q-count {
-    font-size: 18px;
+  .q-item {
+    height: 76px;
   }
 
-  .q-item {
-    height: 88px;
-    margin-bottom: 10px;
-    border-radius: 12px;
+  .q-main {
+    height: 75px;
   }
 
   .q-index {
-    width: 34px;
-    font-size: 20px;
+    width: 32px;
+    font-size: 19px;
   }
 
   .q-name {
-    font-size: 22px;
+    height: 32px;
+    line-height: 32px;
+    font-size: 23px;
   }
 
   .q-name-mq {
     height: 32px;
-    font-size: 22px;
+    font-size: 23px;
   }
 
   .q-artist {
+    height: 24px;
+    line-height: 24px;
     font-size: 18px;
   }
 
   .q-remove {
-    width: 44px;
-    height: 44px;
-    padding: 8px;
+    width: 40px;
+    height: 40px;
   }
 
   .q-empty {
-    font-size: 18px;
+    font-size: 19px;
   }
 }
 </style>

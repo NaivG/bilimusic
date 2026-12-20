@@ -1,20 +1,18 @@
 <template>
   <div class="fav-page">
-    <!-- 安全区容器：左右内缩同一个 px 值（见 common/device.js safeHorizontalInsetPx） -->
     <div
       class="safe"
       style="padding-left: {{ safeInsetPx }}px; padding-right: {{ safeInsetPx }}px"
     >
-      <!-- 头部：官方手表小程序样式 —— 贴顶、居中「‹ 标题」红色返回，上下不做安全区 -->
       <div class="header">
         <text class="header-back" onclick="goBack">‹ 收藏夹</text>
       </div>
 
       <!-- 状态提示 -->
       <text class="state" if="{{ loading }}">加载中…</text>
-      <text class="state error" if="{{ error }}" onclick="reload">{{ error }}</text>
+      <text class="state state-error" if="{{ error }}" onclick="reload">{{ error }}</text>
 
-      <!-- 收藏夹列表 -->
+      <!-- 收藏夹列表：无框平铺，发丝线分隔 -->
       <list class="list" if="{{ folders.length }}">
         <list-item
           for="{{(index, item) in folders}}"
@@ -23,11 +21,14 @@
           type="folder"
           onclick="goDetail(index)"
         >
-          <div class="detail">
-            <text class="folder-name">{{ item.title }}</text>
-            <text class="folder-count">{{ item.count }} 个内容</text>
+          <div class="folder-main">
+            <div class="detail">
+              <text class="folder-name">{{ item.title }}</text>
+              <text class="folder-count">{{ item.count }} 个内容</text>
+            </div>
+            <image class="row-chevron" src="/common/icon/chevron.png" />
           </div>
-          <text class="folder-arrow">›</text>
+          <div class="row-line"></div>
         </list-item>
       </list>
 
@@ -155,17 +156,20 @@ function describe(e) {
 </script>
 
 <style>
+/* ==========================================================================
+   极简主题 · 收藏夹列表
+   纯黑底，无卡片描边：标题 + 数量 + 细箭头，发丝线分隔
+   ========================================================================== */
+
 .fav-page {
   width: 100%;
   height: 100%;
-  padding: 20px 0;
   flex-direction: column;
   align-items: center;
-  background-color: black;
+  background-color: #000;
 }
 
-/* 安全区容器：占满整屏宽，左右内缩是同一个 px 值（模板内联 style 绑定）。
-   不用「百分比宽 + 交叉轴居中」的盒子：渲染层会左锚定，见 common/device.js。 */
+/* 安全区容器：全宽 + 左右各内缩同一个 px 值（safeInsetPx） */
 .safe {
   width: 100%;
   height: 100%;
@@ -173,51 +177,56 @@ function describe(e) {
   align-items: center;
 }
 
-/* 头部：贴顶、居中「‹ 收藏夹」红色返回（官方手表小程序样式，上下不做安全区） */
+/* 头部：贴顶居中「‹ 收藏夹」，白色 */
 .header {
   width: 100%;
-  height: 64px;
+  height: 68px;
   flex-direction: row;
   justify-content: center;
   align-items: center;
 }
 
 .header-back {
-  font-size: 30px;
-  color: #ff3a3a;
+  font-size: 28px;
+  color: #ffffff;
   padding: 8px 20px;
 }
 
 .state {
   width: 100%;
-  margin-top: 20px;
-  font-size: 24px;
-  color: rgba(255, 255, 255, 0.6);
+  margin-top: 28px;
+  font-size: 23px;
+  color: rgba(255, 255, 255, 0.45);
   text-align: center;
 }
 
-.state.error {
-  color: #ff8c8c;
+.state-error {
+  color: #ff8f8f;
 }
 
 .list {
   width: 100%;
-  margin-top: 10px;
+  margin-top: 4px;
   flex: 1;
 }
 
+/* 行：纵向容器（内容行 87px + 发丝线 1px = 88px） */
 .folder-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  height: 88px;
+}
+
+.folder-main {
   display: flex;
   flex-direction: row;
   align-items: center;
   width: 100%;
-  height: 112px;
-  margin-bottom: 12px;
-  padding-left: 20px;
-  padding-right: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 18px;
-  background-color: rgba(255, 255, 255, 0.06);
+  height: 87px;
+  padding-left: 6px;
+  padding-right: 4px;
 }
 
 .detail {
@@ -229,7 +238,9 @@ function describe(e) {
 
 .folder-name {
   width: 100%;
-  font-size: 30px;
+  height: 38px;
+  line-height: 38px;
+  font-size: 28px;
   color: #ffffff;
   lines: 1;
   text-overflow: ellipsis;
@@ -237,30 +248,31 @@ function describe(e) {
 
 .folder-count {
   width: 100%;
+  height: 28px;
+  line-height: 28px;
   margin-top: 2px;
-  font-size: 22px;
-  color: rgba(255, 255, 255, 0.55);
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.42);
   lines: 1;
   text-overflow: ellipsis;
 }
 
-.folder-arrow {
-  width: 40px;
-  text-align: center;
-  font-size: 36px;
-  color: rgba(255, 255, 255, 0.35);
+.row-chevron {
+  width: 24px;
+  height: 24px;
+  opacity: 0.36;
 }
 
-/* 胶囊屏（手环 9 / 10）不是本项目的设计目标，这块只是老版本的兜底；
-   圆屏安全区不走 @media（对 S1 Pro / Redmi Watch 4 不支持），走 .shape-* class。
-   详见 player.ux 同名注释与 common/device.js 顶部说明。 */
-@media (shape: pill-shaped) or (max-width: 106) {
-  .fav-page {
-    padding: 10px;
-  }
+.row-line {
+  width: 100%;
+  height: 1px;
+  background-color: rgba(255, 255, 255, 0.08);
+}
 
+/* 胶囊屏（手环 9 / 10）是兜底，只保证不溢出破版 */
+@media (shape: pill-shaped) or (max-width: 106) {
   .header {
-    height: 48px;
+    height: 50px;
   }
 
   .header-back {
@@ -268,23 +280,28 @@ function describe(e) {
   }
 
   .folder-item {
-    height: 88px;
-    margin-bottom: 8px;
-    padding-left: 14px;
-    border-radius: 12px;
+    height: 76px;
+  }
+
+  .folder-main {
+    height: 75px;
   }
 
   .folder-name {
-    font-size: 24px;
+    height: 32px;
+    line-height: 32px;
+    font-size: 23px;
   }
 
   .folder-count {
-    font-size: 18px;
+    height: 24px;
+    line-height: 24px;
+    font-size: 17px;
   }
 
-  .folder-arrow {
-    width: 30px;
-    font-size: 28px;
+  .row-chevron {
+    width: 20px;
+    height: 20px;
   }
 
   .state {

@@ -50,6 +50,10 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
     });
 
     try {
+      // 等导入记录恢复并清理完孤儿记录，避免用旧的「已导入」状态过滤收藏夹。
+      await _syncManager.initialize();
+      if (!mounted) return;
+
       final userInfo = ref.read(userManagerProvider).userInfo;
       if (userInfo == null) {
         setState(() {
@@ -126,7 +130,7 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
     int totalFailed = 0;
 
     for (final folder in folders) {
-      if (_syncManager.isImported(folder.mediaId)) {
+      if (_syncManager.isFolderImported(folder)) {
         continue; // 已导入的跳过
       }
 
@@ -165,7 +169,7 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
   }
 
   Future<void> _importSingle(BiliFavFolder folder) async {
-    if (_syncManager.isImported(folder.mediaId)) {
+    if (_syncManager.isFolderImported(folder)) {
       _showAlreadyImportedSnackbar(folder);
       return;
     }
@@ -190,7 +194,7 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
   }
 
   void _showAlreadyImportedSnackbar(BiliFavFolder folder) {
-    final record = _syncManager.findRecord(folder.mediaId);
+    final record = _syncManager.findRecordForFolder(folder);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -224,6 +228,7 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: AutoAppBar.generateAppBar(
         context: context,
         title: 'Bilibili 收藏夹导入',
@@ -361,7 +366,7 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
 
   Widget _buildFolderTile(BiliFavFolder folder) {
     final isSel = _selectedMediaIds.contains(folder.mediaId);
-    final record = _syncManager.findRecord(folder.mediaId);
+    final record = _syncManager.findRecordForFolder(folder);
     final isImported = record != null;
 
     return Card(

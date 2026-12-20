@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 import 'dart:ui' show Canvas, ImageFilter, Paint, Rect;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:progressive_blur/progressive_blur.dart';
 
 import 'package:bilimusic/domain/bili_image.dart';
 import 'package:bilimusic/shared/motion/motion_scope.dart';
@@ -16,10 +18,14 @@ import 'package:bilimusic/shared/utils/animations.dart';
 ///
 /// 作为全屏背景层使用（放在 `Positioned.fill` 或紧约束里）。底座是不透明
 /// 纯黑：详情层在壳层里淡入 / 上滑时，半透明背景会把底层页面漏出来。
-/// 有封面时以 [BmAlpha.stageCover] 不透明度的封面虚化层负责 AM 式亮度；
+/// 有封面时以 [BmAlpha.stageCover] 不透明度的封面虚化层负责 AM 式亮度，
+/// 再叠一层 [BmAlpha.stageCoverScrim] 整体压暗防止亮色封面冲掉白色文字；
 /// 没有封面时才退回主色流体层。关闭 [fluid] 后退回封面主色纯色底 + 黑色
 /// 渐变遮罩。色彩过渡只在 [dominantColor] 变化时做一次
 /// [BmMotion.backdrop]，不做常驻环境动画。
+///
+/// 着色器需先由 [precacheStageCoverBlur] 预载，未就绪或加载失败时退回
+/// 原来的整层高斯模糊（`ImageFilter.blur`）。
 class BmStageBackdrop extends StatefulWidget {
   const BmStageBackdrop({
     super.key,
@@ -168,25 +174,35 @@ class _BmStageBackdropState extends State<BmStageBackdrop>
   }
 
   Widget _buildCoverTexture() {
-    return Opacity(
-      opacity: BmAlpha.stageCover,
-      child: ImageFiltered(
-        imageFilter: ImageFilter.blur(
-          sigmaX: BmTokens.stageCoverBlurSigma,
-          sigmaY: BmTokens.stageCoverBlurSigma,
-        ),
-        child: AnimatedSwitcher(
-          duration: fadeDuration(context, BmMotion.backdrop),
-          switchInCurve: BmMotion.linear,
-          switchOutCurve: BmMotion.linear,
-          transitionBuilder: switcherFadeTransition,
-          layoutBuilder: (currentChild, previousChildren) => Stack(
-            fit: StackFit.expand,
-            children: [...previousChildren, ?currentChild],
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Opacity(
+          opacity: BmAlpha.stageCover,
+          child: _StageCoverBlur(
+            child: AnimatedSwitcher(
+              duration: fadeDuration(context, BmMotion.backdrop),
+              switchInCurve: BmMotion.linear,
+              switchOutCurve: BmMotion.linear,
+              transitionBuilder: switcherFadeTransition,
+              layoutBuilder: (currentChild, previousChildren) => Stack(
+                fit: StackFit.expand,
+                children: [...previousChildren, ?currentChild],
+              ),
+              child: _buildCoverChild(),
+            ),
           ),
-          child: _buildCoverChild(),
         ),
-      ),
+        // 亮色封面整体压暗：封面虚化层亮度不可控，纯白封面在中段仍会让
+        // 白字发灰；这层均匀遮罩把底亮度压到文字可读区间，再由渐隐层
+        // 分别加深顶 / 底 / 右侧。
+        IgnorePointer(
+          child: ColoredBox(
+            key: const ValueKey<String>('bm-stage-cover-scrim'),
+            color: Colors.black.withValues(alpha: BmAlpha.stageCoverScrim),
+          ),
+        ),
+      ],
     );
   }
 
@@ -214,6 +230,86 @@ class _BmStageBackdropState extends State<BmStageBackdrop>
           cacheManager: widget.cacheManager,
         ),
       ),
+    );
+  }
+}
+
+/// Stage 封面渐进模糊：顶 / 底重糊、中段轻糊的竖向强度纹理。
+///
+/// 着色器会把纹理红通道平方后再乘 sigma：0.62 实际约是最大模糊的 38%。
+/// 中段留出平台，避免轻重过渡正好压在文字行上。
+const LinearGradientBlur _stageCoverBlur = LinearGradientBlur(
+  values: <double>[1.0, 0.62, 0.62, 1.0],
+  stops: <double>[0.0, 0.24, 0.72, 1.0],
+  start: Alignment.topCenter,
+  end: Alignment.bottomCenter,
+);
+
+/// 渐进模糊着色器是否已预载完成。
+bool _stageCoverBlurReady = false;
+Future<bool>? _stageCoverBlurPrecache;
+
+/// 预载 Stage 渐进模糊着色器（幂等，可在 `main()` 里提前调用）。
+///
+/// 返回是否已就绪；加载失败只记录日志并返回 false，由调用方退回整层高斯模糊。
+Future<bool> precacheStageCoverBlur() {
+  return _stageCoverBlurPrecache ??= () async {
+    try {
+      await ProgressiveBlurWidget.precache();
+      _stageCoverBlurReady = true;
+    } on Object catch (error, stack) {
+      debugPrint('[StageBackdrop] 渐进模糊着色器加载失败，回退整层高斯模糊: $error\n$stack');
+      _stageCoverBlurReady = false;
+      // 允许后续详情页重建时重试（通常是资源暂未就绪，而非永久失败）。
+      _stageCoverBlurPrecache = null;
+    }
+    return _stageCoverBlurReady;
+  }();
+}
+
+/// 封面虚化层的渐进模糊外壳。
+///
+/// 着色器就绪后挂 [ProgressiveBlurWidget]；未就绪 / 加载失败时保留旧的
+/// 整层高斯模糊，视觉上先有兜底、就绪后再切成渐进模糊。
+class _StageCoverBlur extends StatefulWidget {
+  const _StageCoverBlur({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_StageCoverBlur> createState() => _StageCoverBlurState();
+}
+
+class _StageCoverBlurState extends State<_StageCoverBlur> {
+  bool _ready = _stageCoverBlurReady;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!_ready) unawaited(_resolvePrecache());
+  }
+
+  Future<void> _resolvePrecache() async {
+    final ready = await precacheStageCoverBlur();
+    if (!mounted || !ready) return;
+    setState(() => _ready = true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_ready) {
+      return ProgressiveBlurWidget(
+        sigma: BmTokens.stageCoverBlurSigma,
+        linearGradientBlur: _stageCoverBlur,
+        child: widget.child,
+      );
+    }
+    return ImageFiltered(
+      imageFilter: ImageFilter.blur(
+        sigmaX: BmTokens.stageCoverBlurSigma,
+        sigmaY: BmTokens.stageCoverBlurSigma,
+      ),
+      child: widget.child,
     );
   }
 }
@@ -430,8 +526,8 @@ class _StagePalette {
 
 /// 顶部轻压暗 + 底部/右侧渐暗，保证白色文字在明亮封面色上也可读。
 ///
-/// 不压整幅画面：AM 式背景的亮度主要来自封面虚化层，只在底部控制区和
-/// 右侧歌词区收暗。
+/// 整幅画面的基础压暗由封面层上的 [BmAlpha.stageCoverScrim] 负责；这里再
+/// 对顶部标题栏、底部控制区和右侧歌词区按区域收暗。
 ///
 /// 实现上把两层渐变离屏烘焙成一张小图再拉伸贴上去，烘焙图按 1/4 分辨率生成。
 class _StageVignette extends StatelessWidget {

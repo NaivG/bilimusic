@@ -2,7 +2,7 @@
 
 BiliMusic 的 Chrome 扩展端，功能保持基础：**搜索、完整播放、登录、收藏夹、通知、持久化**。
 
-与 Flutter 主 App（`lib/`）、TUI（`bin/`）、Vela 手表端（`vela/`）互不共享代码，只共用 B 站接口协议。
+与 Flutter 主 App（`lib/`）、TUI（`bin/`）、Vela 手表端（`vela/`）、KaiOS 适配版（`kaios/`）互不共享代码，只共用 B 站接口协议。
 
 > 仅供学习交流，不得商用。
 

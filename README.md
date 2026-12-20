@@ -3,8 +3,8 @@
 
   # BiliMusic
 
-  <p><strong>刷 B 站的音乐，值得一个正经的播放器。</strong></p>
-  <p>基于 Flutter 的 B 站音乐播放器 · 跨平台 · GUI/TUI/Vela/Extension · 漫游发现 · 局域网同步</p>
+  <p><strong>bili? ビリビリ！</strong></p>
+  <p>跨平台的 B 站音乐播放器 · GUI/TUI/Vela/Extension/KaiOS · 漫游发现 · 局域网同步</p>
 
   <p>
     <a href="https://github.com/NaivG/bilimusic/releases"><img src="https://img.shields.io/github/v/release/NaivG/bilimusic?label=release&sort=semver" alt="Latest release"></a>
@@ -22,7 +22,7 @@
 </div>
 
 
-BiliMusic 是一个用 Flutter 写的 B 站音乐播放器，一套代码覆盖 Windows、Linux、Android 和 HarmonyOS，macOS 和 iOS 是实验性支持，另外还有小米 Vela 手表端和 Chrome 扩展。
+BiliMusic 是一个用 Flutter 写的 B 站音乐播放器，一套代码覆盖 Windows、Linux、Android 和 HarmonyOS，macOS 和 iOS 是实验性支持，另外还有小米 Vela 手表端、Chrome 扩展和 KaiOS 适配版。
 它只做播放器该做的事：搜索、整理、连续播放、跨设备同步。
 
 <div align="center">
@@ -33,7 +33,7 @@ BiliMusic 是一个用 Flutter 写的 B 站音乐播放器，一套代码覆盖 
 
 ## 目录
 
-- [安全](#安全)
+- [声明](#声明)
 - [背景](#背景)
 - [平台支持](#平台支持)
 - [安装](#安装)
@@ -43,6 +43,7 @@ BiliMusic 是一个用 Flutter 写的 B 站音乐播放器，一套代码覆盖 
   - [终端客户端（TUI）](#终端客户端tui)
   - [小米 Vela 手表端](#小米-vela-手表端)
   - [Chrome Extension](#chrome-extension)
+  - [KaiOS 2.5 / 3.0 / 4.0](#kaios-25--30--40)
 - [核心特性](#核心特性)
   - [发现与推荐](#发现与推荐)
   - [播放与音效](#播放与音效)
@@ -61,12 +62,14 @@ BiliMusic 是一个用 Flutter 写的 B 站音乐播放器，一套代码覆盖 
 
 ---
 
-## 安全
+## 声明
 
 > [!IMPORTANT]
 > BiliMusic 仅供学习交流使用，不得用于**任何**商业用途。所有数据和文档都来自网络公开资源，本项目不做任何逆向、修改或破解。
 >
 > BiliMusic 只提供音频播放能力，不提供任何视听内容。音乐和视频的版权归原作者所有，请尊重版权、合理使用。
+
+详见[声明](DISCLARMER.md)
 
 ---
 
@@ -80,22 +83,20 @@ BiliMusic 是一个用 Flutter 写的 B 站音乐播放器，一套代码覆盖 
 
 ## 平台支持
 
-> [!IMPORTANT]
-> 从 v2.0 起，BiliMusic 会迁到 AGP 9.0，Android SDK 版本跟着升到 14，装之前留意一下兼容性。
-
 | 平台 | 状态 | 备注 |
 | --- | --- | --- |
 | **Windows** 10+ | ✅ 稳定 | 解压即用，`x64` 或 `arm64` 架构 |
 | **Linux** | ✅ 稳定 | Ubuntu 20.04+ 或主流发行版，`x64` 或 `arm64` 架构；需要[安装依赖](#直接安装) |
-| **Android** 12+ | ✅ 稳定 | 按设备架构选择 APK（`arm64-v8a` / `armeabi-v7a` / `x86_64`），或全平台 AAB |
+| **Android** 10+ | ✅ 稳定 | 按设备架构选择 APK（`arm64-v8a` / `armeabi-v7a` / `x86_64`），或全平台 AAB；最低 Android 7.0(API 24，可能缺失原生功能)；支持桌面小组件与 [SuperLyric](https://github.com/HChenX/SuperLyric) 歌词推送 |
 | **macOS 12+, with Metal Support** | ⚠️ 实验性 | CI 产出 ad-hoc 签名的未公证 `.app`，也可从源码构建 |
 | **iOS 15+** | ⚠️ 实验性 | CI 产出无签名 `.ipa`，也可从源码构建 |
 | **Web** | ⏸️ 暂停支持 | **1.9.2 为支持 Web 的最新版本**，解压后部署到 Web 服务器，需配置 CORS |
 | **Xiaomi Vela** | ✅ 稳定 | 小米、红米手表系列（API 2+），下载 `.rpk` 安装，详见[小米 Vela 手表端](#小米-vela-手表端) |
 | **Chrome Extension** | ✅ 稳定 | 浏览器内播放，还没打包，需要手动安装，详见[Chrome Extension](#chrome-extension) |
-| **HarmonyOS / OpenHarmony** 5.0+ | 🧪 Beta | 尚未使用私钥打包，需要使用`hdc`工具侧载至设备 |
+| **KaiOS** | 🧪 Beta | 支持 2.5 / 3.x~4.x，可能存在未知 Bug；独立 `kaios/` 工程，详见 [`kaios/README.md`](kaios/README.md) |
+| **HarmonyOS / OpenHarmony** 5.0+ | ✅ 稳定 | `x86_64` 或 `arm64` 架构；未上架，需要使用`hdc`工具侧载至设备 |
 
-应用内更新支持 Android、Windows、Linux；macOS 会跳转到 Releases 页面（见[更新与版本](#更新与版本)）。
+应用内更新支持 Android、Windows、Linux；macOS 会跳转到 Releases 页面手动下载。
 
 ---
 
@@ -184,6 +185,19 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 
 详见 [`extension/README.md`](extension/README.md)。
 
+### KaiOS 2.5 / 3.0 / 4.0
+
+`kaios/` 是独立的 npm 工程：共享 UI 与业务核心，按 `KAIOS_TARGET` 注入 `k25`（Firefox 48）或 `k3x`（Firefox 84+ / 覆盖 3.0 与 4.0）平台适配层：
+
+```bash
+cd kaios
+npm ci
+npm run verify
+npm run build     # dist/k25/bilimusic-2.5.zip 与 dist/k3x/bilimusic-3.x.zip
+```
+
+设计、平台能力映射、权限表与安装/部署说明见 [`kaios/README.md`](kaios/README.md)。
+
 ---
 
 ## 核心特性
@@ -211,11 +225,12 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 | 🔊 **音频输出** | ✅ 已实现，输出设备切换、音频延迟、硬件直通（独占模式）与强制 DAC 采样率。 |
 | 🔀 **交叉淡入淡出** | ✅ 已实现，A/B 双播放器等功率交叉；可固定时长，也可按曲目时长 3%（1–10 秒）自动推导过渡点。 |
 | 🎚️ **智能过渡 / AutoMix** | 🧪 Beta，纯 Dart 本地分析 BPM、调性与曲式，自动选过渡点并渲染 1.5–12 秒分频段 EQ 片段。 |
-| 🎤 **动态歌词** | ✅ 已实现，多平台歌词源自动匹配，逐字点亮、辉光与翻译；手动切源按曲目记忆，普通 LRC 的间奏也不会丢。 |
+| 🎤 **动态歌词** | ✅ 已实现，多平台歌词源自动匹配，逐字点亮、辉光与翻译；手动切源按曲目记忆；Android 支持 SuperLyric 歌词推送。 |
 | 💬 **桌面歌词** | ✅ 已实现（Windows / Linux / macOS），原生渲染，置顶悬浮、逐字进度与翻译；可拖动、多显示器位置记忆，锁定后点击穿透。 |
 | ⏰ **睡眠定时** | ✅ 已实现。 |
 | ⌨️ **全局快捷键** | ✅ 已实现（桌面端），空格播放/暂停，← / → 快退/快进 5 秒；输入框、按钮或菜单聚焦时自动让位。 |
 | 📱 **后台播放** | ✅ 已实现。 |
+| 🧩 **桌面小组件** | ✅ 已实现（Android）。 |
 | 📶 **边下边播** | ✅ 已实现，在线音频走分段流，边下边播；完整曲目自动转正进音乐缓存，分片目录按预算与过期时间清理。 |
 
 ### 曲库与多端
@@ -223,14 +238,15 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 | 功能 | 落地情况 |
 | :--- | :--- |
 | 📚 **歌单管理** | ✅ 已实现。 |
-| ⭐ **收藏夹同步** | ✅ 已实现。 |
+| ⭐ **收藏夹同步** | ✅ 已实现，支持普通收藏夹与视频合集 / UGC 合集导入同步。 |
 | 📥 **离线下载** | ✅ 已实现。 |
 | 🛰️ **设备互联** | ✅ 已实现，mDNS 发现 + 二维码/配对请求建立信任，同步播放状态与队列，并支持远程控制。 |
 | 💾 **数据迁移** | ✅ 已实现。 |
 | 🎨 **主题换肤** | ✅ 已实现，Lucent / Nocturne / Verdant / Gruvbox / Nord / Solarized 六套主题。 |
+| 🖼️ **自定义背景** | ✅ 已实现。 |
 | 🏷️ **歌曲信息整理** | ✅ 已实现，AST 解析标题结构，内置规则剥离【MV】【中字】等平台元信息，保留 Hi-Res / 杜比标识；也可自定义正则规则。 |
 | 🪟 **小窗与多端布局** | ✅ 已实现。 |
-| 🖥️ **全平台客户端** | ✅ Windows / Linux / Android 稳定，HarmonyOS Beta，macOS / iOS 实验性；另有 TUI 终端、小米 Vela 手表与 Chrome 扩展。 |
+| 🖥️ **全平台客户端** | ✅ Windows / Linux / Android / HarmonyOS 稳定，KaiOS Beta，macOS / iOS 实验性；另有 TUI 终端、小米 Vela 手表与 Chrome 扩展。 |
 
 > [!NOTE]
 > 我们不考虑做对接音乐平台的歌曲元数据匹配，介于视频平台的内容差距较大，相对来说性价比过低。
@@ -239,7 +255,7 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 
 ## 界面预览
 
-> 默认使用 Lucent 主题展示。
+> 默认使用 Lucent 主题展示（无自定义背景）。
 
 <div align="center">
   <img src="./assets/screenshots/home-landscape.png" alt="home-landscape-shots" width="800" />
@@ -259,7 +275,7 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 
 ## 技术架构
 
-项目里有四个并列的客户端：Flutter 主端（`lib/`）、终端客户端（`bin/`）、小米 Vela 手表端（`vela/`）、Chrome 扩展（`extension/`）。主端和终端客户端共用同一套纯 Dart 的网络与存储层，OpenHarmony 宿主（`ohos/`）也复用 `lib/`；Vela 和扩展则各自独立，只跟主项目共用 B 站接口协议。
+项目里有五个并列的客户端：Flutter 主端（`lib/`）、终端客户端（`bin/`）、小米 Vela 手表端（`vela/`）、Chrome 扩展（`extension/`）、KaiOS 适配版（`kaios/`）。主端和终端客户端共用同一套纯 Dart 的网络与存储层，OpenHarmony 宿主（`ohos/`）也复用 `lib/`；Vela、扩展与 KaiOS 各自独立，只跟主项目共用 B 站接口协议。
 
 技术选型上，Flutter 一套代码覆盖桌面和移动端，Riverpod 管状态与依赖注入，音频解码交给 mpv_audio_kit（libmpv），局域网同步用 mDNS 发现加 TCP 配对。代码按 UI / 状态 / 编排 / 领域模型 / 基础设施分层，`lib/core/` 保持纯 Dart 以便 TUI 复用；长生命周期服务只在 `lib/app/app_providers.dart` 这一处组合根创建与释放，UI 只消费 Provider。
 
@@ -274,14 +290,16 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 | [Flutter](https://flutter.dev/) | 跨平台 UI 框架 |
 | [Riverpod](https://riverpod.dev/) | 状态管理与依赖注入 |
 | [mpv_audio_kit](https://pub.dev/packages/mpv_audio_kit) · [audio_service](https://pub.dev/packages/audio_service) | 音频播放（libmpv 引擎）+ 后台与系统媒体控制 |
+| [SuperLyricApi](https://github.com/HChenX/SuperLyricApi) | Android 原生 Binder 歌词发布 |
 | [audio_service_win](https://github.com/NaivG/audio_service_win) · [audio_service_mpris](https://pub.dev/packages/audio_service_mpris) | Windows SMTC + Linux MPRIS 媒体控制 |
 | [tray_manager](https://pub.dev/packages/tray_manager) | 桌面系统托盘 |
 | [http](https://pub.dev/packages/http) | 统一 HTTP 客户端 |
 | [bonsoir](https://pub.dev/packages/bonsoir) | mDNS 局域网设备发现 |
 | [sqflite](https://pub.dev/packages/sqflite)（含 ffi 实现） | 本地 SQLite 数据存储 |
 | [flutter_lyric](https://pub.dev/packages/flutter_lyric) · [lyrics_now](https://github.com/NaivG/lyrics_now) | 歌词渲染与多平台歌词源检索 |
-| [desktop_lyrics](https://pub.dev/packages/desktop_lyrics) | 桌面歌词原生渲染 |
-| [color_thief_dart](https://pub.dev/packages/color_thief_dart) | 封面主色提取 |
+| [desktop_lyrics](https://github.com/NaivG/desktop_lyrics) | 桌面歌词原生渲染 |
+| [progressive_blur](https://github.com/kekland/progressive_blur) | 播放详情页渐进模糊背景 |
+| [home_widget](https://pub.dev/packages/home_widget) | Android 桌面播放器小组件数据桥 |
 | [gt3_flutter_plugin](https://pub.dev/packages/gt3_flutter_plugin) | 登录极验验证码 |
 | [window_manager](https://pub.dev/packages/window_manager) | 桌面窗口管理 |
 | [flutter_app_update](https://github.com/NaivG/flutter_app_update)（fork：修复 iOS SPM）· [permission_handler](https://pub.dev/packages/permission_handler) | Android 应用内更新与通知权限检查 |
@@ -294,14 +312,14 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 ## 开发命令
 
 ```bash
-flutter pub get       # 安装依赖
-flutter analyze       # 静态分析（CI 使用 dart analyze --no-fatal-warnings）
-dart format .         # 提交前必须执行，避免 CI 产生格式化噪声提交
-flutter test          # 运行测试
-flutter run           # 调试运行
+flutter pub get                       # 安装依赖
+dart analyze --no-fatal-warnings     # 静态分析（与 CI 一致）
+dart format .                         # 提交前必须执行，避免 CI 产生格式化噪声提交
+flutter test                          # 运行测试
+flutter run                           # 调试运行
 ```
 
-> 提交改动前，至少跑一遍 `flutter analyze` 和 `dart format .`，并在目标平台构建验证一次。
+> 提交改动前，至少跑一遍 `dart analyze --no-fatal-warnings` 和 `dart format .`，并在目标平台构建验证一次。
 
 ---
 
@@ -336,7 +354,7 @@ flutter run           # 调试运行
 
 1. 说明复现环境、平台与具体步骤。
 2. 保持改动聚焦，并遵循现有 Flutter / Dart 代码风格。
-3. 执行 `flutter analyze` 和相关测试。
+3. 执行 `dart analyze --no-fatal-warnings` 和相关测试。
 4. 不提交 Cookie、账号信息、构建产物或其他敏感数据。
 
 > 完整的开发环境、分支模型、提交规范、测试要求与代码硬性规则，见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
@@ -361,6 +379,8 @@ flutter run           # 调试运行
 - SnowNLP 文本处理：[SnowNLP](https://github.com/isnowfy/snownlp)
 - Apple Music样式参考：[AMLL](https://github.com/Steve-xmh/applemusic-like-lyrics)
 - iOS风味组件设计参考：[prism_ui](https://github.com/chen08209/prism_ui)
+- 基于 Binder 的歌词模块与API：[SuperLyric](https://github.com/HChenX/SuperLyric)
+- KaiOS端实现的部分参考：[bilibili_kaios](https://github.com/openGiraffes/bilibili_kaios)
 
 ---
 

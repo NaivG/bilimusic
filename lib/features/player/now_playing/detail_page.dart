@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_lyric/flutter_lyric.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:bilimusic/features/lyrics/lyric_source.dart';
-import 'package:bilimusic/features/playlist/widgets/playlist_sheet.dart';
 import 'package:bilimusic/app/app_providers.dart';
 import 'package:bilimusic/domain/artist.dart';
 import 'package:bilimusic/domain/music.dart' as model;
@@ -38,6 +37,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
   // 歌词渲染状态 (来自 LyricsService,本地只做驱动)
   final LyricController _lyricController = LyricController();
   bool _showLyrics = false;
+
+  // 当前播放列表：竖屏 / 方屏替换内容区，横屏替换右栏歌词区。
+  bool _showPlaylist = false;
 
   // 背景颜色
   Color? _dominantColor;
@@ -134,18 +136,18 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     setState(() => _showLyrics = !_showLyrics);
   }
 
-  void _showPlaylist() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (context) => PlaylistSheet(
-        onTrackSelect: (index) {
-          ref.read(playbackCommandsProvider.notifier).playAtIndex(index);
-          Navigator.pop(context);
-        },
-      ),
-    );
+  void _openPlaylist() {
+    if (_showPlaylist) return;
+    setState(() => _showPlaylist = true);
+  }
+
+  void _closePlaylist() {
+    if (!_showPlaylist) return;
+    setState(() => _showPlaylist = false);
+  }
+
+  void _togglePlaylist() {
+    setState(() => _showPlaylist = !_showPlaylist);
   }
 
   void _seek(Duration duration) {
@@ -280,7 +282,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         onToggleFavorite: _toggleFavorite,
         onShare: () => shareMusic(_music),
         onTogglePlay: _togglePlay,
-        onPlaylist: _showPlaylist,
+        onPlaylist: _togglePlaylist,
+        showPlaylist: _showPlaylist,
+        onClosePlaylist: _closePlaylist,
         onLoadLyric: _loadLyric,
         onSeek: _seek,
         onTogglePlayMode: togglePlayMode,
@@ -313,7 +317,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           onLoadLyric: _loadLyric,
           onSeek: _seek,
           onTogglePlayMode: togglePlayMode,
-          onPlaylist: _showPlaylist,
+          onPlaylist: _openPlaylist,
+          showPlaylist: _showPlaylist,
+          onClosePlaylist: _closePlaylist,
         ),
       );
     }
@@ -334,7 +340,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       onShare: () => shareMusic(_music),
       onTogglePlay: _togglePlay,
       onToggleShowLyrics: _toggleShowLyrics,
-      onPlaylist: _showPlaylist,
+      onPlaylist: _openPlaylist,
+      showPlaylist: _showPlaylist,
+      onClosePlaylist: _closePlaylist,
       onLoadLyric: _loadLyric,
       onSeek: _seek,
       onTogglePlayMode: togglePlayMode,
