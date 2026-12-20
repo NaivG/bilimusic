@@ -51,7 +51,7 @@ shared/widgets · app/shells · features/*/ui
 
 ## 多端形态
 
-仓库里有四个并列的客户端形态、一个共享 `lib/` 的 OHOS 宿主，以及 `packages/` 下的平台实现包：
+仓库里有五个并列的客户端形态、一个共享 `lib/` 的 OHOS 宿主，以及 `packages/` 下的平台实现包：
 
 | 形态 | 入口 | 代码 | 说明 |
 | --- | --- | --- | --- |
@@ -59,10 +59,11 @@ shared/widgets · app/shells · features/*/ui
 | 终端客户端（TUI） | `bin/bilimusic_tui.dart` | `bin/tui/` | 纯 Dart，`dart_tui` + libmpv FFI；复用 `lib/core/network` 与 App 的登录态 |
 | 小米 Vela 手表端 | `vela/src/app.ux` | `vela/` | JS 快应用，走 npm；每个 page 一个独立 JS VM，与主项目不共享代码 |
 | Chrome 扩展 | `extension/manifest.json` | `extension/` | MV3，零构建零依赖；UI / service worker / offscreen document 三个上下文 |
+| KaiOS 适配版 | `kaios/src/main.js` | `kaios/` | 共享 UI/core + `k25`（Gecko 48）/ `k3x`（Gecko 84+，含 3.0 / 4.0）平台适配层，构建时注入 `@platform` |
 | OHOS 宿主 | `ohos/entry/src/main/ets/entryability/EntryAbility.ets` | `ohos/` | ArkTS 宿主，与 Flutter 主端共享 `lib/` |
 | 平台实现包 | — | `packages/` | path 依赖、不进 pub.dev，只实现某个平台的插件能力或引导层 |
 
-Vela、Chrome 扩展与 Flutter 端**不共享代码、不共享包管理**，只共用 B 站接口协议（WBI、APP 签名、收藏夹、取流）。同一个功能在手表端与扩展端需要分别实现。
+Vela、Chrome 扩展、KaiOS 与 Flutter 端**不共享代码、不共享包管理**，只共用 B 站接口协议（WBI、APP 签名、收藏夹、取流）。同一个功能在手表端、扩展端与 KaiOS 端需要分别实现。
 
 ---
 
@@ -165,6 +166,20 @@ vela/                           # 小米 Vela JS 快应用（独立 npm 工程�
 │   └── pages/                  # player / more / recommend / fav / favDetail / localfav / login / volume / about
 ├── scripts/                    # verify.mjs + aiot-hooks 与 @system.* 桩（仅离线测试用）
 └── README.md                   # Vela 端完整文档
+
+kaios/                          # KaiOS 适配版（独立 npm 工程，共享 UI/core + 双平台适配层）
+├── src/
+│   ├── main.js                 # 入口；@platform 由构建期 alias 注入
+│   ├── ui/                     # 共享界面（页面 / 组件 / CSS），不出现 moz*/b2g 调用
+│   ├── core/                   # 共享业务：会话、WBI 请求、取流、队列、播放器、本地曲库
+│   └── platform/
+│       ├── index.d.ts          # 平台能力接口契约
+│       ├── k25/                # KaiOS 2.5（Gecko 48）：MozActivity / mozAudioChannelManager / System XHR…
+│       └── k3x/                # KaiOS 3.0 / 4.0（Gecko 84+）：WebActivity / b2g.* / API daemon / sw.js
+├── build/                      # build.mjs + manifest.k25.js / manifest.k3x.js（esbuild + Babel/PostCSS 校验）
+├── scripts/                    # verify.mjs 离线自检 + test-loader.mjs
+├── dist/k25/bilimusic-2.5.zip  # 2.5 产物（构建生成，gitignore）
+└── dist/k3x/bilimusic-3.x.zip  # 3.x / 4.0 产物（构建生成，gitignore；同目录保留解包静态目录）
 
 ohos/                           # OpenHarmony / HarmonyOS 宿主（与 Flutter 主工程共享 lib/）
 ├── AppScope/app.json5          # bundleName / 版本号 / 图标
@@ -289,6 +304,8 @@ DualAudioService（executeAutomixSegment）
 | OpenHarmony / HarmonyOS | `sqflite`（`sqflite_ohos` → relational_store） | `mpv_audio_kit` + `packages/mpv_audio_kit_ohos` | 共享 `lib/`；libmpv 由 `tool/ohos_libmpv` 交叉编译 |
 | 小米 Vela | — | `@system.audio` | 独立 JS 快应用；跨 VM 共享态见 `vela/README.md` |
 | Chrome 扩展 | `chrome.storage` | offscreen document 的 `<audio>` | MV3 下 service worker 不能播音，offscreen 只负责播放 |
+| KaiOS 2.5 | `appStorage`（localStorage + 内存回退） | `platform/k25` System XHR + MediaSource 分片 / Blob 回退 | 独立 `kaios/`；Gecko 48，Babel + core-js，`dist/k25/bilimusic-2.5.zip` |
+| KaiOS 3.0 / 4.0 | 同上 | `platform/k3x` WebActivity / b2g / API daemon + System XHR → fetch 回退 | 共用 `k3x` 构建产物 `dist/k3x/bilimusic-3.x.zip`，`sw.js` 提供 Service Worker 能力 |
 
 `packages/` 下五个包的分工：
 
@@ -316,6 +333,7 @@ DualAudioService（executeAutomixSegment）
 6. 数据库落点与搬迁逻辑不做「顺手简化」，改动要让 `test/storage/` 的回归测试通过。
 7. Vela、Chrome 扩展与 Flutter 端不共享代码与包管理；改动分别走 `npm run verify` 与 `node extension/scripts/verify.mjs`。
 8. 平台实现优先用联邦化插件（`packages/<x>_ohos`），没有平台接口层才整包 vendored。
+9. KaiOS 适配版（`kaios/`）共享 UI/core，只从 `@platform` 取平台能力；`src/ui` 与 `src/core` 不得出现 `moz*` / `b2g.*` / Web Activity 调用，改动走 `cd kaios && npm run verify && npm run build`，`k25` 产物必须通过 Gecko 48 语法与 CSS 兼容性校验。
 
 ---
 
@@ -324,6 +342,7 @@ DualAudioService（executeAutomixSegment）
 - [README.md](README.md) —— 项目介绍、安装与使用。
 - [CONTRIBUTING.md](CONTRIBUTING.md) —— 开发环境、分支与 CI、提交规范、硬性规则、测试。
 - [vela/README.md](vela/README.md) —— 手表端设计目标、跨 VM 语义与排查表。
+- [kaios/README.md](kaios/README.md) —— KaiOS 适配版：双 target 构建、平台能力契约、权限表与兼容性说明。
 - [extension/README.md](extension/README.md) —— 扩展的三上下文、权限与真机验证清单。
 - [ohos/README.md](ohos/README.md) —— 依赖接线表、构建变量与排错表。
 - [SECURITY.md](SECURITY.md) —— 安全策略与漏洞上报。

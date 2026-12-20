@@ -109,7 +109,7 @@ CI 现状（`.github/workflows/`）：
 | 工作流 | 触发条件 | 做什么 |
 | --- | --- | --- |
 | `dart_analyze.yml` | push / PR 到 `dev` | 依次在根目录与子包（自带 `test/` 的包，以及 `packages/super_native_extensions` 与其 `cargokit/build_tool`）跑 `flutter pub get`，再跑 `dart analyze --no-fatal-warnings` 和 `dart format .`；若格式化产生 diff，**由机器人以 `Format code for <sha>` 直接提交推回** |
-| `release_build.yml` | push 到 `main`、推送 `v*` 标签、手动触发 | 生成版本号 → 多平台构建（含 Vela RPK）→ 汇总发布 |
+| `release_build.yml` | push 到 `main`、推送 `v*` 标签、手动触发 | 生成版本号 → 多平台构建（含 Vela RPK、KaiOS zip）→ 汇总发布 |
 
 ---
 
@@ -317,6 +317,7 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 
 - 更新检测只比较 `major.minor.patch`，忽略 `+build`。
 - **Vela 端例外**：`vela/src/manifest.json` 的 `versionName` / `versionCode` 不需要跟手改——Release CI 出包前会用 `MAIN_VERSION`（pubspec 主版本号）与 `BUILD_VERSION`（提交数）强制改写它们，改写发生在 `npm run verify` 与 `npm run release` 之前。
+- **KaiOS 端例外**：`kaios/package.json` 的 `version` 不需要跟手改——Release CI 的 `build_kaios` job 会在 `npm run verify` 与 `npm run build` 之前用 `MAIN_VERSION` 强制改写它，产物按 `bilimusic_kaios_{2.5|3.x}-{version}.{version_code}.zip` 命名（`version_code` 为提交数 `BUILD_VERSION`）。
 
 ---
 

@@ -1,0 +1,27 @@
+{
+  "name": "bilimusic-kaios",
+  "version": "1.12.1",
+  "private": true,
+  "type": "module",
+  "description": "BiliMusic for KaiOS 2.5 / 3.x / 4.0",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node build/build.mjs",
+    "build:k25": "node build/build.mjs k25",
+    "build:k3x": "node build/build.mjs k3x",
+    "verify": "node scripts/verify.mjs"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.29.21",
+    "@babel/preset-env": "^7.29.20",
+    "acorn": "^8.19.2",
+    "adm-zip": "^0.6.1",
+    "autoprefixer": "^10.7.1",
+    "core-js": "^3.52.0",
+    "esbuild": "^0.28.2",
+    "postcss": "^8.5.6"
+  }
+}

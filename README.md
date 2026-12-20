@@ -4,7 +4,7 @@
   # BiliMusic
 
   <p><strong>bili? ビリビリ！</strong></p>
-  <p>基于 Flutter 的 B 站音乐播放器 · 跨平台 · GUI/TUI/Vela/Extension · 漫游发现 · 局域网同步</p>
+  <p>跨平台的 B 站音乐播放器 · GUI/TUI/Vela/Extension/KaiOS · 漫游发现 · 局域网同步</p>
 
   <p>
     <a href="https://github.com/NaivG/bilimusic/releases"><img src="https://img.shields.io/github/v/release/NaivG/bilimusic?label=release&sort=semver" alt="Latest release"></a>
@@ -92,6 +92,7 @@ BiliMusic 是一个用 Flutter 写的 B 站音乐播放器，一套代码覆盖 
 | **Web** | ⏸️ 暂停支持 | **1.9.2 为支持 Web 的最新版本**，解压后部署到 Web 服务器，需配置 CORS |
 | **Xiaomi Vela** | ✅ 稳定 | 小米、红米手表系列（API 2+），下载 `.rpk` 安装，详见[小米 Vela 手表端](#小米-vela-手表端) |
 | **Chrome Extension** | ✅ 稳定 | 浏览器内播放，还没打包，需要手动安装，详见[Chrome Extension](#chrome-extension) |
+| **KaiOS** | 🧪 Beta | 支持 2.5 / 3.x~4.x ；独立 `kaios/` 工程，详见 [`kaios/README.md`](kaios/README.md) |
 | **HarmonyOS / OpenHarmony** 5.0+ | ✅ 稳定 | `x86_64` 或 `arm64` 架构；未上架，需要使用`hdc`工具侧载至设备 |
 
 应用内更新支持 Android、Windows、Linux；macOS 会跳转到 Releases 页面（见[更新与版本](#更新与版本)）。
@@ -183,6 +184,19 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 
 详见 [`extension/README.md`](extension/README.md)。
 
+### KaiOS 2.5 / 3.0 / 4.0
+
+`kaios/` 是独立的 npm 工程：共享 UI 与业务核心，按 `KAIOS_TARGET` 注入 `k25`（Firefox 48）或 `k3x`（Firefox 84+ / 覆盖 3.0 与 4.0）平台适配层：
+
+```bash
+cd kaios
+npm ci
+npm run verify
+npm run build     # dist/k25/bilimusic-2.5.zip 与 dist/k3x/bilimusic-3.x.zip
+```
+
+设计、平台能力映射、权限表与安装/部署说明见 [`kaios/README.md`](kaios/README.md)。
+
 ---
 
 ## 核心特性
@@ -258,7 +272,7 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 
 ## 技术架构
 
-项目里有四个并列的客户端：Flutter 主端（`lib/`）、终端客户端（`bin/`）、小米 Vela 手表端（`vela/`）、Chrome 扩展（`extension/`）。主端和终端客户端共用同一套纯 Dart 的网络与存储层，OpenHarmony 宿主（`ohos/`）也复用 `lib/`；Vela 和扩展则各自独立，只跟主项目共用 B 站接口协议。
+项目里有五个并列的客户端：Flutter 主端（`lib/`）、终端客户端（`bin/`）、小米 Vela 手表端（`vela/`）、Chrome 扩展（`extension/`）、KaiOS 适配版（`kaios/`）。主端和终端客户端共用同一套纯 Dart 的网络与存储层，OpenHarmony 宿主（`ohos/`）也复用 `lib/`；Vela、扩展与 KaiOS 各自独立，只跟主项目共用 B 站接口协议。
 
 技术选型上，Flutter 一套代码覆盖桌面和移动端，Riverpod 管状态与依赖注入，音频解码交给 mpv_audio_kit（libmpv），局域网同步用 mDNS 发现加 TCP 配对。代码按 UI / 状态 / 编排 / 领域模型 / 基础设施分层，`lib/core/` 保持纯 Dart 以便 TUI 复用；长生命周期服务只在 `lib/app/app_providers.dart` 这一处组合根创建与释放，UI 只消费 Provider。
 
@@ -362,6 +376,7 @@ flutter run           # 调试运行
 - Apple Music样式参考：[AMLL](https://github.com/Steve-xmh/applemusic-like-lyrics)
 - iOS风味组件设计参考：[prism_ui](https://github.com/chen08209/prism_ui)
 - 基于 Binder 的歌词模块与API：[SuperLyric](https://github.com/HChenX/SuperLyric)
+- KaiOS端实现的部分参考：[bilibili_kaios](https://github.com/openGiraffes/bilibili_kaios)
 
 ---
 
