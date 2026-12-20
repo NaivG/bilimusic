@@ -172,9 +172,6 @@ class _AppBackgroundSettingsSectionState
 
     return BmSettingsGroup(
       title: '背景',
-      footer:
-          '一张图片铺满整个窗口，标题栏、侧边栏和页面共用同一块背景，并按图片亮度自动压暗或提亮。'
-          '图片会缩放到最长边不超过 ${AppBackgroundStore.maxSide} 像素后保存为本机文件。',
       children: [
         Padding(
           padding: const EdgeInsets.all(BmTokens.s4),
