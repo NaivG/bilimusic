@@ -1,6 +1,6 @@
 {
   "name": "bilimusic-kaios",
-  "version": "1.12.1",
+  "version": "1.12.2",
   "private": true,
   "type": "module",
   "description": "BiliMusic for KaiOS 2.5 / 3.x / 4.0",

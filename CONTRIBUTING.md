@@ -10,6 +10,7 @@
 > - [`ARCHITECTURE.md`](ARCHITECTURE.md) —— 分层、目录结构、启动顺序、网络与存储模型。
 > - [`SECURITY.md`](SECURITY.md) —— 安全策略、漏洞上报通道与「贡献者须知」。
 > - [`vela/README.md`](vela/README.md) —— 小米 Vela 手表端的完整文档。
+> - [`kaios/README.md`](kaios/README.md) —— KaiOS 适配版的构建、平台能力契约与兼容性说明。
 
 ---
 
@@ -25,6 +26,7 @@
 - [硬性规则](#硬性规则)
 - [测试](#测试)
 - [Vela 手表端](#vela-手表端)
+- [KaiOS 适配版](#kaios-适配版)
 - [版本号与更新日志](#版本号与更新日志)
 - [安全与隐私底线](#安全与隐私底线)
 - [Pull Request 流程](#pull-request-流程)
@@ -63,7 +65,7 @@
 | --- | --- | --- |
 | Flutter | 3.47.x | 项目基于 Flutter 3.47.x 开发 |
 | Dart SDK | `^3.13.0` | 见 `pubspec.yaml` 的 `environment` |
-| Node.js | 仅改动 `vela/` 时需要 | 手表端是独立 JS 快应用，走 `npm` |
+| Node.js | 仅改动 `vela/`、`kaios/` 或 `extension/` 时需要 | 手表端、KaiOS 与扩展都是独立 JS 工程，走 `npm` / Node |
 | 平台工具链 | 按目标平台 | Windows 需 VS 桌面 C++ 工作负载；Android 需 Android SDK；Linux 见下 |
 
 ```bash
@@ -92,6 +94,17 @@ cd vela
 npm install        # 仅首次
 npm run verify     # 离线自检，纯 Node，不需要设备或模拟器
 ```
+
+**KaiOS 适配版**（只在改动 `kaios/` 时需要）：
+
+```bash
+cd kaios
+npm ci
+npm run verify     # 离线自检
+npm run build      # 构建 k25 / k3x 产物，同时校验 Gecko 48 兼容性
+```
+
+**Chrome 扩展**：改完 UI 依赖或 manifest 后先跑 `node extension/scripts/verify.mjs`；首次加载扩展前还需要执行 `extension/scripts/` 下的资源生成脚本。
 
 > [!WARNING]
 > 不要提交 `build/` 与任何构建产物（`.gitignore` 已忽略）；也不要提交 Cookie、账号信息等敏感数据——见[安全与隐私底线](#安全与隐私底线)。
@@ -164,19 +177,33 @@ flutter build windows                # 至少构建你改动涉及的平台：wi
 
 | 命令 | 期望 |
 | --- | --- |
-| `dart analyze --no-fatal-warnings` | 退出码 0。仓库当前基线有 **34 条 `info` 级 lint**（`prefer_initializing_formals`、`deprecated_member_use`、`sized_box_for_whitespace` 等既有问题）；CI 不因此失败，但**不要新增** error / warning / 新的 info |
+| `dart analyze --no-fatal-warnings` | 退出码 0。仓库存在既有的 `info` 级 lint 基线（`prefer_initializing_formals`、`deprecated_member_use`、`sized_box_for_whitespace` 等）；CI 不因此失败，但**不要新增** error / warning / 新的 info |
 | `dart format .` | 被跟踪的源码无 diff。（`build/` 下的第三方生成物会被顺带重排，但 `build/` 已被 gitignore、不参与提交，可以忽略） |
-| `flutter test` | 330 个用例全部通过 |
+| `flutter test` | 全部用例通过 |
 | `flutter build <平台>` | 构建成功 |
 
 > [!NOTE]
-> `flutter analyze`（不带 `--no-fatal-warnings`）会因为上面那 34 条 `info` 返回退出码 1——这是既有基线，不是你的改动造成的。以 CI 同款命令 `dart analyze --no-fatal-warnings` 为准，也**不要**为这 34 条无关问题顺手改动。
+> `flutter analyze`（不带 `--no-fatal-warnings`）会因为既有的 `info` 基线返回退出码 1——以 CI 同款命令 `dart analyze --no-fatal-warnings` 为准，也不要顺手改动无关的既有条目。
 
 **Vela 手表端**（只要动过 `vela/` 就必须跑）：
 
 ```bash
 cd vela
-npm run verify     # 期望：通过 770 项，失败 0 项
+npm run verify     # 期望：失败 0 项
+```
+
+**KaiOS 适配版**（只要动过 `kaios/` 就必须跑）：
+
+```bash
+cd kaios
+npm run verify
+npm run build      # k25 产物必须通过 Gecko 48 语法与 CSS 兼容性校验
+```
+
+**Chrome 扩展**（只要动过 `extension/` 就必须跑）：
+
+```bash
+node extension/scripts/verify.mjs
 ```
 
 改完网络层、播放状态同步或 `manifest.json`，**必须先跑它再上真机**。
@@ -205,7 +232,7 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 | 状态 | `lib/features/<feature>/*_providers.dart` | Riverpod 3.x 的 `Notifier` / `NotifierProvider` |
 | 编排 | `lib/features/*/logic/`、`services/` | 播放编排、漫游、局域网同步、登录等流程 |
 | 领域模型 | `lib/domain/` | 纯共享数据模型（无 UI、无服务依赖） |
-| 基础设施 | `lib/core/` | 网络与存储，**必须纯 Dart** |
+| 基础设施 | `lib/core/` | 网络、存储与 AutoMix / 分段音频流，**必须纯 Dart** |
 | 视觉系统 | `lib/shared/theme/` | Palette、Token、主题注册与切换 |
 | 组合根 | `lib/app/app_providers.dart` | 长生命周期服务的创建与释放 |
 
@@ -221,9 +248,11 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 | 主题与视觉 | `lib/shared/theme/` |
 | 终端客户端 | `bin/bilimusic_tui.dart` 与 `bin/tui/`（复用 `lib/core/network`） |
 | 手表端 | `vela/`（独立 JS 快应用，与主项目不共享代码） |
+| KaiOS 适配版 | `kaios/`（共享 `ui/` 与 `core/`，平台能力通过 `@platform` 注入） |
+| Chrome 扩展 | `extension/`（MV3，UI / service worker / offscreen 三上下文） |
 
 > [!NOTE]
-> 新增可测逻辑优先写成**纯 Dart 类 / 纯函数**，放在 `logic/`、`core/` 或 `vela/src/common/`，不要绑到 UI 上——只有这样它才能被 `flutter test` / `npm run verify` 覆盖。
+> 新增可测逻辑优先写成**纯 Dart 类 / 纯函数**，放在 `logic/`、`core/` 或 `vela/src/common/`、`kaios/src/core/`，不要绑到 UI 上——只有这样它才能被 `flutter test` / `npm run verify` 覆盖。
 >
 > 分层、目录结构与启动 / 存储顺序的完整说明见 [`ARCHITECTURE.md`](ARCHITECTURE.md)。
 
@@ -237,9 +266,9 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 2. **长生命周期服务只在 `lib/app/app_providers.dart` 创建与释放**：依赖用 `ref.watch` 声明，资源用 `ref.onDispose` 释放。UI 只消费 Provider，禁止直接实例化 Manager / Service。
 3. **UI 状态 Provider 放 `features/<feature>/*_providers.dart`**：用 Riverpod 3.x 的 `Notifier` / `NotifierProvider`；桥接服务端 `ChangeNotifier` / `ValueNotifier` 的固定写法见 `features/playlist/playlist_providers.dart`。
 4. **`AnimatedSwitcher` 的 `transitionBuilder` 必须用 `switcherFadeTransition`**（`lib/shared/utils/animations.dart`）：子树 key 固定或为 null 时，默认 builder 会挂 `ValueKey(child.key)`，触发 `Duplicate keys found` 断言。
-5. **出站请求头只有一个装配入口**：`NetworkConfig.headersFor(uri)`。**不要手写 `Cookie` 头**，也不要新增绕过它的请求路径。
+5. **出站请求头只有一个装配入口**：`NetworkConfig.headersFor(uri)`（媒体 CDN 走 `NetworkConfig.mediaHeaders(uri)`）。**不要手写 `Cookie` 头**，也不要新增绕过它的请求路径。
 6. **数据库落点与搬迁逻辑不要「顺手简化」**：`lib/core/storage/` 的扫描、冲突处置、搬迁顺序都是踩过事故后的现场结论；改动请同步更新 `test/storage/` 下的回归测试，尤其别破坏那两条不变量（`AppDatabase.database` 单飞、搬迁失败后不返回空落点）。
-7. **版本号改动必须同步两处**：`pubspec.yaml`（`version: x.y.z+build`）与 `assets/version.json`（`version` + `changelog` 条目）。只改一处会让应用内更新判断错乱，详见[版本号与更新日志](#版本号与更新日志)。
+7. **版本号改动必须同步三处**：`pubspec.yaml`（`version: x.y.z+build`）、`assets/version.json`（`version` + `changelog` 条目）与 `lib/shared/utils/app_version.dart`（`appVersion`）。只改一处会让应用内更新判断或首启升级检查错乱，详见[版本号与更新日志](#版本号与更新日志)。
 8. **禁止提交**：Cookie、账号信息、`build/`、任何构建产物与敏感数据。
 9. **不要整项目关闭 lint 规则**：`analysis_options.yaml` 保留 `flutter_lints`；确需例外时用**行级** `// ignore:` 抑制。
 10. **禁止提交含 agent coauthor 的 commit**: 请不要提交含 agent coauthor 的commit，这意味着你压根没有审核过真实代码。
@@ -248,7 +277,7 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 
 ## 测试
 
-现有测试位于 `test/`（共 30 个文件、330 个用例），按关注面分子目录：`network/`、`storage/`、`player/`、`offline/`、`sync/`、`settings/`、`lyrics/`、`shell/`。
+现有测试位于 `test/`，按关注面分子目录：`network/`、`storage/`、`audio_stream/`、`player/`、`offline/`、`sync/`、`settings/`、`lyrics/`、`automix/`、`fav_sync/`、`onboarding/`、`shell/` 等。
 
 **什么时候必须补测试**：
 
@@ -259,6 +288,9 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 | 新增纯逻辑（解析、排序、编解码、状态归并、设置序列化） | 就地补单元测试 |
 | 播放编排 / 离线缓存 / 局域网同步 | 补 `test/player/`、`test/offline/`、`test/sync/` 下的对应用例 |
 | `vela/` 手表端 | 断言写进 `vela/scripts/verify.mjs`（`npm run verify`） |
+| `kaios/` 适配版 | 断言写进 `kaios/scripts/verify.mjs`（`npm run verify`） |
+| Chrome 扩展 | 断言写进 `extension/scripts/verify.mjs` |
+| `packages/dart_automix/` | 跑 `cd packages/dart_automix && dart test` |
 
 **写法要求**：
 
@@ -292,21 +324,35 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 
 ---
 
+## KaiOS 适配版
+
+`kaios/` 是独立的 npm 工程，共享 `src/ui/` 与 `src/core/`，通过构建期的 `@platform` 注入 `k25`（Gecko 48，覆盖 KaiOS 2.5）或 `k3x`（Gecko 84+，覆盖 3.0 / 4.0）平台适配层。
+
+- **不要**在 `kaios/` 里跑 `flutter pub`；依赖用 `npm ci` 安装。
+- `src/ui/` 与 `src/core/` 只能通过 `@platform` 取平台能力，**不得出现** `moz*`、`b2g.*` 或 WebActivity 调用。
+- `k25` 目标受 Gecko 48 限制：不能用 CSS Grid、flex `gap`、`aspect-ratio`、`:is()` / `:where()`、`clamp() / min() / max()`、`backdrop-filter`、`inset:`，也不能用 `BigInt`；构建脚本会做兼容性校验。
+- 改动后至少跑 `cd kaios && npm run verify && npm run build`，确保 `k25` 产物通过 Gecko 48 检查。
+- `kaios/package.json` 的 `version` 由 Release CI 的 `build_kaios` job 改写，本地不需要手工同步。
+- 权限表、平台能力映射与安装部署说明见 [`kaios/README.md`](kaios/README.md)。
+
+---
+
 ## 版本号与更新日志
 
-只在发版、或你的改动需要并入新版本时才动版本号，并且**必须同步两处**：
+只在发版、或你的改动需要并入新版本时才动版本号，并且**必须同步三处**：
 
 | 文件 | 改什么 |
 | --- | --- |
 | `pubspec.yaml` | `version: x.y.z+build`（`+build` 是构建号） |
 | `assets/version.json` | `version` 字段，以及 `changelog` 数组新增一条条目 |
+| `lib/shared/utils/app_version.dart` | `appVersion` 显示 / 启动版本常量 |
 
-`assets/version.json` 被 `features/update/update_checker.dart` 拉取做应用内更新比较，同时也是「设置 → 更新日志」的数据源。条目按现有风格写：
+`assets/version.json` 被 `features/update/update_checker.dart` 拉取做应用内更新比较，同时也是「设置 → 更新日志」的数据源；`app_version.dart` 用于设置页显示与首启升级检查。条目按现有风格写：
 
 ```json
 {
-  "version": "1.12.0",
-  "date": "2026-11-21",
+  "version": "1.12.2",
+  "date": "2026-12-20",
   "changes": [
     "新增……",
     "修复……",
@@ -316,6 +362,7 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 ```
 
 - 更新检测只比较 `major.minor.patch`，忽略 `+build`。
+- **Chrome 扩展**：`extension/manifest.json` 的 `version` 与 `extension/src/ui/player.html` 关于区的版本号一并手改，CI 不会改写它们。
 - **Vela 端例外**：`vela/src/manifest.json` 的 `versionName` / `versionCode` 不需要跟手改——Release CI 出包前会用 `MAIN_VERSION`（pubspec 主版本号）与 `BUILD_VERSION`（提交数）强制改写它们，改写发生在 `npm run verify` 与 `npm run release` 之前。
 - **KaiOS 端例外**：`kaios/package.json` 的 `version` 不需要跟手改——Release CI 的 `build_kaios` job 会在 `npm run verify` 与 `npm run build` 之前用 `MAIN_VERSION` 强制改写它，产物按 `bilimusic_kaios_{2.5|3.x}-{version}.{version_code}.zip` 命名（`version_code` 为提交数 `BUILD_VERSION`）。
 

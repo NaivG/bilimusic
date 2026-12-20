@@ -31,7 +31,7 @@ BiliMusic 把 B 站当作音乐内容源：服务端只提供接口，搜索、�
 1. **一份领域核心，多种宿主。** Flutter 主端与终端客户端（TUI）共用 `lib/core/` 与 `lib/domain/`。`lib/core/` 必须保持纯 Dart（不 import Flutter 及任何插件），平台能力由宿主注入钩子（如 `NetworkConfig.cookieLoader / cookieSaver`），TUI 才能在没有 Flutter 引擎的进程里复用网络与登录态。
 2. **依赖方向单向。** UI → 状态 → 编排 → 领域模型 / 基础设施。`core/` 不依赖 `features/`，UI 不直接实例化 Manager / Service。
 3. **组合根集中。** 长生命周期服务只在 `lib/app/app_providers.dart` 创建与释放：依赖用 `ref.watch` 声明（初始化顺序在编译期确定），资源用 `ref.onDispose` 释放。UI 只消费 Provider，测试用 `ProviderContainer(overrides: [...])` 替换任意依赖。
-4. **平台差异收敛到宿主。** OHOS 走 `ohos/` 宿主与 `packages/*_ohos`；Vela 与 Chrome 扩展各自是独立工程。所有平台都会编译的 Dart 代码判断平台一律用 `Platform.operatingSystem == 'ohos'`，不引入只有某家 SDK 才有的符号。
+4. **平台差异收敛到宿主。** OHOS 走 `ohos/` 宿主与 `packages/*_ohos`；Vela、Chrome 扩展与 KaiOS 各自是独立工程。所有平台都会编译的 Dart 代码判断平台一律用 `Platform.operatingSystem == 'ohos'`，不引入只有某家 SDK 才有的符号。
 
 依赖方向：
 
@@ -55,13 +55,13 @@ shared/widgets · app/shells · features/*/ui
 
 | 形态 | 入口 | 代码 | 说明 |
 | --- | --- | --- | --- |
-| Flutter 主端 | `lib/main.dart` | `lib/` | Windows / Linux / Android 稳定；macOS / iOS 实验性；HarmonyOS 5.0+ 即将推出 |
+| Flutter 主端 | `lib/main.dart` | `lib/` | Windows / Linux / Android / HarmonyOS 稳定；macOS / iOS 实验性 |
 | 终端客户端（TUI） | `bin/bilimusic_tui.dart` | `bin/tui/` | 纯 Dart，`dart_tui` + libmpv FFI；复用 `lib/core/network` 与 App 的登录态 |
 | 小米 Vela 手表端 | `vela/src/app.ux` | `vela/` | JS 快应用，走 npm；每个 page 一个独立 JS VM，与主项目不共享代码 |
 | Chrome 扩展 | `extension/manifest.json` | `extension/` | MV3，零构建零依赖；UI / service worker / offscreen document 三个上下文 |
-| KaiOS 适配版 | `kaios/src/main.js` | `kaios/` | 共享 UI/core + `k25`（Gecko 48）/ `k3x`（Gecko 84+，含 3.0 / 4.0）平台适配层，构建时注入 `@platform` |
+| KaiOS 适配版 | `kaios/src/main.js` | `kaios/` | Beta；共享 UI/core + `k25`（Gecko 48）/ `k3x`（Gecko 84+，含 3.0 / 4.0）平台适配层，构建时注入 `@platform` |
 | OHOS 宿主 | `ohos/entry/src/main/ets/entryability/EntryAbility.ets` | `ohos/` | ArkTS 宿主，与 Flutter 主端共享 `lib/` |
-| 平台实现包 | — | `packages/` | path 依赖、不进 pub.dev，只实现某个平台的插件能力或引导层 |
+| 平台实现包 | — | `packages/` | path 依赖、不进 pub.dev，包含平台插件能力、整包 vendored 修复与纯 Dart 引擎 |
 
 Vela、Chrome 扩展、KaiOS 与 Flutter 端**不共享代码、不共享包管理**，只共用 B 站接口协议（WBI、APP 签名、收藏夹、取流）。同一个功能在手表端、扩展端与 KaiOS 端需要分别实现。
 
@@ -122,7 +122,8 @@ lib/
 │   └── shells/                 # 横竖屏 / 方屏外壳、导航、桌面窗口控件
 ├── core/                       # 无 UI 基础设施（必须纯 Dart）
 │   ├── network/                # BiliClient、ApiService、CookieJar、WBI/WebTicket、Passport、异常体系
-│   ├── audio/automix/          # AutoMix 运行时：libmpv ao=pcm 解码、分析 isolate、EQ 过渡片段流水线
+│   ├── audio/                  # AutoMix 运行时（automix/：libmpv ao=pcm 解码、分析 isolate、EQ 过渡片段流水线）
+│   │                           # 与在线分段音频流（stream/：分片缓存、LocalAudioServer）
 │   └── storage/                # AppDatabase(SQLite)、缓存、落点扫描 / 探查 / 搬迁
 ├── domain/                     # 纯共享模型：Music、Playlist、BiliItem、PeerDevice、Artist…
 ├── features/<feature>/         # 功能模块，内部按 ui|widgets|logic|services|models 分层
@@ -188,12 +189,15 @@ ohos/                           # OpenHarmony / HarmonyOS 宿主（与 Flutter �
 ├── build-profile.json5.example # 本机签名材料不进仓库
 └── README.md                   # OHOS 端完整文档
 
-packages/                       # 本仓库自带的平台实现 / 引导层（path 依赖，不进 pub.dev）
+packages/                       # 本仓库自带的平台实现 / 引导层 / 引擎（path 依赖，不进 pub.dev）
 ├── audio_service_ohos/         # implements audio_service + platforms.ohos
 ├── share_plus_ohos/            # implements share_plus + platforms.ohos
-├── audio_session/              # 上游整包 vendored（无平台接口层）
-├── dart_automix/               # 纯 Dart AutoMix 引擎：分析 + 配对规划 + EQ 过渡片段渲染
-└── mpv_audio_kit_ohos/         # libmpv 引导层（纯 FFI）
+├── mpv_audio_kit_ohos/         # libmpv 引导层（纯 FFI）
+├── audio_session/              # 上游整包 vendored（补 OHOS 实现，无平台接口层）
+├── file_picker/                # 上游整包 vendored（补 OHOS 实现，无平台接口层）
+├── super_native_extensions/    # 上游整包 vendored（OHOS 改用 Flutter 菜单/拖拽实现）
+├── bonsoir_windows/            # 上游整包 vendored（修复 Windows mDNS 崩溃与死锁）
+└── dart_automix/               # 纯 Dart AutoMix 引擎：分析 + 配对规划 + EQ 过渡片段渲染
 
 tool/                           # ohos_build.ps1、ohos_libmpv 交叉编译脚本、network_smoke、db_schema_check
 test/                           # 单元 / 组件测试，按关注面分目录
@@ -211,9 +215,9 @@ test/                           # 单元 / 组件测试，按关注面分目录
 2. **数据库落点预检**（`_resolveDatabasePlacementIfNeeded()`）：排在窗口和 App 之前。盘上不止一份能读的库时，先 `runApp` 一个只挂弹窗的最小 shell，用户选完归档落败副本并重启进程；没有冲突立即返回。详见[本地存储与数据库落点](#本地存储与数据库落点)。
 3. **网络配置**：注入 `NetworkConfig.cookieLoader / cookieSaver`（SharedPreferences 键 `cookies`）→ `NetworkConfig.init(waitForBootstrap: false)`。只等读盘与旧格式迁移，设备自举放后台，不要改成 `await`。
 4. **播放引擎**：`MpvAudioKit.ensureInitialized()`（OHOS 为 `MpvAudioKitOhos.ensureInitialized()`），位置保持在 `ProviderContainer` 之前——`dualAudioServiceProvider` 会创建 Player。
-5. **组合根**：创建 `ProviderContainer` → 读 `playerCoordinatorProvider` 触发依赖图 → 读 `audioFocusServiceProvider` 让音频焦点在首播前就绪。
+5. **组合根**：创建 `ProviderContainer`（根据应用数据目录注入 `AppBackgroundStore`）→ 读取 `appBackgroundProvider.notifier` 并加载应用背景 → 读 `playerCoordinatorProvider` 触发依赖图 → 读 `audioFocusServiceProvider` 让音频焦点在首播前就绪 → 预注册 `desktopLyricsSyncProvider`。
 6. **播放列表**：`playlistService.initialize()` 刻意不 `await`；`AppDatabase.instance.migrateFromPrefsOnce()` 同样 `unawaited`（它内部要开库，可能还要先搬库）。两者都不阻塞窗口，启动顺序因此是「窗口先出来 → 库打开 → 列表填充」；cid 回填挂在 `playlistReady.then(...)` 上。
-7. **音频服务与窗口**：`AudioService.init(...)` → `notificationService.initialize(audioHandler)` → 桌面窗口 / 托盘 → `runApp(UncontrolledProviderScope(...))`。
+7. **音频服务与窗口**：`AudioService.init(...)` → `notificationService.initialize(audioHandler)` → Android 上初始化桌面播放器小组件并订阅 SuperLyric 同步器 → 桌面窗口 / 托盘 → `runApp(UncontrolledProviderScope(...))`。
 
 > [!IMPORTANT]
 > 不要在 `runApp` 之前 `await` 开库或搬库：这会把窗口的出现推迟到磁盘操作之后，用户看到的是无响应启动。
@@ -300,24 +304,27 @@ DualAudioService（executeAutomixSegment）
 | 平台 | 本地存储 | 音频后端 | 备注 |
 | --- | --- | --- | --- |
 | Windows / Linux / macOS | `sqflite_common_ffi` | `mpv_audio_kit`（libmpv） | 构建期自动下载 libmpv 并随产物打包；数据库落应用数据目录 |
-| Android | `sqflite` | `mpv_audio_kit`（libmpv） | Release 按 ABI 拆分 APK |
+| Android | `sqflite` | `mpv_audio_kit`（libmpv） | Release 按 ABI 拆分 APK；支持桌面播放器小组件与 SuperLyric 歌词发布 |
 | OpenHarmony / HarmonyOS | `sqflite`（`sqflite_ohos` → relational_store） | `mpv_audio_kit` + `packages/mpv_audio_kit_ohos` | 共享 `lib/`；libmpv 由 `tool/ohos_libmpv` 交叉编译 |
 | 小米 Vela | — | `@system.audio` | 独立 JS 快应用；跨 VM 共享态见 `vela/README.md` |
 | Chrome 扩展 | `chrome.storage` | offscreen document 的 `<audio>` | MV3 下 service worker 不能播音，offscreen 只负责播放 |
 | KaiOS 2.5 | `appStorage`（localStorage + 内存回退） | `platform/k25` System XHR + MediaSource 分片 / Blob 回退 | 独立 `kaios/`；Gecko 48，Babel + core-js，`dist/k25/bilimusic-2.5.zip` |
 | KaiOS 3.0 / 4.0 | 同上 | `platform/k3x` WebActivity / b2g / API daemon + System XHR → fetch 回退 | 共用 `k3x` 构建产物 `dist/k3x/bilimusic-3.x.zip`，`sw.js` 提供 Service Worker 能力 |
 
-`packages/` 下五个包的分工：
+`packages/` 下八个包的分工：
 
 | 包 | 类型 | 说明 |
 | --- | --- | --- |
 | `audio_service_ohos` | 联邦化平台实现 | `implements audio_service` + `platforms.ohos`，纯 ArkTS，Dart 侧零胶水 |
 | `share_plus_ohos` | 联邦化平台实现 | 同上，ArkTS 认官方 SPI 的 `share` |
-| `audio_session` | 整包 vendored | 上游无平台接口层，只能整包替换并保留 path override |
+| `audio_session` | 整包 vendored | 上游无平台接口层，只能整包替换并保留 path override，补 `ohos/` |
+| `file_picker` | 整包 vendored | 上游无平台接口层，整包 vendored 补 `ohos/` 与文件名 / 写盘修复 |
+| `super_native_extensions` | 整包 vendored | OHOS 上菜单与拖拽改用 Flutter 实现，避免初始化不存在的原生插件 |
+| `bonsoir_windows` | 整包 vendored | 修复 Windows mDNS 原生实现的崩溃与死锁，上游修复后可退回 pub.dev |
 | `mpv_audio_kit_ohos` | FFI 引导层 | 补 libmpv 定位与 `setlocale(LC_NUMERIC, "C")`，无平台接口层 |
 | `dart_automix` | 纯 Dart 引擎 | AutoMix 的分析 / 配对规划 / EQ 片段渲染，无 Flutter 依赖，可在 isolate 里跑 |
 
-> OHOS 构建统一走 `tool/ohos_build.ps1`，不要用裸 `flutter pub get`（pub 缓存与工程不同盘会让 hvigor 报 `srcPath` 不是相对路径）。
+> 整包 vendored 的改动原因与跟随上游方式见各包目录下的 `VENDORED.md`。OHOS 构建统一走 `tool/ohos_build.ps1`，不要用裸 `flutter pub get`（pub 缓存与工程不同盘会让 hvigor 报 `srcPath` 不是相对路径）。
 
 ---
 
@@ -329,7 +336,7 @@ DualAudioService（executeAutomixSegment）
 2. 长生命周期服务只在 `app/app_providers.dart` 创建与释放；UI 只消费 Provider。
 3. UI 状态 Provider 放 `features/<feature>/*_providers.dart`，用 Riverpod 3.x 的 `Notifier` / `NotifierProvider`。
 4. 新文件按分层落位；纯共享模型放 `domain/`；可测逻辑写成纯 Dart 类，不绑 UI。
-5. 出站请求头只经 `NetworkConfig.headersFor(uri)`，不手写 `Cookie` 头。
+5. 出站请求头只经 `NetworkConfig.headersFor(uri)`（媒体 CDN 走 `NetworkConfig.mediaHeaders(uri)`），不手写 `Cookie` 头。
 6. 数据库落点与搬迁逻辑不做「顺手简化」，改动要让 `test/storage/` 的回归测试通过。
 7. Vela、Chrome 扩展与 Flutter 端不共享代码与包管理；改动分别走 `npm run verify` 与 `node extension/scripts/verify.mjs`。
 8. 平台实现优先用联邦化插件（`packages/<x>_ohos`），没有平台接口层才整包 vendored。
