@@ -144,11 +144,7 @@ void main() {
     final part1 = base.copyWith(cid: '111', title: '分P 1');
     final part2 = base.copyWith(cid: '222', title: '分P 2');
 
-    await pumpList(
-      tester,
-      [part1, part2],
-      currentPlayingMusic: part2,
-    );
+    await pumpList(tester, [part1, part2], currentPlayingMusic: part2);
 
     final rows = tester
         .widgetList<PlaylistTrackRow>(find.byType(PlaylistTrackRow))
