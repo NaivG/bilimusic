@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:bilimusic/core/storage/database.dart';
@@ -58,6 +59,7 @@ void main() {
   });
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     await AppDatabase.instance.close();
     // sqflite_common_ffi 的默认落点跟着 cwd 走；每个用例清掉库文件，
     // 避免上一个用例的 current_track 行串进来。
@@ -428,6 +430,182 @@ void main() {
       await service.addSongsToPlaylist(id, [music(id: 'BV3', cid: '3')]);
 
       expect(service.getPlaylistInfo(id)?.songCount, 3);
+    });
+
+    test('删除后 song_count 与真实行数一致', () async {
+      final service = await withPlaylist();
+      final id = playlistIdOf(service);
+      final db = await openDb();
+
+      await service.addSongsToPlaylist(id, [
+        music(id: 'BV1', cid: '1'),
+        music(id: 'BV2', cid: '2'),
+        music(id: 'BV3', cid: '3'),
+      ]);
+      await service.removeSongsFromPlaylist(id, [music(id: 'BV2', cid: '2')]);
+
+      expect(service.getPlaylistInfo(id)?.songCount, 2);
+      var rows = await db.query(
+        'playlist',
+        columns: ['song_count'],
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      expect(rows.single['song_count'], 2);
+
+      await service.removeSongsFromPlaylist(id, [
+        music(id: 'BV1', cid: '1'),
+        music(id: 'BV3', cid: '3'),
+      ]);
+      expect(service.getPlaylistInfo(id)?.songCount, 0);
+      rows = await db.query(
+        'playlist',
+        columns: ['song_count'],
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      expect(rows.single['song_count'], 0);
+    });
+
+    test('空 cid 与已回填 cid 视为同一首，不重复计数', () async {
+      final service = await withPlaylist();
+      final id = playlistIdOf(service);
+
+      await service.addSongsToPlaylist(id, [music(id: 'BV1')]);
+      await service.addSongsToPlaylist(id, [music(id: 'BV1', cid: '123')]);
+
+      final songs = await service.loadPlaylistSongs(id);
+      expect(songs.map((m) => m.key).toList(), ['BV1_123']);
+      expect(service.getPlaylistInfo(id)?.songCount, 1);
+    });
+
+    test('删除空 cid 曲目能命中已回填 cid 的行', () async {
+      final service = await withPlaylist();
+      final id = playlistIdOf(service);
+
+      await service.addSongsToPlaylist(id, [music(id: 'BV1', cid: '123')]);
+      await service.removeSongsFromPlaylist(id, [music(id: 'BV1')]);
+
+      expect(await service.loadPlaylistSongs(id), isEmpty);
+      expect(service.getPlaylistInfo(id)?.songCount, 0);
+    });
+
+    test('同一 bvid 的不同分P分别计数，删除只移除对应分P', () async {
+      final service = await withPlaylist();
+      final id = playlistIdOf(service);
+
+      await service.addSongsToPlaylist(id, [
+        music(id: 'BV1', cid: '1'),
+        music(id: 'BV1', cid: '2'),
+      ]);
+      expect((await service.loadPlaylistSongs(id)).map((m) => m.key).toList(), [
+        'BV1_1',
+        'BV1_2',
+      ]);
+      expect(service.getPlaylistInfo(id)?.songCount, 2);
+
+      await service.removeSongsFromPlaylist(id, [music(id: 'BV1', cid: '1')]);
+      expect((await service.loadPlaylistSongs(id)).map((m) => m.key).toList(), [
+        'BV1_2',
+      ]);
+      expect(service.getPlaylistInfo(id)?.songCount, 1);
+    });
+
+    test('删除带 cid 曲目能命中空 cid 的行', () async {
+      final service = await withPlaylist();
+      final id = playlistIdOf(service);
+
+      await service.addSongsToPlaylist(id, [music(id: 'BV1')]);
+      await service.removeSongsFromPlaylist(id, [music(id: 'BV1', cid: '123')]);
+
+      expect(await service.loadPlaylistSongs(id), isEmpty);
+      expect(service.getPlaylistInfo(id)?.songCount, 0);
+    });
+  });
+
+  group('song_count 自愈与导入迁移', () {
+    test('启动时修正遗留的 song_count 不一致', () async {
+      final service = PlaylistService();
+      await service.initialize();
+      final playlist = await service.createPlaylist(name: '遗留脏数据');
+      await service.addSongsToPlaylist(playlist.id, [
+        music(id: 'BV1', cid: '1'),
+        music(id: 'BV2', cid: '2'),
+      ]);
+      final db = await openDb();
+      await db.update(
+        'playlist',
+        {'song_count': 0},
+        where: 'id = ?',
+        whereArgs: [playlist.id],
+      );
+
+      final reloaded = PlaylistService();
+      await reloaded.initialize();
+
+      expect(reloaded.getPlaylistInfo(playlist.id)?.songCount, 2);
+      final rows = await db.query(
+        'playlist',
+        columns: ['song_count'],
+        where: 'id = ?',
+        whereArgs: [playlist.id],
+      );
+      expect(rows.single['song_count'], 2);
+    });
+
+    test('备份导入后 song_count 按曲目行数校正', () async {
+      final service = PlaylistService();
+      await service.initialize();
+
+      await service.importFromBackup(<String, dynamic>{
+        'user_playlists_enhanced': jsonEncode([
+          {
+            'id': 'pl_imported',
+            'name': '导入歌单',
+            'songCount': 0,
+            'createdAt': 1,
+            'updatedAt': 1,
+          },
+        ]),
+        'playlist_songs_pl_imported': jsonEncode([
+          music(id: 'BV1', cid: '1').toJson(),
+          music(id: 'BV2', cid: '2').toJson(),
+        ]),
+      });
+
+      expect(service.getPlaylistInfo('pl_imported')?.songCount, 2);
+    });
+
+    test('旧 SharedPreferences 迁移后 song_count 与曲目行数一致', () async {
+      SharedPreferences.setMockInitialValues({
+        'user_playlists_enhanced': jsonEncode([
+          {
+            'id': 'pl_migrated',
+            'name': '迁移歌单',
+            'songCount': 0,
+            'createdAt': 1,
+            'updatedAt': 1,
+          },
+        ]),
+        'playlist_songs_pl_migrated': jsonEncode([
+          music(id: 'BV1', cid: '1').toJson(),
+          music(id: 'BV2', cid: '2').toJson(),
+        ]),
+      });
+      await AppDatabase.instance.migrateFromPrefsOnce();
+
+      final service = PlaylistService();
+      await service.initialize();
+
+      expect(service.getPlaylistInfo('pl_migrated')?.songCount, 2);
+      final db = await openDb();
+      final rows = await db.query(
+        'playlist',
+        columns: ['song_count'],
+        where: 'id = ?',
+        whereArgs: ['pl_migrated'],
+      );
+      expect(rows.single['song_count'], 2);
     });
   });
 

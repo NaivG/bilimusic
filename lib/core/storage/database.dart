@@ -626,6 +626,17 @@ class AppDatabase {
             }, conflictAlgorithm: ConflictAlgorithm.ignore);
           } catch (_) {}
         }
+        // 校正 song_count。
+        final countRow = await txn.rawQuery(
+          'SELECT COUNT(*) AS c FROM playlist_song WHERE playlist_id = ?',
+          [playlistId],
+        );
+        await txn.update(
+          'playlist',
+          {'song_count': (countRow.first['c'] as int?) ?? 0},
+          where: 'id = ?',
+          whereArgs: [playlistId],
+        );
       } catch (_) {}
     }
   }
