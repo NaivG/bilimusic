@@ -1959,12 +1959,12 @@ class PlayerCoordinator {
     final current = _playlistService.currentMusic;
     if (session == null || current == null) return;
 
-    // 副种子：从 session.seeds 中随机抽 1 颗（剔除与 currentMusic 同 id 的）
-    final pool = session.seeds.where((s) => s.id != current.id).toList();
+    // 副种子：从 session.seeds 中随机抽 1 颗（剔除与 currentMusic 同一首的）
+    final pool = session.seeds.where((s) => !s.sameTrackAs(current)).toList();
     final companion = pool.isNotEmpty
         ? pool[_random.nextInt(pool.length)]
         : null;
-    final seeds = companion != null && companion.id != current.id
+    final seeds = companion != null && !companion.sameTrackAs(current)
         ? [current, companion]
         : [current];
 

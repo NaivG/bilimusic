@@ -179,31 +179,36 @@ class _DetailPageState extends ConsumerState<DetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(currentIndexProvider);
+    // 监听当前曲目对象本身。
+    ref.watch(currentMusicProvider);
     final ps = ref.watch(playerStateProvider);
     final mode = ref.watch(playModeProvider);
     final isRoaming = ref.watch(isRoamingProvider);
 
     final liveMusic = ref.read(playerCoordinatorProvider).currentMusic;
-    final musicChanged = liveMusic != null && liveMusic.id != _music.id;
-    if (musicChanged) {
+    if (liveMusic != null) {
+      // 用 (bvid, cid) 判断是否切歌。
+      final musicChanged = !liveMusic.sameTrackAs(_music);
+      // 同一首（含 ensureCid 回填 cid）也同步到最新对象。
       _music = liveMusic;
-      _duration = liveMusic.duration;
-      _isFavorite = ref
-          .read(playlistCommandsProvider.notifier)
-          .isFavorite(liveMusic);
-      // 同一张封面取过色就直接换过去；没取过则先留旧色，等新色出来再过渡。
-      final cachedColor = ColorExtractor.cachedColorOf(liveMusic.coverUrl);
-      if (cachedColor != null || liveMusic.coverUrl.isEmpty) {
-        _dominantColor = cachedColor;
+      if (musicChanged) {
+        _duration = liveMusic.duration;
+        _isFavorite = ref
+            .read(playlistCommandsProvider.notifier)
+            .isFavorite(liveMusic);
+        // 同一张封面取过色就直接换过去；没取过则先留旧色，等新色出来再过渡。
+        final cachedColor = ColorExtractor.cachedColorOf(liveMusic.coverUrl);
+        if (cachedColor != null || liveMusic.coverUrl.isEmpty) {
+          _dominantColor = cachedColor;
+        }
+        _lastAppliedModel = null;
+        _placeholderTitle = _music.title;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _loadDominantColor(liveMusic.coverUrl);
+          _lyricController.loadDocument(_placeholderModel(_music.title));
+        });
       }
-      _lastAppliedModel = null;
-      _placeholderTitle = _music.title;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _loadDominantColor(liveMusic.coverUrl);
-        _lyricController.loadDocument(_placeholderModel(_music.title));
-      });
     }
 
     final lyricsAsync = ref.watch(currentMusicLyricsProvider);
@@ -217,8 +222,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     // post-frame 回调晚于 musicChanged 的占位词回调，不校验归属就会把
     // 上一首的歌词覆盖掉占位词。
     // 因此：loading 中不应用；payload 必须属于当前曲目（songKey 校验）。
-    // 用 liveMusic 而非 _music 取 key：曲中 ensureCid 回填 cid 只改对象
-    // 不改 id，_music 靠 id 比对感知不到，liveMusic 始终是最新队列条目。
+    // 用 liveMusic 而非 _music 取 key：liveMusic 始终是最新队列条目。
     final liveMusicKey = liveMusic == null
         ? null
         : LyricsService.songKeyOf(liveMusic);

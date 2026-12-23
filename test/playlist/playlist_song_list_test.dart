@@ -45,6 +45,7 @@ void main() {
   Future<void> pumpList(
     WidgetTester tester,
     List<Music> songs, {
+    Music? currentPlayingMusic,
     bool isLandscape = false,
     Size? viewport,
   }) async {
@@ -62,6 +63,7 @@ void main() {
               slivers: [
                 PlaylistSongList(
                   songs: songs,
+                  currentPlayingMusic: currentPlayingMusic,
                   isLandscape: isLandscape,
                   onSongTap: (_) {},
                 ),
@@ -71,7 +73,12 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    if (currentPlayingMusic != null) {
+      // 正在播放行带循环跳动条动画，pumpAndSettle 永远不会收敛。
+      await tester.pump();
+    } else {
+      await tester.pumpAndSettle();
+    }
   }
 
   testWidgets('长歌单不折叠：无「查看全部」入口，首帧只构建视口内的行', (tester) async {
@@ -129,5 +136,24 @@ void main() {
       );
       expect(find.text('曲目 1'), findsOneWidget, reason: testCase.name);
     }
+  });
+
+  testWidgets('同一 bvid 的不同分P只高亮当前正在播的那一分P', (tester) async {
+    stubPathProvider();
+    final base = music(1);
+    final part1 = base.copyWith(cid: '111', title: '分P 1');
+    final part2 = base.copyWith(cid: '222', title: '分P 2');
+
+    await pumpList(
+      tester,
+      [part1, part2],
+      currentPlayingMusic: part2,
+    );
+
+    final rows = tester
+        .widgetList<PlaylistTrackRow>(find.byType(PlaylistTrackRow))
+        .toList();
+    expect(rows[0].isPlaying, isFalse);
+    expect(rows[1].isPlaying, isTrue);
   });
 }

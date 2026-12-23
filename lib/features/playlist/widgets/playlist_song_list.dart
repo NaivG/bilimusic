@@ -514,9 +514,7 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
           context,
           index,
           cacheIndex: cacheIndex,
-          key: ValueKey(
-            '${music.id}_${music.pages.isNotEmpty ? music.pages[0].cid : "0"}',
-          ),
+          key: ValueKey(music.key),
           showDivider: index != count - 1,
         );
       },
@@ -566,11 +564,7 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
   bool _isCurrentPlaying(Music music) {
     final current = widget.currentPlayingMusic;
     if (current == null) return false;
-    return music.id == current.id &&
-        (music.pages.isEmpty && current.pages.isEmpty ||
-            music.pages.isNotEmpty &&
-                current.pages.isNotEmpty &&
-                music.pages[0].cid == current.pages[0].cid);
+    return music.sameTrackAs(current);
   }
 }
 

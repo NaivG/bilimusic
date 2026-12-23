@@ -134,14 +134,14 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
     );
   }
 
-  /// 比较两个歌曲列表是否相同（基于第一个可区分的歌曲）
+  /// 比较两个歌曲列表是否相同（按 (bvid, cid) 判等前几首曲目）
   bool _isSameList(List<Music> a, List<Music> b) {
     if (a.length != b.length) return false;
     if (a.isEmpty) return true;
-    // 比较前几个歌曲的ID
+    // 比较前几个歌曲
     final compareCount = a.length < 5 ? a.length : 5;
     for (int i = 0; i < compareCount; i++) {
-      if (a[i].id != b[i].id) return false;
+      if (!a[i].sameTrackAs(b[i])) return false;
     }
     return true;
   }

@@ -141,7 +141,7 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
   void didUpdateWidget(PortraitDetailPage oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    if (oldWidget.music.id != widget.music.id && _transitioning) {
+    if (!oldWidget.music.sameTrackAs(widget.music) && _transitioning) {
       // 切歌可能改变信息行高度，过渡中使用旧封面坐标会跳位，直接落到目标页。
       _transitioning = false;
       _overlayReady = false;
@@ -310,7 +310,7 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
         duration: widget.duration ?? Duration.zero,
         dominantColor: widget.dominantColor,
         isFavorite: widget.isFavorite,
-        trackId: widget.music.id,
+        trackId: widget.music.key,
         coverKey: _albumCoverKey,
         coverOpacity: _overlayReady ? 0 : 1,
         onFavoritePressed: widget.onToggleFavorite,
