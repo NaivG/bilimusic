@@ -15,6 +15,8 @@ import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/features/lan_sync/ui/device_tile.dart';
 import 'package:bilimusic/features/lan_sync/ui/pair_qr_dialog.dart';
 import 'package:bilimusic/features/lan_sync/ui/pair_request_dialog.dart';
+import 'package:bilimusic/features/lan_sync/ui/playlist_sync_section.dart';
+import 'package:bilimusic/features/lan_sync/ui/sync_panel.dart';
 import 'package:bilimusic/shared/ui/controls/bm_field.dart';
 import 'package:bilimusic/shared/ui/controls/bm_icon_button.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_dialog.dart';
@@ -24,14 +26,14 @@ import 'package:bilimusic/shared/ui/tokens/bm_typography.dart';
 import 'package:bilimusic/shared/utils/clipboard_helpers.dart';
 import 'package:bilimusic/shared/widgets/auto_appbar.dart';
 
-/// 局域网同步设备管理页。
+/// 局域网同步页（所有 LAN Sync 操作的统一入口）。
 ///
-/// 三段式布局：
-/// 1. 本机信息卡：设备名、平台、ID、当前 PIN
-/// 2. "已配对"列表（含已连接 / 未连接）
-/// 3. "可发现"列表（未配对的设备）
-///
-/// 顶部操作：模式切换、显示 QR、设置设备名。
+/// 从上到下：
+/// 1. 同步模式：关闭 / 私有 / 公共
+/// 2. 本机信息卡：设备名、平台、ID、当前 PIN、二维码
+/// 3. 配对与设备：已配对 / 可发现设备列表与配对、连接、断开、取消配对
+/// 4. 播放同步与控制：嵌入 `SyncPanel` 的远端播放、遥控、推送/跟随、队列
+/// 5. 歌单同步：可同步歌单开关、全局发起同步与冲突合并结果
 class LanSyncPage extends ConsumerStatefulWidget {
   const LanSyncPage({super.key});
 
@@ -79,47 +81,60 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AutoAppBar.generateAppBar(context: context, title: '局域网同步'),
-      body: mode == LanSyncMode.off
-          ? const _OffModeHint()
-          : ListView(
-              children: [
-                _SelfCard(
-                  name: identity.name,
-                  platform: identity.platform,
-                  id: identity.id,
-                  pin: pairing.currentPin,
-                  mode: mode,
-                  onChangeName: () => _editDeviceName(identity.name),
-                  onShowQr: () => _showQr(identity, pairing),
-                  onRotatePin: () => _rotatePin(pairing),
-                ),
-                const SizedBox(height: 12),
-                peersAsync.when(
-                  data: (peers) => _PeerSection(
-                    peers: peers,
-                    localMode: mode,
-                    onPair: (peer, pin) => _startPairWithDialog(peer, pin),
-                    onConnectPublic: (peer) =>
-                        ref.read(lanSyncServiceProvider).connectPublic(peer),
-                    onConnectPaired: (peer) =>
-                        ref.read(lanSyncServiceProvider).connectPaired(peer),
-                    onDisconnect: (id) =>
-                        ref.read(lanSyncServiceProvider).disconnect(id),
-                    onUnpair: (id) =>
-                        ref.read(lanSyncServiceProvider).unpair(id),
-                  ),
-                  loading: () => const Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Center(child: CircularProgressIndicator()),
-                  ),
-                  error: (e, _) => Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text('加载失败: $e'),
-                  ),
-                ),
-                const SizedBox(height: 80),
-              ],
+      body: ListView(
+        padding: const EdgeInsets.only(bottom: 80),
+        children: [
+          _SyncModeCard(
+            mode: mode,
+            onChanged: (next) =>
+                ref.read(settingsProvider.notifier).setLanSyncMode(next.name),
+          ),
+          if (mode == LanSyncMode.off)
+            const _OffModeHint()
+          else ...[
+            _SelfCard(
+              name: identity.name,
+              platform: identity.platform,
+              id: identity.id,
+              pin: pairing.currentPin,
+              mode: mode,
+              onChangeName: () => _editDeviceName(identity.name),
+              onShowQr: () => _showQr(identity, pairing),
+              onRotatePin: () => _rotatePin(pairing),
             ),
+            const _SectionHeader('配对与设备'),
+            peersAsync.when(
+              data: (peers) => _PeerSection(
+                peers: peers,
+                localMode: mode,
+                onPair: (peer, pin) => _startPairWithDialog(peer, pin),
+                onConnectPublic: (peer) =>
+                    ref.read(lanSyncServiceProvider).connectPublic(peer),
+                onConnectPaired: (peer) =>
+                    ref.read(lanSyncServiceProvider).connectPaired(peer),
+                onDisconnect: (id) =>
+                    ref.read(lanSyncServiceProvider).disconnect(id),
+                onUnpair: (id) => ref.read(lanSyncServiceProvider).unpair(id),
+              ),
+              loading: () => const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: CircularProgressIndicator()),
+              ),
+              error: (e, _) => Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text('加载失败: $e'),
+              ),
+            ),
+            const _SectionHeader('播放同步与控制'),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16),
+              child: SyncPanel(embedded: true),
+            ),
+            const SizedBox(height: 8),
+            const PlaylistSyncSection(),
+          ],
+        ],
+      ),
     );
   }
 
@@ -242,37 +257,112 @@ class _EditDeviceNameDialogState extends State<_EditDeviceNameDialog> {
   }
 }
 
+class _SyncModeCard extends StatelessWidget {
+  const _SyncModeCard({required this.mode, required this.onChanged});
+
+  final LanSyncMode mode;
+  final ValueChanged<LanSyncMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Card(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.wifi_tethering, color: colorScheme.primary),
+                const SizedBox(width: 8),
+                Text(
+                  '同步模式',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<LanSyncMode>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: LanSyncMode.off,
+                    label: Text('关闭'),
+                    icon: Icon(Icons.power_settings_new, size: 16),
+                  ),
+                  ButtonSegment(
+                    value: LanSyncMode.private,
+                    label: Text('私有'),
+                    icon: Icon(Icons.lock_outline, size: 16),
+                  ),
+                  ButtonSegment(
+                    value: LanSyncMode.public,
+                    label: Text('公共'),
+                    icon: Icon(Icons.public, size: 16),
+                  ),
+                ],
+                selected: {mode},
+                onSelectionChanged: (selection) {
+                  if (selection.isNotEmpty) onChanged(selection.first);
+                },
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              switch (mode) {
+                LanSyncMode.off => '不广播也不发现其他设备',
+                LanSyncMode.private => '私有模式：配对后双向同步播放状态、遥控与歌单',
+                LanSyncMode.public => '公共模式：仅对局域网暴露正在播放，只读不配对',
+              },
+              style: TextStyle(
+                fontSize: 12,
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _OffModeHint extends StatelessWidget {
   const _OffModeHint();
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.wifi_off,
-              size: 64,
+    return Padding(
+      padding: const EdgeInsets.all(32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.wifi_off,
+            size: 64,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            '局域网同步已关闭',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '在上方「同步模式」选择「私有」或「公共」后，才能发现设备并同步。',
+            textAlign: TextAlign.center,
+            style: TextStyle(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
-            const SizedBox(height: 16),
-            const Text(
-              '局域网同步已关闭',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '前往"设置 → 局域网同步"开启后才能发现其他设备。',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

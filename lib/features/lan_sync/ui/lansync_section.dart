@@ -38,7 +38,7 @@ class LanSyncSection extends ConsumerWidget {
   static String _modeLabel(LanSyncMode m) {
     return switch (m) {
       LanSyncMode.off => '',
-      LanSyncMode.private => '私有模式 · 配对后可双向同步',
+      LanSyncMode.private => '私有模式 · 配对、播放控制与歌单同步',
       LanSyncMode.public => '公共模式 · 仅对局域网暴露正在播放',
     };
   }

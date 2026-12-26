@@ -177,4 +177,48 @@ void main() {
 
     expect(tester.getSize(find.byType(Hero)), const Size(196, 196));
   });
+
+  testWidgets('歌单更多菜单：提供 onLanSync 时显示「局域网同步」并触发回调，未提供时隐藏', (tester) async {
+    var synced = false;
+    final playlist = Playlist(
+      id: 'playlist_1',
+      name: '测试歌单',
+      createdAt: DateTime(2026, 1, 1),
+      updatedAt: DateTime(2026, 1, 1),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: PlaylistHero(
+              playlist: playlist,
+              isLandscape: false,
+              onLanSync: () => synced = true,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('局域网同步'), findsOneWidget);
+    await tester.tap(find.text('局域网同步'));
+    await tester.pumpAndSettle();
+    expect(synced, isTrue);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: PlaylistHero(playlist: playlist, isLandscape: false),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('局域网同步'), findsNothing);
+  });
 }

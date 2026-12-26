@@ -1,4 +1,5 @@
 import 'package:bilimusic/domain/music.dart';
+import 'package:bilimusic/features/playlist_sync/models/playlist_op.dart';
 
 /// LAN 同步协议消息密封类。
 ///
@@ -239,6 +240,195 @@ final class RevokeMessage extends SyncMessage {
 
   @override
   Map<String, dynamic> toJson() => {'t': 'revoke', 'a': a, 'b': b};
+}
+
+/// 发起端向对端请求某个私有同步歌单的完整 op 日志。
+///
+/// 仅在 private 会话中处理；公共只读会话不参与用户歌单同步。
+final class PlaylistOpsRequestMessage extends SyncMessage {
+  final String requestId;
+  final String playlistId;
+
+  const PlaylistOpsRequestMessage({
+    required this.requestId,
+    required this.playlistId,
+  });
+
+  @override
+  Map<String, dynamic> toJson() => {
+    't': 'playlist-ops-req',
+    'requestId': requestId,
+    'playlistId': playlistId,
+  };
+}
+
+/// 对端返回的 playlist op 日志（通常是该歌单的全部已知 op）。
+final class PlaylistOpsResponseMessage extends SyncMessage {
+  final String requestId;
+  final String playlistId;
+  final List<PlaylistOp> ops;
+  final bool ok;
+  final String? error;
+
+  const PlaylistOpsResponseMessage({
+    required this.requestId,
+    required this.playlistId,
+    this.ops = const [],
+    this.ok = true,
+    this.error,
+  });
+
+  @override
+  Map<String, dynamic> toJson() => {
+    't': 'playlist-ops-res',
+    'requestId': requestId,
+    'playlistId': playlistId,
+    'ops': [for (final op in ops) op.toJson()],
+    'ok': ok,
+    if (error != null) 'error': error,
+  };
+}
+
+/// 发起端合并成功后，把合并日志（含冲突补偿 op）强制推送给对端。
+///
+/// 对端收到后以该日志整体替换本地 replica 并物化到歌单表；属于 git
+/// force push 语义。
+final class PlaylistForcePushMessage extends SyncMessage {
+  final String mergeId;
+  final String playlistId;
+  final List<PlaylistOp> ops;
+
+  /// 发起端合并后状态的逻辑指纹，接收端重放后校验一致才 ACK。
+  final String stateFingerprint;
+
+  const PlaylistForcePushMessage({
+    required this.mergeId,
+    required this.playlistId,
+    required this.ops,
+    required this.stateFingerprint,
+  });
+
+  @override
+  Map<String, dynamic> toJson() => {
+    't': 'playlist-force-push',
+    'mergeId': mergeId,
+    'playlistId': playlistId,
+    'ops': [for (final op in ops) op.toJson()],
+    'stateFingerprint': stateFingerprint,
+  };
+}
+
+/// 对端强制推送的回执。
+///
+/// force push 一旦发出即视为对端必须合并并自动加入追踪：
+/// - 正常应用并落盘：`ok = true` 且携带重放后的 [stateFingerprint]；
+/// - 校验 / 落盘失败：`ok = false`，`error` 说明原因。
+final class PlaylistForcePushAckMessage extends SyncMessage {
+  final String mergeId;
+  final String playlistId;
+  final bool ok;
+  final String? error;
+  final String? stateFingerprint;
+
+  const PlaylistForcePushAckMessage({
+    required this.mergeId,
+    required this.playlistId,
+    required this.ok,
+    this.error,
+    this.stateFingerprint,
+  });
+
+  @override
+  Map<String, dynamic> toJson() => {
+    't': 'playlist-force-push-ack',
+    'mergeId': mergeId,
+    'playlistId': playlistId,
+    'ok': ok,
+    if (error != null) 'error': error,
+    if (stateFingerprint != null) 'stateFingerprint': stateFingerprint,
+  };
+}
+
+/// 对端已追踪歌单的摘要（用于发现两边追踪集合的不对称）。
+class TrackedPlaylistSummary {
+  final String playlistId;
+  final String name;
+  final int trackCount;
+  final int opCount;
+  final String fingerprint;
+
+  const TrackedPlaylistSummary({
+    required this.playlistId,
+    required this.name,
+    required this.trackCount,
+    required this.opCount,
+    required this.fingerprint,
+  });
+
+  factory TrackedPlaylistSummary.fromJson(Map<String, dynamic> json) {
+    return TrackedPlaylistSummary(
+      playlistId: json['playlistId'] as String,
+      name: json['name'] as String? ?? '',
+      trackCount: (json['trackCount'] as num?)?.toInt() ?? 0,
+      opCount: (json['opCount'] as num?)?.toInt() ?? 0,
+      fingerprint: json['fingerprint'] as String? ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'playlistId': playlistId,
+    'name': name,
+    'trackCount': trackCount,
+    'opCount': opCount,
+    'fingerprint': fingerprint,
+  };
+}
+
+/// 发起端交换「本端已追踪歌单列表」。
+///
+/// 两边各自独立打开追踪的歌单无法靠 op 合并出存在性，必须先对比追踪集合，
+/// 把不对称的歌单作为冲突交给用户选择。
+final class PlaylistTrackingRequestMessage extends SyncMessage {
+  final String requestId;
+
+  /// 发起端当前已追踪的歌单 id（仅作信息参考，对端按自己的追踪列表回应）。
+  final List<String> playlistIds;
+
+  const PlaylistTrackingRequestMessage({
+    required this.requestId,
+    this.playlistIds = const [],
+  });
+
+  @override
+  Map<String, dynamic> toJson() => {
+    't': 'playlist-tracking-req',
+    'requestId': requestId,
+    'playlistIds': playlistIds,
+  };
+}
+
+/// 对端已追踪歌单摘要列表。
+final class PlaylistTrackingResponseMessage extends SyncMessage {
+  final String requestId;
+  final List<TrackedPlaylistSummary> playlists;
+  final bool ok;
+  final String? error;
+
+  const PlaylistTrackingResponseMessage({
+    required this.requestId,
+    this.playlists = const [],
+    this.ok = true,
+    this.error,
+  });
+
+  @override
+  Map<String, dynamic> toJson() => {
+    't': 'playlist-tracking-res',
+    'requestId': requestId,
+    'playlists': [for (final p in playlists) p.toJson()],
+    'ok': ok,
+    if (error != null) 'error': error,
+  };
 }
 
 /// 心跳。

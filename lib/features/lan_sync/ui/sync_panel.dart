@@ -61,7 +61,11 @@ SheetAction syncPanelSheetAction(BuildContext context, {int onlinePeers = 0}) {
 /// 数据源：[connectedPeersProvider]（在线成员）与 [remoteNowPlayingMapProvider]
 /// （各成员最近一次推送的快照）。
 class SyncPanel extends ConsumerStatefulWidget {
-  const SyncPanel({super.key});
+  const SyncPanel({super.key, this.embedded = false});
+
+  /// 嵌入「局域网同步」页作为「播放同步与控制」区块时隐藏弹层外壳，
+  /// 使用紧凑的非滚动内容交给页面 ListView 统一滚动。
+  final bool embedded;
 
   @override
   ConsumerState<SyncPanel> createState() => _SyncPanelState();
@@ -116,6 +120,35 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
     _stamp(remote);
     _syncTicker(remote?.isPlaying ?? false);
 
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (selected != null)
+          _MemberChips(
+            peers: peers,
+            remotes: remotes,
+            selectedId: selected.id,
+            onSelect: _selectPeer,
+          ),
+        const Divider(height: 1, color: Colors.white12),
+        if (widget.embedded)
+          _buildBody(mode, selected, remote)
+        else
+          Flexible(child: _buildBody(mode, selected, remote)),
+      ],
+    );
+
+    if (widget.embedded) {
+      return Container(
+        decoration: BoxDecoration(
+          color: Colors.grey[900],
+          borderRadius: BorderRadius.circular(16),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: content,
+      );
+    }
+
     return SafeArea(
       top: false,
       child: ConstrainedBox(
@@ -132,15 +165,7 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
               onlineCount: peers.length,
               onManageDevices: _openDeviceManager,
             ),
-            if (selected != null)
-              _MemberChips(
-                peers: peers,
-                remotes: remotes,
-                selectedId: selected.id,
-                onSelect: _selectPeer,
-              ),
-            const Divider(height: 1, color: Colors.white12),
-            Flexible(child: _buildBody(mode, selected, remote)),
+            content,
           ],
         ),
       ),
@@ -157,17 +182,19 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
         icon: Icons.wifi_off,
         title: '局域网同步已关闭',
         description: '在「设置 → 局域网同步」里选私有模式后，才能与其它设备互相同步与控制。',
-        actionLabel: '设备管理',
-        onAction: _openDeviceManager,
+        actionLabel: widget.embedded ? null : '设备管理',
+        onAction: widget.embedded ? null : _openDeviceManager,
       );
     }
     if (peer == null) {
       return _PanelHint(
         icon: Icons.devices_other,
         title: '组内暂无在线设备',
-        description: '同一 WiFi 下已配对的设备会自动连接；未配对的设备请先在设备管理页完成配对。',
-        actionLabel: '设备管理',
-        onAction: _openDeviceManager,
+        description: widget.embedded
+            ? '已配对的设备会自动连接；未配对的设备请先在上方「配对与设备」完成配对。'
+            : '同一 WiFi 下已配对的设备会自动连接；未配对的设备请先在设备管理页完成配对。',
+        actionLabel: widget.embedded ? null : '设备管理',
+        onAction: widget.embedded ? null : _openDeviceManager,
       );
     }
 
@@ -176,6 +203,7 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
 
     return ListView(
       shrinkWrap: true,
+      physics: widget.embedded ? const NeverScrollableScrollPhysics() : null,
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       children: [
         _DeviceSummary(peer: peer),

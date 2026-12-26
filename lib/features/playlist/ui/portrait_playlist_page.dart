@@ -25,6 +25,7 @@ class PortraitPlaylistPage extends StatelessWidget {
   final VoidCallback onExportEntries;
   final VoidCallback onImportEntries;
   final VoidCallback onOfflineCacheAll;
+  final VoidCallback? onLanSync;
   final bool canImportEntries;
 
   const PortraitPlaylistPage({
@@ -46,6 +47,7 @@ class PortraitPlaylistPage extends StatelessWidget {
     required this.onExportEntries,
     required this.onImportEntries,
     required this.onOfflineCacheAll,
+    this.onLanSync,
     this.canImportEntries = true,
   });
 
@@ -74,6 +76,7 @@ class PortraitPlaylistPage extends StatelessWidget {
         onExportEntries: onExportEntries,
         onImportEntries: onImportEntries,
         onOfflineCacheAll: onOfflineCacheAll,
+        onLanSync: onLanSync,
         canImportEntries: canImportEntries,
       ),
     );

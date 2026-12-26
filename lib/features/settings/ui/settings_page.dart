@@ -446,8 +446,8 @@ class SettingsPage extends ConsumerWidget {
           menuWidth: 300,
         ),
         BmSettingsValueRow(
-          title: '设备管理',
-          subtitle: '发现设备、配对、查看本机 PIN',
+          title: '局域网同步与设备',
+          subtitle: '同步模式、配对设备、播放控制与歌单同步',
           icon: Icons.devices_outlined,
           onTap: openLanSyncPage,
         ),

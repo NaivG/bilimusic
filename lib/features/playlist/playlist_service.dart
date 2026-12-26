@@ -1324,6 +1324,173 @@ class PlaylistService {
     }
   }
 
+  /// 把 CRDT 合并 / 强制推送后的快照写回本地真实歌单表。
+  ///
+  /// 支持全部持久化歌单：
+  /// - 用户歌单：写 `playlist` + `playlist_song`；默认只更新已存在的歌单，
+  ///   [createIfMissing] 为 true 时按同一 id 创建（首次拉取对端歌单 / force
+  ///   push 自动追踪新歌单）；
+  /// - `favorites`：写 `favorite`（`added_at` 降序即列表顺序）；
+  /// - `history`：写 `play_history`（`played_at` 降序即列表顺序）；
+  /// - `recommended`：写 `playlist_song`（`position` 升序）。
+  ///
+  /// 返回是否实际写入；未允许创建且用户歌单不存在时返回 false。
+  Future<bool> applySyncedPlaylistSnapshot({
+    required String playlistId,
+    required String name,
+    String? description,
+    required List<Music> songs,
+    bool createIfMissing = false,
+  }) async {
+    if (playlistId == 'queue') {
+      throw ArgumentError.value(playlistId, 'playlistId', '播放队列不支持私有同步');
+    }
+    final db = _dbChecked;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+
+    if (isSystemPlaylist(playlistId)) {
+      switch (playlistId) {
+        case 'favorites':
+          await db.transaction((txn) async {
+            await txn.delete('favorite');
+            for (var i = 0; i < songs.length; i++) {
+              final m = songs[i].copyWith(isFavorite: true);
+              await txn.insert('favorite', {
+                'music_id': m.id,
+                'cid': m.cid,
+                'payload': jsonEncode(m.toJson()),
+                // 读取侧按 added_at DESC 排序；用递减时间戳保持快照顺序，
+                // 且最大值不超过当前时间，后续新收藏仍然会排到最前。
+                'added_at': nowMs - i,
+              });
+            }
+          });
+          await _loadFavorites();
+          return true;
+        case 'history':
+          await db.transaction((txn) async {
+            await txn.delete('play_history');
+            for (var i = 0; i < songs.length; i++) {
+              final m = songs[i];
+              await txn.insert('play_history', {
+                'music_id': m.id,
+                'cid': m.cid,
+                'payload': jsonEncode(m.toJson()),
+                'played_at': nowMs - i,
+              });
+            }
+          });
+          await _loadPlayHistory();
+          return true;
+        case 'recommended':
+          await db.transaction(
+            (txn) =>
+                _replacePlaylistSongsRows(txn, 'recommended', songs, nowMs),
+          );
+          return true;
+      }
+    }
+
+    final coverUrl = songs.isNotEmpty ? songs.first.safeCoverUrl : null;
+    final totalSeconds = songs.fold<int>(
+      0,
+      (sum, m) =>
+          sum +
+          (m.duration?.inSeconds ??
+              m.currentPage?.durationValue.inSeconds ??
+              0),
+    );
+
+    final applied = await db.transaction<bool>((txn) async {
+      final existingRows = await txn.query(
+        'playlist',
+        where: 'id = ? AND COALESCE(is_default, 0) = 0',
+        whereArgs: [playlistId],
+        limit: 1,
+      );
+      if (existingRows.isEmpty) {
+        if (!createIfMissing) return false;
+        await txn.insert('playlist', {
+          'id': playlistId,
+          'name': name,
+          'description': description,
+          'cover_url': coverUrl,
+          'song_count': songs.length,
+          'total_duration_sec': totalSeconds,
+          'tag_ids': '[]',
+          'source': PlaylistSource.user.name,
+          'play_count': 0,
+          'created_at': nowMs,
+          'updated_at': nowMs,
+          'last_played_at': null,
+          'is_default': 0,
+          'created_by': null,
+        });
+      } else {
+        final old = _rowToPlaylist(existingRows.first);
+        if (old == null) return false;
+        await txn.update(
+          'playlist',
+          {
+            'name': name,
+            'description': description,
+            'cover_url': coverUrl ?? old.coverUrl,
+            'song_count': songs.length,
+            'total_duration_sec': totalSeconds,
+            'updated_at': nowMs,
+          },
+          where: 'id = ? AND COALESCE(is_default, 0) = 0',
+          whereArgs: [playlistId],
+        );
+      }
+      await txn.delete(
+        'playlist_song',
+        where: 'playlist_id = ?',
+        whereArgs: [playlistId],
+      );
+      for (var i = 0; i < songs.length; i++) {
+        final m = songs[i];
+        await txn.insert('playlist_song', {
+          'playlist_id': playlistId,
+          'music_id': m.id,
+          'cid': m.cid,
+          'position': i,
+          'payload': jsonEncode(m.toJson()),
+          'added_at': nowMs - i,
+          'added_from': 'lan_sync',
+        });
+      }
+      return true;
+    });
+    if (applied) await _loadUserPlaylists();
+    return applied;
+  }
+
+  Future<void> _replacePlaylistSongsRows(
+    DatabaseExecutor txn,
+    String playlistId,
+    List<Music> songs,
+    int nowMs,
+  ) async {
+    await txn.delete(
+      'playlist_song',
+      where: 'playlist_id = ?',
+      whereArgs: [playlistId],
+    );
+    for (var i = 0; i < songs.length; i++) {
+      final m = songs[i];
+      await txn.insert('playlist_song', {
+        'playlist_id': playlistId,
+        'music_id': m.id,
+        'cid': m.cid,
+        'position': i,
+        'payload': jsonEncode(m.toJson()),
+        'added_at': nowMs - i,
+        'added_from': 'lan_sync',
+      });
+    }
+  }
+
   /// 用传入歌曲列表的首项封面做歌单封面（仅当现有封面为空时使用）。
   /// 兼容旧 `updatePlaylistCover` 行为。
   Future<void> updatePlaylistCover(String playlistId, List<Music> songs) async {

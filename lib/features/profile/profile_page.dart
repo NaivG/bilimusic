@@ -507,7 +507,7 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
           ),
         BmSettingsValueRow(
           title: '局域网同步',
-          subtitle: '发现设备、配对、查看本机 PIN',
+          subtitle: '同步模式、设备配对、播放控制与歌单同步',
           icon: Icons.wifi_tethering_outlined,
           value: modeShortLabel(mode),
           onTap: openLanSyncPage,

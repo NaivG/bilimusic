@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:bilimusic/features/lan_sync/models/sync_message.dart';
 import 'package:bilimusic/domain/music.dart';
+import 'package:bilimusic/features/playlist_sync/models/playlist_op.dart';
 
 /// LAN 同步协议帧编解码。
 ///
@@ -132,6 +133,54 @@ class SyncProtocol {
         );
       case 'revoke':
         return RevokeMessage(a: json['a'] as String, b: json['b'] as String);
+      case 'playlist-ops-req':
+        return PlaylistOpsRequestMessage(
+          requestId: json['requestId'] as String,
+          playlistId: json['playlistId'] as String,
+        );
+      case 'playlist-ops-res':
+        return PlaylistOpsResponseMessage(
+          requestId: json['requestId'] as String,
+          playlistId: json['playlistId'] as String,
+          ops: _decodePlaylistOps(json['ops']),
+          ok: json['ok'] as bool? ?? true,
+          error: json['error'] as String?,
+        );
+      case 'playlist-force-push':
+        return PlaylistForcePushMessage(
+          mergeId: json['mergeId'] as String,
+          playlistId: json['playlistId'] as String,
+          ops: _decodePlaylistOps(json['ops']),
+          stateFingerprint: json['stateFingerprint'] as String? ?? '',
+        );
+      case 'playlist-force-push-ack':
+        return PlaylistForcePushAckMessage(
+          mergeId: json['mergeId'] as String,
+          playlistId: json['playlistId'] as String,
+          ok: json['ok'] as bool,
+          error: json['error'] as String?,
+          stateFingerprint: json['stateFingerprint'] as String?,
+        );
+      case 'playlist-tracking-req':
+        return PlaylistTrackingRequestMessage(
+          requestId: json['requestId'] as String,
+          playlistIds:
+              (json['playlistIds'] as List?)?.whereType<String>().toList() ??
+              const [],
+        );
+      case 'playlist-tracking-res':
+        return PlaylistTrackingResponseMessage(
+          requestId: json['requestId'] as String,
+          playlists: [
+            for (final entry in (json['playlists'] as List?) ?? const [])
+              if (entry is Map)
+                TrackedPlaylistSummary.fromJson(
+                  Map<String, dynamic>.from(entry),
+                ),
+          ],
+          ok: json['ok'] as bool? ?? true,
+          error: json['error'] as String?,
+        );
       case 'ping':
         return const PingMessage();
       case 'pong':
@@ -146,5 +195,13 @@ class SyncProtocol {
       default:
         throw StateError('unknown message type: $type');
     }
+  }
+
+  static List<PlaylistOp> _decodePlaylistOps(Object? raw) {
+    if (raw is! List) return const [];
+    return [
+      for (final entry in raw)
+        if (entry is Map) PlaylistOp.fromJson(Map<String, dynamic>.from(entry)),
+    ];
   }
 }
