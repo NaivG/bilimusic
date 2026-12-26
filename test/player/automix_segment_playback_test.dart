@@ -140,11 +140,30 @@ void main() {
     // cue.exit 时被调用的，这样片段对齐目标≈0，过渡会完整播完 overlap。
     final exitAt = service.currentPosition;
     final sw = Stopwatch()..start();
-    final ok = await service.executeAutomixSegment(
+    final pending = service.executeAutomixSegment(
       overlapMs: 3000,
       exitAt: exitAt,
       continueAt: const Duration(seconds: 7),
     );
+
+    expect(
+      service.currentAudioUrl,
+      nextWav,
+      reason: 'swapPlayer 应立即把 active 切到下一首',
+    );
+    expect(
+      service.currentDuration.inMilliseconds,
+      greaterThan(19000),
+      reason: '过渡期间时长读数应已是下一首的时长',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(service.currentAudioUrl, nextWav, reason: '过渡中 active 仍是下一首');
+    expect(
+      service.currentPosition.inMilliseconds,
+      greaterThan(3000),
+      reason: '过渡中位置读数落在下一首入口之后的同一时间轴上',
+    );
+    final ok = await pending;
     sw.stop();
     print(
       '[segment-playback] ok=$ok elapsed=${sw.elapsedMilliseconds}ms '

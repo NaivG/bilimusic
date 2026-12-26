@@ -1204,8 +1204,10 @@ class PlayerCoordinator {
     }
 
     // 索引先切到待命曲目：UI / 通知 / 播放历史都以它为准（与 crossfade 一致）。
-    // 但过渡失败且回退也失败时要回滚（见下方），否则 EOF 会跳过下一首。
+    // 过渡失败且回退也失败时要回滚，否则 EOF 会跳过下一首。
     final previousIndex = _playlistService.currentIndexSync;
+    final previousMusic = _playlistService.currentMusic;
+    final previousQuality = _audioService.actualQualityId.value;
     final nextIndex =
         _preloadedIndex ??
         _playlistService.getNextIndex(
@@ -1230,14 +1232,15 @@ class PlayerCoordinator {
 
     var ok = false;
     try {
-      // 接缝不再用「触发晚了几毫秒」做开环补偿：服务层会先静音预卷片段、
-      // 等它真的出声，再按 A 的实时位置做静音 seek 对齐。这里只把出口
-      // 传下去，让「片段内容 p ↔ A 的 exit+p」有唯一的换算基准。
-      ok = await _audioService.executeAutomixSegment(
+      // 服务层在第一个 await 之前就 swapPlayer，active 指向下一首，随后再静音
+      // 预卷片段、对齐。这里紧接着把切歌对外上报。
+      final transition = _audioService.executeAutomixSegment(
         overlapMs: segment.overlapMs,
         exitAt: Duration(milliseconds: cue.exitMs),
         continueAt: Duration(milliseconds: segment.continueMs),
       );
+      _announceTransitionTrack();
+      ok = await transition;
     } catch (e) {
       debugPrint('[PlayerCoordinator] AutoMix 片段过渡异常，回退固定 crossfade: $e');
       ok = false;
@@ -1245,36 +1248,38 @@ class PlayerCoordinator {
 
     if (!ok) {
       final state = _audioService.playerState.value;
-      final paused = state is PlayerPaused;
-      // 失败可能发生在「角色已经交换之后」（收尾阶段的小概率异常）：此时
-      // active 的流就是待命曲目，语义上过渡已完成，按成功收尾，不能回退。
-      final switched =
-          _standbyAudioPath != null &&
-          _audioService.currentAudioUrl == _standbyAudioPath;
       final interrupted =
           intent != _playIntentEpoch ||
           _hasPendingPlayIntent ||
           state is PlayerIdle ||
           state is PlayerCompleted;
-      if (switched) {
-        debugPrint('[PlayerCoordinator] 片段过渡已切换完成（收尾报错），按成功收尾');
-      } else if (paused || interrupted) {
-        // 暂停但还没换角色 / 被切歌或停止接管：不触发回退。
-        debugPrint(
-          paused
-              ? '[PlayerCoordinator] AutoMix 片段过渡中暂停，放弃回退'
-              : '[PlayerCoordinator] AutoMix 片段过渡已被切歌/停止接管，放弃回退',
-        );
+      if (interrupted) {
+        // 被切歌 / 停止接管：不做回退，也不动已经交给新请求的状态。
+        debugPrint('[PlayerCoordinator] AutoMix 片段过渡已被切歌/停止接管，放弃回退');
         _stopCountdown();
         return;
-      } else {
+      }
+      // 过渡一开始就 swap 了：失败若已回滚到旧曲，active 的 URL 会变回旧曲；
+      // 若 active 仍是待命曲目（暂停停在接续点 / 收尾阶段报错），按成功收尾。
+      final switched =
+          _standbyAudioPath != null &&
+          _audioService.currentAudioUrl == _standbyAudioPath;
+      if (!switched) {
+        if (state is PlayerPaused) {
+          // 失败并回滚到旧曲后被暂停：保持停在旧曲，把提前上报的新曲信息
+          // 恢复，不再启动回退过渡。
+          debugPrint('[PlayerCoordinator] AutoMix 片段失败回滚后已暂停，保持旧曲');
+          _stopCountdown();
+          _restoreAnnouncedTrack(previousMusic, previousQuality);
+          return;
+        }
         debugPrint('[PlayerCoordinator] AutoMix 片段过渡未完成，回退固定 crossfade');
         try {
           await _audioService.executeCrossfade(cue.overlapMs);
         } catch (e) {
           // 两种过渡都失败：回滚索引后再收尾，避免 A 播到 EOF 时从已推进的
-          // B 再前进一首（B 被整首跳过）。若 A 已经不在播（片段失败恢复也
-          // 失败），从回滚后的索引显式切一次歌，别让播放停在静音里。
+          // B 再前进一首（B 被整首跳过）。
+          // 若 A 已经不在播从回滚后的索引显式切一次歌。
           debugPrint('[PlayerCoordinator] 回退固定 crossfade 失败，保持现状: $e');
           if (previousIndex != null &&
               _playlistService.currentIndexSync == nextIndex) {
@@ -1282,12 +1287,17 @@ class PlayerCoordinator {
           }
           _clearPreloadState();
           _stopCountdown();
+          _restoreAnnouncedTrack(previousMusic, previousQuality);
           if (!_audioService.isPlaying) {
             debugPrint('[PlayerCoordinator] 回退失败且无活动流，改走普通切歌');
             await _playCurrentTrack();
           }
           return;
         }
+      } else if (state is PlayerPaused) {
+        debugPrint('[PlayerCoordinator] AutoMix 片段过渡中暂停，已停在下一首接续点');
+      } else {
+        debugPrint('[PlayerCoordinator] AutoMix 片段过渡已切换完成（收尾报错），按成功收尾');
       }
     }
 
@@ -1297,19 +1307,36 @@ class PlayerCoordinator {
     );
 
     // 听感已切到待命流；清预载状态时片段文件与第三播放器一并释放。
-    final standbyQuality = _standbyQualityId;
-    if (standbyQuality != null) {
-      _markActualQuality(standbyQuality);
-    }
     _clearPreloadState();
 
     final currentMusic = _playlistService.currentMusic;
     if (currentMusic != null) {
-      _notificationService.updateMediaInfo(currentMusic);
       await _playlistService.addToPlayHistory(currentMusic);
     }
 
     _stopCountdown();
+  }
+
+  /// 过渡一开始（索引已推进、后端已 swapPlayer）就把切歌对外上报。
+  void _announceTransitionTrack() {
+    final music = _playlistService.currentMusic;
+    if (music == null) return;
+    final quality = _standbyQualityId;
+    if (quality != null) _markActualQuality(quality);
+    _notificationService.updateMediaInfo(music);
+    _updateNotificationControls();
+    _notificationService.sendCustomEvent({'type': 'trackChanged'});
+  }
+
+  /// 过渡失败回滚回旧曲后，把提前上报的新曲信息恢复成实际还在播的旧曲。
+  void _restoreAnnouncedTrack(Music? previousMusic, String? previousQuality) {
+    if (previousQuality != null) {
+      _audioService.setActualQuality(previousQuality);
+    }
+    final music = previousMusic ?? _playlistService.currentMusic;
+    if (music == null) return;
+    _notificationService.updateMediaInfo(music);
+    _updateNotificationControls();
     _notificationService.sendCustomEvent({'type': 'trackChanged'});
   }
 
@@ -1338,6 +1365,10 @@ class PlayerCoordinator {
 
     debugPrint('[PlayerCoordinator] 启动基于时间的Crossfade (${actualMs}ms)');
 
+    final previousMusic = _playlistService.currentMusic;
+    final previousQuality = _audioService.actualQualityId.value;
+    final nextAudioPath = _audioService.standbyAudioUrl;
+
     try {
       // 使用预加载的索引，确保预加载和 crossfade 的歌曲一致
       final nextIndex =
@@ -1362,23 +1393,31 @@ class PlayerCoordinator {
         _updateCountdownValue();
       });
 
-      // 立即执行crossfade
-      await _audioService.executeCrossfade(actualMs);
-
-      // crossfade完成后清理；听感已切换为预加载流，实时音质随之更新
-      final standbyQuality = _standbyQualityId;
-      if (standbyQuality != null) {
-        _markActualQuality(standbyQuality);
+      // 立即执行crossfade：executeCrossfade 在第一个 await 前就 swapPlayer，
+      // 随后立刻把切歌对外上报。
+      final transition = _audioService.executeCrossfade(actualMs);
+      _announceTransitionTrack();
+      try {
+        await transition;
+      } catch (e) {
+        // 过渡失败已由服务层回滚到旧曲时，把提前上报的信息恢复回去。
+        final switched =
+            nextAudioPath != null &&
+            _audioService.currentAudioUrl == nextAudioPath;
+        if (!switched) {
+          _restoreAnnouncedTrack(previousMusic, previousQuality);
+        }
+        rethrow;
       }
+
+      // crossfade完成后清理；听感已切换为预加载流。
       _clearPreloadState();
       final currentMusic = _playlistService.currentMusic;
       if (currentMusic != null) {
-        _notificationService.updateMediaInfo(currentMusic);
         await _playlistService.addToPlayHistory(currentMusic);
       }
 
       _stopCountdown();
-      _notificationService.sendCustomEvent({'type': 'trackChanged'});
     } catch (e) {
       debugPrint('[PlayerCoordinator] 时间触发Crossfade失败 $e');
       _stopCountdown();
@@ -1600,7 +1639,8 @@ class PlayerCoordinator {
     // 把它们一起清掉，保证 cue 永远只作用于它对应的那条待命流。
     _standbyAudioPath = toPath;
     _standbyCue = cue;
-    // B 的入口点交给播放器：待命流若已就绪会立刻 seek，否则留到 _primeStandby。
+    // B 的入口点交给播放器：待命流若已就绪会立刻 seek，否则留到过渡开始
+    // （_primeActive / _prerollActiveForHandoff）再统一处理。
     _audioService.setStandbyStart(Duration(milliseconds: cue.entryMs));
     debugPrint('[PlayerCoordinator] AutoMix 计划: $cue');
 
@@ -1745,6 +1785,7 @@ class PlayerCoordinator {
       // 递增意图世代）：loop 分支 seek 完先确认没被接管，再决定是否 resume。
       final completionIntent = _playIntentEpoch;
 
+      var trackEventSent = false;
       if (playMode == PlayMode.loop) {
         // 单曲循环:直接重播
         await _audioService.seek(Duration.zero);
@@ -1759,6 +1800,10 @@ class PlayerCoordinator {
         if (!_settingsManager.autoPlayNext) return;
         debugPrint('[PlayerCoordinator] 执行Crossfade切换');
 
+        final previousMusic = _playlistService.currentMusic;
+        final previousQuality = _audioService.actualQualityId.value;
+        final nextAudioPath = _audioService.standbyAudioUrl;
+
         // 使用预加载的索引，确保预加载和 crossfade 的歌曲一致
         final nextIndex =
             _preloadedIndex ??
@@ -1767,20 +1812,26 @@ class PlayerCoordinator {
           _playlistService.setCurrentIndex(nextIndex);
         }
 
-        // 执行crossfade（fade 时长实时结算：自动模式按刚播完的曲目时长推导）
-        await _audioService.executeCrossfade(_effectiveFadeMs);
-
-        // 更新预加载状态；听感已切换为预加载流，实时音质随之更新
-        final standbyQuality = _standbyQualityId;
-        if (standbyQuality != null) {
-          _markActualQuality(standbyQuality);
+        // 执行crossfade（fade 时长实时结算：自动模式按刚播完的曲目时长推导）。
+        final transition = _audioService.executeCrossfade(_effectiveFadeMs);
+        _announceTransitionTrack();
+        trackEventSent = true;
+        try {
+          await transition;
+        } catch (e) {
+          final switched =
+              nextAudioPath != null &&
+              _audioService.currentAudioUrl == nextAudioPath;
+          if (!switched) {
+            _restoreAnnouncedTrack(previousMusic, previousQuality);
+          }
+          rethrow;
         }
-        _clearPreloadState();
 
-        // 更新媒体信息
+        // 更新预加载状态；听感已切换为预加载流。
+        _clearPreloadState();
         final currentMusic = _playlistService.currentMusic;
         if (currentMusic != null) {
-          _notificationService.updateMediaInfo(currentMusic);
           await _playlistService.addToPlayHistory(currentMusic);
         }
       } else {
@@ -1790,7 +1841,9 @@ class PlayerCoordinator {
         await _playNextDebounced(auto: true);
       }
 
-      _notificationService.sendCustomEvent({'type': 'trackChanged'});
+      if (!trackEventSent) {
+        _notificationService.sendCustomEvent({'type': 'trackChanged'});
+      }
     } catch (e) {
       debugPrint('[PlayerCoordinator] 处理播放完成失败 $e');
     } finally {
