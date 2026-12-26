@@ -10,33 +10,17 @@ import 'package:bilimusic/features/player/models/player_state.dart';
 import 'package:bilimusic/features/player/logic/audio_effects_service.dart';
 import 'package:bilimusic/features/player/logic/crossfade_auto.dart';
 import 'package:bilimusic/features/player/logic/dual_audio_service.dart';
+import 'package:bilimusic/features/player/logic/playback_source_loader.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
 import 'package:bilimusic/features/player/logic/notification_service.dart';
 import 'package:bilimusic/core/audio/automix/automix_service.dart';
-import 'package:bilimusic/core/audio/stream/audio_stream_config.dart';
 import 'package:bilimusic/core/audio/stream/audio_stream_manager.dart';
-import 'package:bilimusic/core/audio/stream/audio_stream_resolution.dart';
 import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/core/network/api_service.dart';
+import 'package:bilimusic/features/roam/logic/roam_controller.dart';
 import 'package:bilimusic/features/roam/roaming_service.dart';
 import 'package:bilimusic/features/settings/settings_manager.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart' as mpv;
-
-/// 漫游会话：进入 roam 时创建，退出 roam 时置 null。
-///
-/// 漫游期间 [PlayMode] 被固定为 [PlayMode.sequential] 且不可切换.
-/// 退出 roam 后保持顺序播放，只清空本会话，队列保留。
-class _RoamSession {
-  final RoamStyle style;
-  final int refillThreshold;
-  final List<Music> seeds;
-
-  const _RoamSession({
-    required this.style,
-    required this.refillThreshold,
-    this.seeds = const [],
-  });
-}
 
 /// 播放器协调器
 /// 职责: 协调各个服务的工作,提供统一的播放器接口,管理双播放器的切换和预加载
@@ -47,7 +31,12 @@ class PlayerCoordinator {
   final PlaylistService _playlistService;
   final NotificationService _notificationService;
   final ApiService _apiService;
-  final RoamingService _roamingService;
+
+  /// 播放源解析、装载与失败回退（流任务 / 整份缓存生命周期）。
+  late final PlaybackSourceLoader _sourceLoader;
+
+  /// 漫游会话：启停、续杯与状态广播。
+  late final RoamController _roamController;
 
   // AutoMix 运行时（解码 + 分析 + 规划）。null 表示不可用（测试没传 /
   // 未注入服务），此时整条 AutoMix 链路完全不存在，行为与引入它之前一模一样。
@@ -100,21 +89,6 @@ class PlayerCoordinator {
   // 这段时间里旧曲的 EOF 和预加载触发都要暂避，不能把索引再往前推。
   int? _pendingPlayIntent;
 
-  // ── 音频流任务（在线播放统一入口）──────────────────────────────
-  //
-  // 在线音频一律走这里：active 的 session 在切歌 / 停止 / dispose 时 release；
-  // 分片目录保留，下次打开同一首会直接续传。本地流端点不可用时，改拿一个
-  // 不发布地址的 download 句柄，等整份缓存完成后再用本地文件播放。
-  final AudioStreamManager? _audioStreamManager;
-  AudioStreamSession? _activeStreamSession;
-  AudioStreamDownload? _activeStreamDownload;
-
-  // 当前播放曲目；引擎错误回退时用于重新取流 / 判断是否已经切歌。
-  Music? _activeRemoteMusic;
-
-  // 防止同一次引擎错误触发多轮回退（流任务 -> 整份缓存）。
-  bool _engineFallbackInFlight = false;
-
   // 长音频不预加载（会整份下载并抢带宽）；按曲目去重，避免每个位置 tick
   // 都打一遍日志。
   Music? _preloadSkippedFor;
@@ -126,16 +100,6 @@ class PlayerCoordinator {
   // 最近一次「播完暂停」生效时间 —— pause() 在 completed 状态下可能再次
   // 触发完成事件（media_kit 后端），用时间窗吞掉这类重复回调。
   DateTime? _sleepPauseAppliedAt;
-
-  // 漫游状态机：与 PlayMode 正交，由 profile_page 单独控制进入/退出
-  _RoamSession? _roamSession;
-  bool _roamFetchInFlight = false;
-
-  /// 漫游会话是否活跃（供漫游 UI 订阅，见 `isRoamingProvider`）。
-  ///
-  /// 漫游的启停不只来自漫游入口：被控端收到遥控指令、本机「跟随此设备」
-  /// 都会退出漫游，UI 必须能被动跟随，而不是靠调用方手动 setState。
-  final ValueNotifier<bool> roamingNotifier = ValueNotifier<bool>(false);
 
   /// 充电试看提示的世代号：每以试看流开始播放自增一次。
   ///
@@ -158,11 +122,25 @@ class PlayerCoordinator {
        _settingsManager = settingsManager,
        _playlistService = playlistService,
        _notificationService = notificationService,
-       _apiService = apiService,
-       _roamingService = roamingService,
-       // 命名参数不能是私有字段，无法写成 this._audioStreamManager。
-       // ignore: prefer_initializing_formals
-       _audioStreamManager = audioStreamManager {
+       _apiService = apiService {
+    _sourceLoader = PlaybackSourceLoader(
+      audioService: _audioService,
+      apiService: _apiService,
+      settingsManager: _settingsManager,
+      audioStreamManager: audioStreamManager,
+      isCurrentIntent: _isCurrentIntent,
+      currentIntent: () => _playIntentEpoch,
+      isActiveTrack: _isActiveTrack,
+      onActualQuality: _markActualQuality,
+    );
+    _roamController = RoamController(
+      playlistService: _playlistService,
+      roamingService: roamingService,
+      settingsManager: _settingsManager,
+      audioService: _audioService,
+      resetPlayback: _resetPlaybackForRoam,
+      playCurrentTrack: _playCurrentTrack,
+    );
     _setupEventHandlers();
   }
 
@@ -172,7 +150,7 @@ class PlayerCoordinator {
     _audioService.onPlaybackCompleted = _handlePlaybackCompleted;
     _audioService.onPositionChanged = _onPositionChanged;
     _audioService.onStateChanged = _onAudioStateChanged;
-    _audioService.onActiveSourceError = _handleActiveSourceError;
+    _audioService.onActiveSourceError = _sourceLoader.handleActiveSourceError;
 
     // 监听播放模式变化
     _audioService.playMode.addListener(_onPlayModeChanged);
@@ -438,8 +416,7 @@ class PlayerCoordinator {
     _clearPreloadState();
 
     // 旧流任务立刻停止占带宽；已完成分片保留，切回来直接续传。
-    _detachActiveStreamSession();
-    _activeRemoteMusic = null;
+    _sourceLoader.clearActiveSource();
 
     Music? music = _playlistService.currentMusic;
     if (music == null) {
@@ -469,28 +446,9 @@ class PlayerCoordinator {
       // 更新通知信息
       _notificationService.updateMediaInfo(detailedMusic);
 
-      // 解析播放源：在线音频统一走本地流任务；端点失败时改走整份缓存。
-      final source = await _resolvePlaybackSource(detailedMusic, intent);
-      if (source.cancelled) {
-        debugPrint('[PlayerCoordinator] 取流完成时已切歌，丢弃 ${detailedMusic.title}');
-        return;
-      }
-      if (!_isCurrentIntent(intent)) {
-        await source.releaseStream();
-        debugPrint('[PlayerCoordinator] 取流完成时已切歌，丢弃 ${detailedMusic.title}');
-        return;
-      }
-      if (source.path.isEmpty && !source.isDownload) {
-        throw Exception('Failed to get audio URL');
-      }
-
-      // 使用 DualAudioService 播放；流任务失败时回退同一任务的整份缓存。
-      final audio = await _playResolvedSource(source, detailedMusic, intent);
-      if (!_isCurrentIntent(intent)) {
-        _detachActiveStreamSession();
-        debugPrint('[PlayerCoordinator] 播放请求已被新切歌取代 ${detailedMusic.title}');
-        return;
-      }
+      // 解析并装载播放源；在线流装载失败时由装载器回退整份缓存。
+      final audio = await _sourceLoader.load(detailedMusic, intent: intent);
+      if (audio == null) return;
 
       // 播放已开始，后续记账不再阻塞完成事件 / 预加载。
       if (_pendingPlayIntent == intent) _pendingPlayIntent = null;
@@ -523,8 +481,7 @@ class PlayerCoordinator {
         return;
       }
       debugPrint('[PlayerCoordinator] Error playing current track: $e');
-      _detachActiveStreamSession();
-      _activeRemoteMusic = null;
+      _sourceLoader.clearActiveSource();
       // 播放器已经停掉，不会再有完成事件；别让「播完暂停」挂空。
       pauseAfterCurrentTrack.value = false;
       await _audioService.stop();
@@ -533,259 +490,6 @@ class PlayerCoordinator {
         _pendingPlayIntent = null;
       }
       if (_autoAdvanceEpoch == intent) _autoAdvanceEpoch = null;
-    }
-  }
-
-  /// 解析本次播放的源。
-  ///
-  /// 在线音频统一交给 [AudioStreamManager]：`resolveStream` 只取 URL 与长度，
-  /// `open` 建立分片目录并返回 loopback 地址。端点起不来 / 任务启动失败时
-  /// 不直连 CDN，改成同一个任务的整份缓存（见 [_materializeRemote]）。
-  Future<_PlaybackSource> _resolvePlaybackSource(
-    Music music,
-    int intent,
-  ) async {
-    final manager = _audioStreamManager;
-    if (manager != null && kAudioStreamPlaybackEnabled) {
-      final resolution = await _apiService.resolveStream(
-        music,
-        qualityId: _settingsManager.audioQuality,
-      );
-      if (!_isCurrentIntent(intent)) return const _PlaybackSource.cancelled();
-
-      if (resolution.isLocal) {
-        debugPrint('[PlayerCoordinator] 命中本地文件 ${resolution.path}');
-        return _PlaybackSource.local(resolution.path, resolution.qualityId);
-      }
-
-      if (resolution.isRemote) {
-        try {
-          final session = await manager.open(
-            music: music,
-            resolution: resolution,
-          );
-          if (!_isCurrentIntent(intent)) {
-            await session.release();
-            return const _PlaybackSource.cancelled();
-          }
-          _activeStreamSession = session;
-          _activeRemoteMusic = music;
-          debugPrint(
-            '[PlayerCoordinator] 使用本地流任务 ${session.key} '
-            '(${session.totalBytes} B)',
-          );
-          return _PlaybackSource.stream(
-            session.url,
-            resolution.qualityId,
-            resolution: resolution,
-            session: session,
-          );
-        } on Object catch (error) {
-          debugPrint('[PlayerCoordinator] 本地流端点不可用，改走整份缓存: $error');
-          return _PlaybackSource.download(resolution, resolution.qualityId);
-        }
-      }
-      debugPrint('[PlayerCoordinator] 没有可用在线流，回退整份下载');
-    }
-
-    // 本地流管理器不可用（编译开关关闭）：只能走旧的整份下载。
-    final audio = await _apiService.getAudioUrl(
-      music,
-      qualityId: _settingsManager.audioQuality,
-    );
-    return _PlaybackSource.local(audio.path, audio.qualityId);
-  }
-
-  /// 把解析结果交给播放器；流任务装载失败时改用整份缓存。
-  Future<({String path, String qualityId})> _playResolvedSource(
-    _PlaybackSource source,
-    Music music,
-    int intent,
-  ) async {
-    _activeRemoteMusic = source.isRemote ? music : null;
-
-    try {
-      if (source.isDownload) {
-        final path = await _materializeRemote(
-          music,
-          resolution: source.resolution!,
-          intent: intent,
-        );
-        if (path == null) {
-          throw StateError('音频整份缓存失败');
-        }
-        await _audioService.playActive(path);
-        return (path: path, qualityId: source.qualityId);
-      }
-
-      await _audioService.playActive(source.path);
-      return (path: source.path, qualityId: source.qualityId);
-    } on Object catch (error) {
-      debugPrint('[PlayerCoordinator] 播放源装载失败，尝试回退: $error');
-      if (!_isCurrentIntent(intent)) rethrow;
-      if (!source.isStream) rethrow;
-
-      // 流任务装载失败：释放 token / 下载，用同一份解析结果跑整份缓存。
-      _detachActiveStreamSession();
-      final path = await _materializeRemote(
-        music,
-        resolution: source.resolution!,
-        intent: intent,
-      );
-      if (path == null) rethrow;
-      if (!_isCurrentIntent(intent)) rethrow;
-
-      _activeRemoteMusic = music;
-      await _audioService.playActive(path);
-      debugPrint('[PlayerCoordinator] 已回退整份缓存 $path');
-      return (path: path, qualityId: source.qualityId);
-    }
-  }
-
-  /// 用 [AudioStreamManager] 把整首拉到完成，返回音乐缓存里的本地路径。
-  ///
-  /// 与在线播放共享同一个 task：断点、URL 刷新、Cookie 与预算规则完全一致。
-  /// 切歌时 [_detachActiveStreamSession] 会 release 这个句柄，下载随之中止。
-  Future<String?> _materializeRemote(
-    Music music, {
-    required AudioStreamResolution resolution,
-    required int intent,
-  }) async {
-    final manager = _audioStreamManager;
-    if (manager == null || !kAudioStreamPlaybackEnabled) return null;
-
-    AudioStreamDownload? download;
-    try {
-      download = await manager.acquireDownload(
-        music: music,
-        resolution: resolution,
-      );
-      if (!_isCurrentIntent(intent) || !_isActiveTrack(music)) {
-        await download.release();
-        return null;
-      }
-      _activeStreamDownload = download;
-      final path = await download.materialize();
-      if (path == null) {
-        debugPrint('[PlayerCoordinator] 整份缓存没有产出本地文件 ${music.title}');
-      }
-      return path;
-    } on Object catch (error) {
-      debugPrint('[PlayerCoordinator] 整份缓存失败 ${music.title}: $error');
-      return null;
-    } finally {
-      if (download != null) {
-        if (identical(_activeStreamDownload, download)) {
-          _activeStreamDownload = null;
-        }
-        await download.release();
-      }
-    }
-  }
-
-  /// 主动丢弃当前流 session / 整份缓存（切歌 / 停止 / 装载失败）。分片保留。
-  void _detachActiveStreamSession() {
-    final download = _activeStreamDownload;
-    _activeStreamDownload = null;
-    if (download != null) {
-      unawaited(download.release());
-      debugPrint('[PlayerCoordinator] 释放整份缓存任务 ${download.key}');
-    }
-
-    final session = _activeStreamSession;
-    if (session == null) return;
-    _activeStreamSession = null;
-    unawaited(session.release());
-    debugPrint('[PlayerCoordinator] 释放本地流任务 ${session.key}');
-  }
-
-  Future<void> _releaseActiveStreamSession() async {
-    final download = _activeStreamDownload;
-    _activeStreamDownload = null;
-    if (download != null) {
-      debugPrint('[PlayerCoordinator] 释放整份缓存任务 ${download.key}');
-      await download.release();
-    }
-
-    final session = _activeStreamSession;
-    _activeStreamSession = null;
-    if (session != null) {
-      debugPrint('[PlayerCoordinator] 释放本地流任务 ${session.key}');
-      await session.release();
-    }
-  }
-
-  /// 活跃流在 mpv 里装载失败：释放后改走同一任务的整份缓存。
-  void _handleActiveSourceError(String source) {
-    if (_engineFallbackInFlight) return;
-    final music = _activeRemoteMusic;
-    if (music == null || !_isActiveTrack(music)) return;
-
-    final stream = _activeStreamSession;
-    if (stream == null || source != stream.url) return;
-
-    _engineFallbackInFlight = true;
-    unawaited(_recoverActiveRemote(music, failedStream: stream));
-  }
-
-  Future<void> _recoverActiveRemote(
-    Music music, {
-    required AudioStreamSession failedStream,
-  }) async {
-    final intent = _playIntentEpoch;
-    // 引擎报错后 active 的实时 position 可能已经被复位到 0；取最近一次
-    // 200ms ticker 的值兜底，回退后尽量回到原来的位置。
-    final livePosition = _audioService.currentPosition;
-    final tickedPosition = _audioService.position.value;
-    final position = livePosition > tickedPosition
-        ? livePosition
-        : tickedPosition;
-    try {
-      if (identical(_activeStreamSession, failedStream)) {
-        _activeStreamSession = null;
-      }
-      await failedStream.release();
-      if (!_isCurrentIntent(intent) || !_isActiveTrack(music)) return;
-
-      // 不再重新取 direct URL：用失败会话的解析结果跑整份缓存。
-      final path = await _materializeRemote(
-        music,
-        resolution: failedStream.resolution,
-        intent: intent,
-      );
-      if (!_isCurrentIntent(intent) || !_isActiveTrack(music)) return;
-      if (path == null) return;
-
-      _activeRemoteMusic = music;
-      await _audioService.playActive(path);
-      _markActualQuality(failedStream.qualityId);
-      debugPrint('[PlayerCoordinator] 流任务失败，已回退整份缓存 $path');
-      await _seekAfterReload(position, intent);
-    } on Object catch (error) {
-      debugPrint('[PlayerCoordinator] 活跃流回退失败: $error');
-    } finally {
-      _engineFallbackInFlight = false;
-    }
-  }
-
-  /// 回退装载后回到原位置。mpv 对加载中的 seek 会报错，先等它真正就绪。
-  Future<void> _seekAfterReload(Duration position, int intent) async {
-    if (position <= const Duration(seconds: 1)) return;
-    for (var i = 0; i < 80; i++) {
-      if (!_isCurrentIntent(intent)) return;
-      final state = _audioService.playerState.value;
-      if ((state is PlayerPlaying || state is PlayerPaused) &&
-          _audioService.currentDuration > Duration.zero) {
-        break;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
-    if (!_isCurrentIntent(intent)) return;
-    try {
-      await _audioService.seek(position);
-      debugPrint('[PlayerCoordinator] 回退后已 seek 到 $position');
-    } on Object catch (error) {
-      debugPrint('[PlayerCoordinator] 回退后 seek 失败: $error');
     }
   }
 
@@ -856,8 +560,7 @@ class PlayerCoordinator {
     // 先卸载播放器再取消流任务：反过来的话，loopback body 被掐断可能先触发
     // mpv 的 EOF/完成事件，把「用户停止」误当成自然播完而自动切下一首。
     await _audioService.stop();
-    _detachActiveStreamSession();
-    _activeRemoteMusic = null;
+    _sourceLoader.clearActiveSource();
     _notificationService.stop();
     _clearPreloadState();
   }
@@ -871,7 +574,7 @@ class PlayerCoordinator {
   ///
   /// 漫游期间固定为 [PlayMode.sequential]，直接忽略切换请求。
   void togglePlayMode() {
-    if (_roamSession != null) return;
+    if (_roamController.isRoaming) return;
     _audioService.togglePlayMode();
   }
 
@@ -880,7 +583,7 @@ class PlayerCoordinator {
   /// 仅接受 [PlayMode] 中的值；漫游期间只允许顺序播放，忽略所有切换请求。
   /// 漫游模式本身由 [startRoam]/[stopRoam] 控制，不通过 [setPlayMode] 进入或退出。
   void setPlayMode(PlayMode mode) {
-    if (_roamSession != null) return;
+    if (_roamController.isRoaming) return;
     _audioService.setPlayMode(mode);
   }
 
@@ -1036,8 +739,7 @@ class PlayerCoordinator {
     // 同 stop()：先卸载播放器，再取消流任务，避免 body 中断被误判为播完。
     await _playlistService.clearPlaylist();
     await _audioService.stop();
-    _detachActiveStreamSession();
-    _activeRemoteMusic = null;
+    _sourceLoader.clearActiveSource();
     _clearPreloadState();
   }
 
@@ -1493,8 +1195,7 @@ class PlayerCoordinator {
       // 长音频走本地流任务起播；预加载会把整份文件下载进临时缓存，既慢又
       // 抢当前曲目的带宽。自然播完后仍会经由完成回调切到下一首（standby
       // 流任务留给后续阶段）。
-      if (_audioStreamManager != null &&
-          kAudioStreamPlaybackEnabled &&
+      if (_sourceLoader.streamPlaybackEnabled &&
           isLongAudioDuration(nextMusic.duration)) {
         if (_preloadSkippedFor == null ||
             !_sameTrack(_preloadSkippedFor!, nextMusic)) {
@@ -1853,107 +1554,30 @@ class PlayerCoordinator {
 
   // ============ Roam 相关方法 ============
 
-  /// 进入漫游模式：以 [playlistId] 歌单为种子，清空当前队列后从首曲开始播放，
-  /// 后续按 [_checkRoamRefill] 懒加载相关歌曲。
-  ///
-  /// 行为：
-  /// - 清空当前播放列表（接受丢失当前进度，符合 网易云/Spotify RF 的 UX）
-  /// - 加载歌单所有歌曲（系统 favorites / 用户自建歌单）
-  /// - 从 currentIndex = 0 开始播放
-  /// - 创建 [_RoamSession] 激活懒加载，并把播放模式固定为顺序播放
-  ///
-  /// 空歌单保护：歌单为空时直接 return，不创建 session、不抛错。
-  Future<void> startRoam(String playlistId, RoamStyle style) async {
-    // 先停掉当前播放（防 crossfade 残留状态污染新队列）
+  /// 进入漫游前的播放清理：作废在途请求、停播、清预载并清空队列。
+  Future<void> _resetPlaybackForRoam() async {
     _cancelPendingPlayIntent();
     await _audioService.stop();
     _clearPreloadState();
     await clearPlaylist();
-
-    // 加载种子歌曲
-    final List<Music> seeds;
-    if (playlistId == 'favorites') {
-      seeds = await _playlistService.getSystemPlaylistSongs('favorites');
-    } else {
-      seeds = await _playlistService.loadPlaylistSongs(playlistId);
-    }
-    if (seeds.isEmpty) {
-      debugPrint('[PlayerCoordinator] startRoam: empty playlist $playlistId');
-      return;
-    }
-
-    await _playlistService.addAllToPlaylist(seeds);
-    _playlistService.setCurrentIndex(0);
-
-    _setRoamSession(
-      _RoamSession(
-        style: style,
-        refillThreshold: _settingsManager.roamRefillThreshold,
-        seeds: seeds,
-      ),
-    );
-
-    await _playCurrentTrack();
-    debugPrint(
-      '[PlayerCoordinator] roam started from $playlistId, style=$style',
-    );
   }
+
+  /// 进入漫游模式：以 [playlistId] 歌单为种子，清空当前队列后从首曲开始播放，
+  /// 后续按漫游会话懒加载相关歌曲。
+  Future<void> startRoam(String playlistId, RoamStyle style) =>
+      _roamController.start(playlistId, style);
 
   /// 应用漫游播放列表（供 onboarding 完成步骤使用）。
   ///
-  /// 与 [startRoam] 的区别：
-  /// - 不再从歌单加载种子，调用方已准备好完整播放列表 [songs]（种子 + 推荐 shuffle 后）。
-  /// - 显式传入用户挑选的 [seeds]（数量 = 1 或 3），用于续杯时的多种子拉取。
+  /// 清空当前播放后从 [songs] 首曲起播，并以 [seeds] 作为续杯种子建立漫游会话。
   Future<void> applyRoamPlaylist({
     required List<Music> songs,
     required RoamStyle style,
     required List<Music> seeds,
-  }) async {
-    // 先停掉当前播放（防 crossfade 残留状态污染新队列）
-    _cancelPendingPlayIntent();
-    await _audioService.stop();
-    _clearPreloadState();
-    await clearPlaylist();
-
-    if (songs.isEmpty) {
-      debugPrint('[PlayerCoordinator] applyRoamPlaylist: empty songs');
-      return;
-    }
-
-    await _playlistService.addAllToPlaylist(songs);
-    _playlistService.setCurrentIndex(0);
-
-    _setRoamSession(
-      _RoamSession(
-        style: style,
-        refillThreshold: _settingsManager.roamRefillThreshold,
-        seeds: seeds,
-      ),
-    );
-
-    await _playCurrentTrack();
-    debugPrint(
-      '[PlayerCoordinator] roam applied: ${songs.length} songs, ${seeds.length} seeds, style=$style',
-    );
-  }
+  }) => _roamController.applyPlaylist(songs: songs, style: style, seeds: seeds);
 
   /// 退出漫游模式：停用 session，播放模式切回顺序播放，队列保留。
-  void stopRoam() {
-    if (_roamSession == null) return;
-    _setRoamSession(null);
-    debugPrint('[PlayerCoordinator] roam stopped');
-  }
-
-  /// 统一的漫游会话写入点：切换会话并同步 [roamingNotifier]。
-  ///
-  /// 所有漫游会话变更都必须走这里，否则漫游 UI 会与实际状态脱节。
-  /// 进入与退出都强制回到 [PlayMode.sequential]。
-  void _setRoamSession(_RoamSession? session) {
-    if (identical(_roamSession, session)) return;
-    _roamSession = session;
-    roamingNotifier.value = session != null;
-    _audioService.setPlayMode(PlayMode.sequential);
-  }
+  void stopRoam() => _roamController.stop();
 
   /// 采用远端对端推送的队列到本机播放（同步面板的「跟随此设备」）。
   ///
@@ -1980,78 +1604,6 @@ class PlayerCoordinator {
     debugPrint(
       '[PlayerCoordinator] adopted remote playlist: ${songs.length} songs, index=$index',
     );
-  }
-
-  /// 检查队列余量，触发 roam 懒加载。
-  ///
-  /// 由 [_onCurrentIndexChanged] 在每次曲目切换时调用。
-  /// 也可在 startRoam 后立即调一次（用户切换歌单后立刻预填）。
-  void _checkRoamRefill() {
-    final session = _roamSession;
-    if (session == null || _roamFetchInFlight) return;
-    final idx = _playlistService.currentIndexSync;
-    if (idx == null) return;
-
-    final playlist = _playlistService.currentPlaylist.value;
-    final remaining = playlist.length - idx - 1;
-    if (remaining < session.refillThreshold) {
-      _triggerRoamFetch();
-    }
-  }
-
-  /// 拉一批候选歌曲并追加到当前队列。
-  ///
-  /// 多种子 refill：
-  /// - 主种子 = 当前播放的歌曲
-  /// - 副种子 = 从 session.seeds 中随机抽 1 颗（避免与当前曲重复）
-  /// - 两个种子并发 fetchBatch(size: 2) → 合并 → shuffle → take 4
-  /// - `_roamFetchInFlight` 防重入
-  /// - 失败 / 0 候选：debugPrint 留痕，下次 currentIndex 变化再用新 seed 重试
-  Future<void> _triggerRoamFetch() async {
-    final session = _roamSession;
-    final current = _playlistService.currentMusic;
-    if (session == null || current == null) return;
-
-    // 副种子：从 session.seeds 中随机抽 1 颗（剔除与 currentMusic 同一首的）
-    final pool = session.seeds.where((s) => !s.sameTrackAs(current)).toList();
-    final companion = pool.isNotEmpty
-        ? pool[_random.nextInt(pool.length)]
-        : null;
-    final seeds = companion != null && !companion.sameTrackAs(current)
-        ? [current, companion]
-        : [current];
-
-    _roamFetchInFlight = true;
-    try {
-      final futures = seeds.map(
-        (s) =>
-            _roamingService.fetchBatch(seed: s, style: session.style, size: 2),
-      );
-      final batches = await Future.wait(futures);
-      final merged = batches.expand((l) => l).toList()..shuffle(_random);
-      final unique = _dedupByIdCid(merged).take(4).toList();
-      if (unique.isNotEmpty) {
-        await _playlistService.addAllToPlaylist(unique);
-        debugPrint(
-          '[PlayerCoordinator] roam refilled +${unique.length} (seeds=${seeds.length}, style=${session.style.name})',
-        );
-      } else {
-        debugPrint('[PlayerCoordinator] roam refill: 0 candidates');
-      }
-    } catch (e) {
-      debugPrint('[PlayerCoordinator] roam refill failed: $e');
-    } finally {
-      _roamFetchInFlight = false;
-    }
-  }
-
-  /// 按 (bvid, cid) 去重；空 cid 视为通配。
-  List<Music> _dedupByIdCid(List<Music> list) {
-    final out = <Music>[];
-    for (final m in list) {
-      if (!out.any((e) => _sameTrack(e, m))) out.add(m);
-    }
-    return out;
   }
 
   /// 音频状态变化处理
@@ -2088,7 +1640,7 @@ class PlayerCoordinator {
   void _onCurrentIndexChanged() {
     _updateNotificationControls();
     // 每次曲目切换都检查队列余量，触发 roam refill（如果激活）
-    _checkRoamRefill();
+    _roamController.checkRefill();
   }
 
   /// 更新通知控制按钮
@@ -2130,19 +1682,22 @@ class PlayerCoordinator {
   /// 获取当前播放模式
   ValueListenable<PlayMode> get playMode => _audioService.playMode;
 
+  /// 漫游会话是否活跃（供 UI 订阅）。
+  ValueNotifier<bool> get roamingNotifier => _roamController.roamingNotifier;
+
   /// 当前是否处于漫游模式。
-  bool get isRoaming => _roamSession != null;
+  bool get isRoaming => _roamController.isRoaming;
 
   /// 当前漫游会话的风格档位。
-  RoamStyle? get roamStyle => _roamSession?.style;
+  RoamStyle? get roamStyle => _roamController.style;
 
   /// 当前漫游会话的续杯阈值（仅当 [isRoaming] 为 true 时有意义）。
-  int? get roamRefillThreshold => _roamSession?.refillThreshold;
+  int? get roamRefillThreshold => _roamController.refillThreshold;
 
   /// 当前漫游会话的用户挑选种子（1 颗 lowData / 3 颗 normal）。
   ///
   /// 仅当 [isRoaming] 为 true 时有意义。用于续杯的多种子拉取。
-  List<Music> get roamSeeds => _roamSession?.seeds ?? const [];
+  List<Music> get roamSeeds => _roamController.seeds;
 
   /// 获取当前播放的音乐
   Music? get currentMusic => _playlistService.currentMusic;
@@ -2198,71 +1753,13 @@ class PlayerCoordinator {
     _cancelDebouncedSwitch();
     _countdownTimer?.cancel();
     pauseAfterCurrentTrack.dispose();
-    roamingNotifier.dispose();
+    _roamController.dispose();
     chargePreviewNotice.dispose();
     // 释放 AutoMix 片段文件并收起第三播放器（best effort）。
     _clearPreloadState();
     _audioService.onActiveSourceError = null;
-    _activeRemoteMusic = null;
-    await _releaseActiveStreamSession();
+    await _sourceLoader.dispose();
     await _audioService.dispose();
     await _playlistService.dispose();
-  }
-}
-
-enum _PlaybackSourceKind { local, stream, download, cancelled }
-
-/// `_playCurrentTrack` 解析出的本次播放源。
-///
-/// 在线源只分两种：已经发布成本地 HTTP 的流任务，和流端点不可用时直接跑
-/// 整份缓存的下载句柄。两者都不把 CDN URL 交给 mpv。
-final class _PlaybackSource {
-  const _PlaybackSource.local(this.path, this.qualityId)
-    : kind = _PlaybackSourceKind.local,
-      resolution = null,
-      session = null;
-
-  const _PlaybackSource.stream(
-    this.path,
-    this.qualityId, {
-    required this.resolution,
-    required this.session,
-  }) : kind = _PlaybackSourceKind.stream;
-
-  const _PlaybackSource.download(this.resolution, this.qualityId)
-    : kind = _PlaybackSourceKind.download,
-      path = '',
-      session = null;
-
-  const _PlaybackSource.cancelled()
-    : kind = _PlaybackSourceKind.cancelled,
-      path = '',
-      qualityId = '',
-      resolution = null,
-      session = null;
-
-  /// 本地路径或 loopback URL；整份缓存时为空。
-  final String path;
-
-  final String qualityId;
-
-  final _PlaybackSourceKind kind;
-
-  /// 在线源的解析结果；本地源为空。流失败后用它重跑整份缓存。
-  final AudioStreamResolution? resolution;
-
-  /// 流任务会话；本地 / 整份缓存为空。
-  final AudioStreamSession? session;
-
-  bool get cancelled => kind == _PlaybackSourceKind.cancelled;
-
-  bool get isStream => kind == _PlaybackSourceKind.stream;
-
-  bool get isDownload => kind == _PlaybackSourceKind.download;
-
-  bool get isRemote => isStream || isDownload;
-
-  Future<void> releaseStream() async {
-    await session?.release();
   }
 }

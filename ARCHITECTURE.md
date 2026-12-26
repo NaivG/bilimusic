@@ -90,18 +90,22 @@ Vela、Chrome 扩展、KaiOS 与 Flutter 端**不共享代码、不共享包管�
 ```text
 UI / Riverpod Provider
         ↓
-PlayerCoordinator  ←── RoamingService
-        ├── ApiService.resolveStream ──> BiliClient（playurl）
-        └── AudioStreamManager（AudioStreamTask + LocalAudioServer）
-                    ↓ loopback HTTP 或音乐缓存文件
-             DualAudioService  ←── NotificationService / PiP / LAN Sync
-                    ↓
-                  mpv
+PlayerCoordinator  ←── RoamController ←── RoamingService
+        │
+        └── PlaybackSourceLoader
+                ├── ApiService.resolveStream ──> BiliClient（playurl）
+                └── AudioStreamManager（AudioStreamTask + LocalAudioServer）
+                            ↓ loopback HTTP 或音乐缓存文件
+                     DualAudioService  ←── NotificationService / PiP / LAN Sync
+                            ↓
+                          mpv
 ```
 
 各层的职责边界：
 
-- **PlayerCoordinator**（`features/player/logic/player_coordinator.dart`）：播放行为的唯一入口——播放 / 暂停 / 切歌 / 跳转、队列推进，以及与歌单、历史、漫游的联动。UI 只发命令，不直接碰播放器。
+- **PlayerCoordinator**（`features/player/logic/player_coordinator.dart`）：播放行为的唯一入口——播放 / 暂停 / 切歌 / 跳转、队列推进，以及与歌单、历史的联动。UI 只发命令，不直接碰播放器。
+- **PlaybackSourceLoader**（`features/player/logic/playback_source_loader.dart`）：播放源解析、装载与失败回退。在线流交由 `AudioStreamManager`，端点 / 装载 / 引擎失败时降级到同一任务的整份缓存，并持有活跃流任务生命周期。
+- **RoamController**（`features/roam/logic/roam_controller.dart`）：漫游会话启停、播放模式锁定、懒加载续杯与 `roamingNotifier` 广播。
 - **AudioStreamManager**（`core/audio/stream/`）：在线音频的唯一取流入口（短音频与长音频一致）。`resolveStream` 只拿 URL / 长度；`AudioStreamTask` 按 512 KiB 分片拉取、覆盖位图续传，`LocalAudioServer` 把已落盘字节暴露成 loopback HTTP 给 mpv。本地端点起不来 / mpv 打不开 loopback 时，`acquireDownload` 复用同一 task 整份缓存，转正成音乐缓存文件后播放。媒体请求统一带 UA / Referer / 全量 Cookie（CDN 回源时会校验）。
 - **DualAudioService**（`features/player/logic/dual_audio_service.dart`）：A/B 双播放器 + equal-power 曲线交叉淡入淡出；音效链（均衡器、压缩器、交叉回馈、回声、立体声增强）与音频输出挂在这一层，播放状态通过 `ValueNotifier` 向上广播。它只接受本地路径或 loopback URL，不直连 CDN。
 - **ApiService**（`core/network/api_service.dart`）：B 站接口语义层——取流、搜索、收藏夹、多 P、推荐等，把接口响应整理成 `domain/` 模型。`getAudioUrl` 只保留给管理器不可用、充电试看和短音频显式离线下载。

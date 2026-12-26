@@ -16,7 +16,7 @@ import 'package:bilimusic/features/taste/services/taste_profile_service.dart';
 
 /// 漫游服务：根据 seed 歌拉相关音乐、按 simhash 排序、按 RoamStyle 挑选。
 ///
-/// 由 PlayerCoordinator 在 `currentIndex` 接近队列末尾时调用。
+/// 由 `RoamController` 在 `currentIndex` 接近队列末尾时调用。
 /// 返回的 Music 列表会被 `addAllToPlaylist` 自动按 (bvid, cid) 去重。
 ///
 /// 画像融合：[tasteService] 可用时，排序按 `blendRoamScore` 融合
