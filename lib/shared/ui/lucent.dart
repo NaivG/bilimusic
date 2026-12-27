@@ -11,7 +11,7 @@
 /// - 状态：`status/`（BmSkeleton / BmEmptyState）
 /// - Stage 原语：`stage/`（BmStageBackdrop）
 /// - 控件原语：`controls/`（BmIconButton / BmField / BmSwitch / BmChip）
-/// - 预览页：`gallery/bm_gallery_page.dart`（设置 → 关于应用 长按进入）
+/// - 预览页：`gallery/bm_gallery_page.dart`（关于页长按应用图标进入）
 library;
 
 export 'cards/bm_media_card.dart';

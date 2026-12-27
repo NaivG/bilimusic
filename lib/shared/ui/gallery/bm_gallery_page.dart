@@ -13,7 +13,7 @@ import 'package:bilimusic/shared/ui/tokens/bm_typography.dart';
 ///
 /// 组合只在本地 State 里切换，内部用 [Theme] 重新注入 [BmTokens] /
 /// [BmColors] / `BmTypography`，不读写全局设置，也不依赖 Riverpod。
-/// 入口是设置 → 关于应用的长按。
+/// 入口是关于页长按应用图标。
 class BmGalleryPage extends StatefulWidget {
   const BmGalleryPage({super.key});
 

@@ -28,6 +28,10 @@ enum ShellPage {
   lanSync,
   tasteProfile,
   titleFilterRules,
+  about,
+  license,
+  openSourceLibraries,
+  openSourceLicense,
 }
 
 /// 页面栈中的一帧：页面 + 该帧自己的导航参数。

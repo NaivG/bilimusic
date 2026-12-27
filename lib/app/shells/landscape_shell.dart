@@ -13,6 +13,7 @@ import 'package:bilimusic/app/shells/shell_widgets.dart';
 import 'package:bilimusic/features/home/home_content.dart';
 import 'package:bilimusic/features/search/search_providers.dart';
 import 'package:bilimusic/features/search/ui/search_suggest_panel.dart';
+import 'package:bilimusic/features/settings/logic/open_source_libraries.dart';
 import 'package:bilimusic/shared/ui/menu/bm_menu_surface.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
@@ -425,6 +426,11 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
       ShellPage.lanSync => '局域网同步',
       ShellPage.tasteProfile => '品味画像',
       ShellPage.titleFilterRules => '标题过滤规则',
+      ShellPage.about => '关于',
+      ShellPage.license => '许可证',
+      ShellPage.openSourceLibraries => '开源库',
+      ShellPage.openSourceLicense =>
+        (entry.args['library'] as OpenSourceLibrary?)?.name ?? '开源许可',
     };
   }
 

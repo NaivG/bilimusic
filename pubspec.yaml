@@ -212,6 +212,8 @@ flutter:
     - assets/ic_launcher.png
     - assets/tray_icon.ico
     - assets/version.json
+    - assets/contributors/
+    - assets/licenses/agpl-3.0.txt
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
