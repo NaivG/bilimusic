@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_lyric/flutter_lyric.dart';
+import 'package:path/path.dart' as p;
 
 import 'package:lyrics_now/lyrics_now.dart';
 
@@ -19,6 +20,8 @@ class LyricsPayload {
     required this.document,
     this.offsetMs = 0,
     this.songKey = '',
+    this.name = autoLyricCachedName,
+    this.kind = LyricKind.auto,
   });
 
   /// 当前选中的歌词来源 id，与 [LyricSource.id] 对应。
@@ -27,7 +30,10 @@ class LyricsPayload {
   /// 已转成 flutter_lyric [LyricDocument] 的歌词主体,带 ts / roma 翻译。
   final LyricDocument document;
 
-  /// 歌词偏移,毫秒。
+  /// 用户校准的歌词偏移,毫秒（正数 = 歌词提前）。
+  ///
+  /// 生效偏移已经写进 [document] 的 `offset`，各渲染端统一读文档偏移；
+  /// 这里只保留校准量、用于展示与再次调整。
   final int offsetMs;
 
   /// 所属曲目键（[LyricsService.songKeyOf]）。
@@ -36,17 +42,57 @@ class LyricsPayload {
   /// `AsyncValue.value` 返回的是上一首的旧载荷，没有这个戳就会串歌。
   /// 旧版本磁盘缓存没有该字段，读取时由服务按读取目标补戳。
   final String songKey;
+
+  /// 歌词显示名称。
+  ///
+  /// 自动搜索预选的缓存歌词固定为「本地缓存」；手选候选保留候选原名；
+  /// 上传或调过偏移的歌词为「自定义 - {name}」。
+  final String name;
+
+  /// 歌词归属（auto / custom）。
+  final LyricKind kind;
+
+  bool get isAuto => kind == LyricKind.auto;
+  bool get isCustom => kind == LyricKind.custom;
+
+  LyricsPayload copyWith({
+    String? sourceId,
+    LyricDocument? document,
+    int? offsetMs,
+    String? songKey,
+    String? name,
+    LyricKind? kind,
+  }) {
+    return LyricsPayload(
+      sourceId: sourceId ?? this.sourceId,
+      document: document ?? this.document,
+      offsetMs: offsetMs ?? this.offsetMs,
+      songKey: songKey ?? this.songKey,
+      name: name ?? this.name,
+      kind: kind ?? this.kind,
+    );
+  }
 }
 
-/// 一次完整搜索的结果:候选来源 + 自动挑出的最优载荷。
+/// 一次完整搜索的结果:候选来源 + 自动挑出的最优载荷 + 自定义载荷。
 class LyricsResult {
-  const LyricsResult({this.sources = const [], this.autoPayload});
+  const LyricsResult({
+    this.sources = const [],
+    this.autoPayload,
+    this.customPayload,
+  });
 
-  /// 完整可选源列表,首项恒为 `local`。
+  /// 完整可选源列表,首项恒为 `local`；存在自定义歌词时会带 custom 项。
   final List<LyricSource> sources;
 
   /// 自动选择的"最佳"歌词(逐字 > 行级 > null)。
   final LyricsPayload? autoPayload;
+
+  /// 上传或调整过偏移后保留下来的自定义歌词。
+  final LyricsPayload? customPayload;
+
+  /// 当前默认应展示的歌词：自定义优先，其次自动预选。
+  LyricsPayload? get selectedPayload => customPayload ?? autoPayload;
 }
 
 /// 歌词服务。
@@ -76,6 +122,16 @@ class LyricsService extends ChangeNotifier {
   // 内存层缓存 (避免每次都读盘)
   final Map<String, LyricsPayload> _payloadMem = {};
   final Map<String, List<LyricSource>> _sourcesMem = {};
+
+  /// 自定义歌词（custom）：按 songKey 保存，独立于普通 auto 缓存落盘，
+  /// 清空 auto 缓存时必须原样保留。
+  final Map<String, LyricsPayload> _customMem = {};
+  bool _customLoaded = false;
+  Future<void>? _customLoading;
+
+  /// 当前会话里清过 auto 歌词的曲目：即使缓存后端不支持 removeFile，
+  /// 也绝不再把旧 auto 载荷从盘上读回来。
+  final Set<String> _clearedAutoSongs = {};
 
   /// 每首曲目的候选表：`songKey → (sourceId → SongInfo)`。
   ///
@@ -142,21 +198,86 @@ class LyricsService extends ChangeNotifier {
     final key = songKeyOf(music);
     if (key == _prefetchKey) return;
     _prefetchKey = key;
+    // 重新开始播放这首歌时允许再次自动搜索（用户清过当前歌曲 auto 的
+    // 抑制标记只在本次播放 / 当前会话页内生效）。
+    _clearedAutoSongs.remove(key);
     // fire-and-forget:错误被内部吞掉,不会影响 UI
     unawaited(prefetch(music));
   }
 
   // ==================== 公开 API ====================
 
-  /// 同步返回当前已知的来源列表 (缓存 miss 时为空)。
-  List<LyricSource> sourcesFor(Music music) {
-    return _sourcesMem[songKeyOf(music)] ?? const <LyricSource>[];
+  /// 自动搜索使用的默认关键词（去掉 B 站标题噪音后的主关键字）。
+  ///
+  /// 弹层里的「搜索名称」以它为初始值；用户在弹层里改成别的词只影响那次
+  /// 手动搜索，不覆盖这个默认值。
+  String defaultSearchKeyword(Music music) => _primarySearchKeyword(music);
+
+  /// 把自定义歌词来源动态插进来源列表（紧跟 local 之后）。
+  List<LyricSource> _sourcesWithCustom(String songKey, List<LyricSource> base) {
+    final custom = _customMem[songKey];
+    if (custom == null) return base;
+    final out = base.where((s) => s.id != customLyricSourceId).toList();
+    final insertAt = out.isNotEmpty && out.first.id == localLyricSourceId
+        ? 1
+        : 0;
+    out.insert(
+      insertAt,
+      LyricSource(
+        id: customLyricSourceId,
+        name: custom.name,
+        kind: LyricKind.custom,
+      ),
+    );
+    return out;
   }
 
+  LyricsResult _resultFor(
+    String songKey, {
+    required LyricsPayload? autoPayload,
+  }) {
+    final base =
+        _sourcesMem[songKey] ??
+        const [LyricSource(id: localLyricSourceId, name: '')];
+    return LyricsResult(
+      sources: _sourcesWithCustom(songKey, base),
+      autoPayload: autoPayload,
+      customPayload: _customMem[songKey],
+    );
+  }
+
+  /// 同步返回当前已知的来源列表 (缓存 miss 时为空)。
+  List<LyricSource> sourcesFor(Music music) {
+    final songKey = songKeyOf(music);
+    final base = _sourcesMem[songKey] ?? const <LyricSource>[];
+    return _sourcesWithCustom(songKey, base);
+  }
+
+  /// 当前歌曲是否已有自定义歌词（上传 / 调过偏移）。
+  bool hasCustomLyrics(Music music) => _customMem.containsKey(songKeyOf(music));
+
+  /// 当前歌曲是否还有自动歌词载荷 / 候选缓存。
+  bool hasAutoLyrics(Music music) {
+    final songKey = songKeyOf(music);
+    if (_payloadMem.containsKey(songKey)) return true;
+    if (_payloadMem.keys.any((key) => key.startsWith('$songKey::'))) {
+      return true;
+    }
+    return _sourcesMem[songKey]?.any(
+          (source) => source.id != localLyricSourceId,
+        ) ??
+        false;
+  }
+
+  /// 同步读取已加载的自定义歌词载荷。
+  LyricsPayload? customPayloadFor(Music music) => _customMem[songKeyOf(music)];
+
   /// 异步获取 (或返回缓存) 当前歌曲的主歌词载荷。
+  ///
+  /// 自定义歌词优先于自动预选：上传或调过偏移的歌词不会被自动搜索覆盖。
   Future<LyricsPayload?> lyricsFor(Music music) async {
     final result = await prefetch(music);
-    return result?.autoPayload;
+    return result?.selectedPayload;
   }
 
   /// 切换歌词来源 —— 已缓存直接返回;未缓存通过 [LyricFinder.fetchLyrics]
@@ -168,18 +289,54 @@ class LyricsService extends ChangeNotifier {
     if (sourceId == localLyricSourceId) return null;
 
     final songKey = songKeyOf(music);
+    if (sourceId == customLyricSourceId) {
+      await _ensureCustomLoaded();
+      return _customMem[songKey];
+    }
+
     final inflightKey = '$songKey::$sourceId';
     final pending = _inFlightSource[inflightKey];
     if (pending != null) return pending;
 
-    // 命中内存缓存的 payload
+    // 命中内存缓存的 payload。手动选中的候选保留候选原名、仍属 auto。
     final mem = _payloadMem[inflightKey];
-    if (mem != null) return mem;
+    if (mem != null) {
+      return _normalizeAutoCandidatePayload(mem, songKey, sourceId);
+    }
 
     return _inFlightSource.putIfAbsent(
       inflightKey,
       () => _fetchSourceTask(sourceId, music, songKey, inflightKey),
     );
+  }
+
+  /// 用户手动从候选列表里预选歌词时，载荷仍标记为 auto，但名称保留候选原名。
+  LyricsPayload _normalizeAutoCandidatePayload(
+    LyricsPayload payload,
+    String songKey,
+    String sourceId,
+  ) {
+    final name = _candidateDisplayName(songKey, sourceId) ?? payload.name;
+    return payload.copyWith(
+      sourceId: sourceId,
+      songKey: songKey,
+      name: name,
+      kind: LyricKind.auto,
+    );
+  }
+
+  String? _candidateDisplayName(String songKey, String sourceId) {
+    final sources = _sourcesMem[songKey];
+    if (sources != null) {
+      for (final source in sources) {
+        if (source.id == sourceId) return source.name;
+      }
+    }
+    final song = _candidatesOf(songKey)[sourceId];
+    if (song != null) {
+      return '${song.source.label} - ${song.artistTitle()}';
+    }
+    return null;
   }
 
   Future<LyricsPayload?> _fetchSourceTask(
@@ -189,11 +346,19 @@ class LyricsService extends ChangeNotifier {
     String inflightKey,
   ) async {
     try {
+      await _ensureCustomLoaded();
+      final candidateName = _candidateDisplayName(songKey, sourceId);
+
       // 命中磁盘缓存的 payload
       final cached = await _readPayloadCacheFile(music, sourceId);
       if (cached != null) {
-        _payloadMem[inflightKey] = cached;
-        return cached;
+        final normalized = _normalizeAutoCandidatePayload(
+          cached,
+          songKey,
+          sourceId,
+        );
+        _payloadMem[inflightKey] = normalized;
+        return normalized;
       }
 
       var song = _candidatesOf(songKey)[sourceId];
@@ -211,6 +376,11 @@ class LyricsService extends ChangeNotifier {
         lyrics,
         sourceId: sourceId,
         songKey: songKey,
+        name:
+            candidateName ??
+            _candidateDisplayName(songKey, sourceId) ??
+            autoLyricCachedName,
+        kind: LyricKind.auto,
       );
       _payloadMem[inflightKey] = payload;
       await _writePayloadCacheFile(music, sourceId, payload);
@@ -229,22 +399,10 @@ class LyricsService extends ChangeNotifier {
   /// in-flight 注册先于任何异步 IO（含读盘缓存）：`currentIndexNotifier` 的
   /// 同步监听与 provider rebuild 几乎同时各调一次本方法，若先 await 再注册，
   /// 两次调用都会穿过检查，同一首歌并发跑两轮全量搜索。
-  Future<LyricsResult?> prefetch(Music music) async {
+  Future<LyricsResult?> prefetch(Music music) {
     final songKey = songKeyOf(music);
     final pending = _inFlightResult[songKey];
     if (pending != null) return pending;
-
-    // 内存缓存命中直接返回（旧实现只写不读，导致每次 rebuild 都走读盘）
-    final mem = _payloadMem[songKey];
-    if (mem != null) {
-      return LyricsResult(
-        sources:
-            _sourcesMem[songKey] ??
-            const [LyricSource(id: localLyricSourceId, name: '')],
-        autoPayload: mem,
-      );
-    }
-
     return _inFlightResult.putIfAbsent(
       songKey,
       () => _prefetchTask(music, songKey),
@@ -253,38 +411,59 @@ class LyricsService extends ChangeNotifier {
 
   Future<LyricsResult?> _prefetchTask(Music music, String songKey) async {
     try {
+      await _ensureCustomLoaded();
+
+      // 内存缓存命中直接返回（旧实现只写不读，导致每次 rebuild 都走读盘）
+      final mem = _payloadMem[songKey];
+      if (mem != null) {
+        return _resultFor(songKey, autoPayload: mem);
+      }
+
       // 1) 读 payload + sources 磁盘缓存(双文件)
-      final cachedPayload = await _readAutoPayloadCache(music);
-      final cachedSources = await _readSourcesCache(music);
+      final wasCleared = _clearedAutoSongs.contains(songKey);
+      final cachedPayload = wasCleared
+          ? null
+          : await _readAutoPayloadCache(music);
+      final cachedSources = wasCleared ? null : await _readSourcesCache(music);
+
+      if (cachedSources != null) {
+        // 弹层手动搜索得到的候选只存在内存里，不能被磁盘上旧的 sources 覆盖。
+        _sourcesMem[songKey] ??= cachedSources.sources;
+        if ((_songBySourceId[songKey]?.isEmpty ?? true) &&
+            cachedSources.candidates.isNotEmpty) {
+          _songBySourceId[songKey] = cachedSources.candidates;
+        }
+      }
 
       if (cachedPayload != null) {
         _payloadMem[songKey] = cachedPayload;
-        if (cachedSources != null) {
-          _sourcesMem[songKey] = cachedSources.sources;
-          // 候选表随 sources 一起落盘：冷启动后用户手动切源仍能找回
-          // SongInfo；否则 fetchBySourceId 找不到候选只能返回 null。
-          if (cachedSources.candidates.isNotEmpty) {
-            _songBySourceId[songKey] = cachedSources.candidates;
-          }
-        }
-        return LyricsResult(
-          sources:
-              cachedSources?.sources ??
-              const [LyricSource(id: localLyricSourceId, name: '')],
-          autoPayload: cachedPayload,
-        );
+        final result = _resultFor(songKey, autoPayload: cachedPayload);
+        notifyListeners();
+        return result;
+      }
+
+      // 已有自定义歌词且 auto 被清空 / 未缓存：直接用自定义歌词，
+      // 不再联网重搜 auto 把它覆盖掉，也不用等网络才出词。
+      if (_customMem.containsKey(songKey)) {
+        _sourcesMem[songKey] ??= [
+          LyricSource(id: localLyricSourceId, name: music.title),
+        ];
+        final result = _resultFor(songKey, autoPayload: null);
+        notifyListeners();
+        return result;
+      }
+
+      // 当前歌曲刚被用户清过 auto：本次播放内不要立刻自动重搜把刚清掉的
+      // 歌词又下回来；下次重新播放 / 手动搜索 / 上传会重新开始。
+      if (wasCleared) {
+        return _resultFor(songKey, autoPayload: null);
       }
 
       // 2) 失败冷却期内直接返回已知来源，不重新搜索（防重试风暴）
       final failedAt = _failedAt[songKey];
       if (failedAt != null &&
           DateTime.now().difference(failedAt) < _retryCooldown) {
-        return LyricsResult(
-          sources:
-              _sourcesMem[songKey] ??
-              const [LyricSource(id: localLyricSourceId, name: '')],
-          autoPayload: null,
-        );
+        return _resultFor(songKey, autoPayload: null);
       }
 
       // 3) 全量搜索
@@ -317,6 +496,7 @@ class LyricsService extends ChangeNotifier {
           LyricSource(
             id: key,
             name: '${song.source.label} - ${song.artistTitle()}',
+            kind: LyricKind.auto,
           ),
         );
       }
@@ -409,21 +589,27 @@ class LyricsService extends ChangeNotifier {
         }
       }
 
+      _sourcesMem[songKey] = sources;
       if (successes.isNotEmpty) {
         final best = _pickBestSuccess(successes);
         autoPayload = _buildPayload(
           best.lyrics,
           sourceId: best.sourceId,
           songKey: songKey,
+          name: autoLyricCachedName,
+          kind: LyricKind.auto,
         );
-        // 手动切回这一来源时直接命中内存。
-        _payloadMem['$songKey::${best.sourceId}'] = autoPayload;
+        // 手动切到这一来源时保留候选原名、直接命中内存（仍为 auto）。
+        final candidateName = _candidateDisplayName(songKey, best.sourceId);
+        _payloadMem['$songKey::${best.sourceId}'] = autoPayload.copyWith(
+          name: candidateName ?? autoPayload.name,
+        );
       }
 
-      _sourcesMem[songKey] = sources;
       if (autoPayload != null) {
         _payloadMem[songKey] = autoPayload;
         _failedAt.remove(songKey);
+        _clearedAutoSongs.remove(songKey);
         // 先落盘再 notify，防止未落盘时触发读缓存。
         await _writeAutoPayloadCache(music, autoPayload);
       }
@@ -441,7 +627,194 @@ class LyricsService extends ChangeNotifier {
       '[LyricsService] prefetched: ${music.title} - ${music.artist.name}',
     );
     notifyListeners();
-    return LyricsResult(sources: sources, autoPayload: autoPayload);
+    return _resultFor(songKey, autoPayload: autoPayload);
+  }
+
+  /// 弹层内按临时关键词手动搜索候选歌词。
+  ///
+  /// 只更新本次会话的候选表，不写默认搜索关键词、不覆盖自动搜索缓存；
+  /// 返回的候选全部标记为 auto。
+  Future<List<LyricSource>> searchCandidates(
+    Music music,
+    String keyword, {
+    SearchType searchType = SearchType.song,
+  }) async {
+    final query = keyword.trim();
+    if (query.isEmpty) return const <LyricSource>[];
+    await _ensureCustomLoaded();
+    final songKey = songKeyOf(music);
+    final durationMs = music.duration?.inMilliseconds ?? 0;
+    try {
+      final result = await finder.searchSongs(
+        SearchQuery(
+          keyword: query,
+          searchType: searchType,
+          durationMs: durationMs > 0 ? durationMs : null,
+        ),
+      );
+      final candidates = <String, SongInfo>{};
+      final scored = <_ScoredCandidate>[];
+      var seq = 0;
+      for (final song in result.itemsList) {
+        final key = _sourceKey(song, seq);
+        if (candidates.containsKey(key)) continue;
+        candidates[key] = song;
+        seq++;
+        scored.add(
+          _ScoredCandidate(
+            key: key,
+            song: song,
+            score: _scoreCandidate(music, song),
+            order: seq,
+          ),
+        );
+      }
+      scored.sort((a, b) {
+        final cmp = b.score.compareTo(a.score);
+        return cmp != 0 ? cmp : a.order.compareTo(b.order);
+      });
+      final sources = <LyricSource>[
+        LyricSource(id: localLyricSourceId, name: music.title),
+        for (final item in scored)
+          LyricSource(
+            id: item.key,
+            name: '${item.song.source.label} - ${item.song.artistTitle()}',
+            kind: LyricKind.auto,
+          ),
+      ];
+      _songBySourceId[songKey] = candidates;
+      _sourcesMem[songKey] = sources;
+      notifyListeners();
+      return sources
+          .where((source) => source.id != localLyricSourceId)
+          .toList();
+    } catch (e) {
+      debugPrint('[LyricsService] searchCandidates failed: $e');
+      return const <LyricSource>[];
+    }
+  }
+
+  /// 上传本地 `.lrc` 歌词：解析为自定义（custom）歌词并持久化。
+  ///
+  /// 文件名去掉 `.lrc` 后缀后作为基础名，显示为 `自定义 - {name}`。
+  Future<LyricsPayload> importLocalLyrics(
+    Music music, {
+    required String lrc,
+    required String fileName,
+  }) async {
+    await _ensureCustomLoaded();
+    final songKey = songKeyOf(music);
+    final raw = lrc.startsWith('\uFEFF') ? lrc.substring(1) : lrc;
+    final parsed = parseLrc(raw);
+    if (parsed.data.isEmpty) {
+      throw const FormatException('歌词文件中没有可用的歌词行');
+    }
+    final buildLyrics = Lyrics.fromSong(
+      SongInfo(
+        source: Source.local,
+        title: music.title,
+        artist: Artist([music.artist.displayName]),
+      ),
+    );
+    for (final entry in parsed.tags.entries) {
+      buildLyrics.tags[entry.key] = entry.value;
+    }
+    buildLyrics[TrackNames.orig] = parsed.data;
+    buildLyrics.types[TrackNames.orig] = judgeLyricsType(parsed.data);
+
+    final baseName = _localLyricBaseName(fileName, fallback: music.title);
+    final payload = _buildPayload(
+      buildLyrics,
+      sourceId: customLyricSourceId,
+      songKey: songKey,
+      name: customLyricDisplayName(baseName),
+      kind: LyricKind.custom,
+    );
+    await _saveCustomPayload(songKey, payload);
+    return payload;
+  }
+
+  /// [importLocalLyrics] 的别名，便于调用方按「上传」语义命名。
+  Future<LyricsPayload> uploadLocalLyrics(
+    Music music, {
+    required String lrc,
+    required String fileName,
+  }) => importLocalLyrics(music, lrc: lrc, fileName: fileName);
+
+  String _localLyricBaseName(String fileName, {required String fallback}) {
+    var name = fileName.trim();
+    if (name.isEmpty) return fallback;
+    name = p.basename(name);
+    if (name.toLowerCase().endsWith('.lrc')) {
+      name = name.substring(0, name.length - 4);
+    }
+    name = name.trim();
+    return name.isEmpty ? fallback : name;
+  }
+
+  /// 调整歌词偏移（毫秒，正数歌词提前）。
+  ///
+  /// 首次调整 / 上传后的歌词会进入 custom 归属：
+  /// - auto 歌词调整后显示名变为 `自定义 - {原名}`；
+  /// - 已经是 custom 的保持原名与 custom 归属。
+  ///
+  /// [payload] 为空时取当前歌曲的 custom / auto 缓存载荷。
+  Future<LyricsPayload?> adjustOffset(
+    Music music,
+    int deltaMs, {
+    LyricsPayload? payload,
+  }) async {
+    await _ensureCustomLoaded();
+    final songKey = songKeyOf(music);
+    var current = payload;
+    current ??= _customMem[songKey] ?? _payloadMem[songKey];
+    current ??= await _readAutoPayloadCache(music);
+    if (current == null) return null;
+    if (deltaMs == 0) return current;
+
+    final alreadyCustom =
+        current.kind == LyricKind.custom ||
+        current.sourceId == customLyricSourceId;
+    final nextName = alreadyCustom
+        ? current.name
+        : customLyricDisplayName(current.name);
+    final nextOffset = current.offsetMs + deltaMs;
+    final nextDocument = current.document.copyWith(
+      offset: current.document.offset + Duration(milliseconds: deltaMs),
+    );
+    final updated = LyricsPayload(
+      sourceId: customLyricSourceId,
+      document: nextDocument,
+      offsetMs: nextOffset,
+      songKey: songKey,
+      name: nextName,
+      kind: LyricKind.custom,
+    );
+    await _saveCustomPayload(songKey, updated);
+    return updated;
+  }
+
+  /// 设置偏移绝对值；内部换算成增量走 [adjustOffset]。
+  Future<LyricsPayload?> setOffset(
+    Music music,
+    int offsetMs, {
+    LyricsPayload? payload,
+  }) async {
+    var current = payload;
+    if (current == null) {
+      await _ensureCustomLoaded();
+      final songKey = songKeyOf(music);
+      current = _customMem[songKey] ?? _payloadMem[songKey];
+      current ??= await _readAutoPayloadCache(music);
+    }
+    if (current == null) return null;
+    return adjustOffset(music, offsetMs - current.offsetMs, payload: current);
+  }
+
+  Future<void> _saveCustomPayload(String songKey, LyricsPayload payload) async {
+    _customMem[songKey] = payload;
+    await _writeCustomCache();
+    notifyListeners();
   }
 
   /// 某首曲目的候选表(可能为空)。
@@ -724,27 +1097,169 @@ class LyricsService extends ChangeNotifier {
   }
   // ==================== 缓存清理 ====================
 
-  /// 清空歌词缓存（磁盘 + 内存），供设置页「数据管理」的入口调用。
+  /// 清空自动歌词缓存（磁盘 + 内存），但保留用户自定义歌词。
   ///
   /// 两层都要清：磁盘层决定下次冷启动是否重新联网搜索，内存层
   /// ([_payloadMem] / [_sourcesMem] / [_songBySourceId]) 决定本次会话是否
   /// 重新搜索。失败冷却 ([_failedAt]) 一并清掉，让清完能立刻重试。
   ///
+  /// custom 歌词（上传 / 调过偏移）存放在独立索引里，`emptyCache` 后
+  /// 原样写回，不会因为清 auto 缓存被丢掉。
+  ///
   /// 清完 [notifyListeners]：`lyricsRevisionProvider` 重建 → 当前曲目重新走
-  /// 一遍 `lyricsFor` → 缓存已空则重新搜索。因此不拦截仍在途的任务：它们返回
-  /// 的是清空之后才拿到的新数据，允许重新写回缓存（否则同一首歌要白搜两轮）。
+  /// 一遍 `lyricsFor` → 有 custom 用 custom，否则缓存已空则重新搜索。因此
+  /// 不拦截仍在途的任务。
   Future<void> clearCache() async {
+    await _ensureCustomLoaded();
+    final customs = Map<String, LyricsPayload>.from(_customMem);
     _payloadMem.clear();
     _sourcesMem.clear();
     _songBySourceId.clear();
     _failedAt.clear();
+    _clearedAutoSongs.clear();
     // 置空后同一首歌的下一次切歌事件会重新预热
     _prefetchKey = null;
     await cache.emptyCache();
+    // 清空磁盘后把 custom 写回去；内存中的 custom 始终保留。
+    _customMem
+      ..clear()
+      ..addAll(customs);
+    if (customs.isNotEmpty) {
+      await _writeCustomCache();
+    }
     notifyListeners();
   }
 
+  /// 清当前歌曲的 auto 歌词（载荷、候选与来源缓存），保留 custom。
+  Future<void> clearAutoLyrics(Music music) async {
+    await _ensureCustomLoaded();
+    final songKey = songKeyOf(music);
+    final sourceIds = <String>{};
+    final cachedSources = await _readSourcesCache(music);
+    if (cachedSources != null) {
+      for (final source in cachedSources.sources) {
+        sourceIds.add(source.id);
+      }
+      for (final id in cachedSources.candidates.keys) {
+        sourceIds.add(id);
+      }
+    }
+    for (final source in _sourcesMem[songKey] ?? const <LyricSource>[]) {
+      sourceIds.add(source.id);
+    }
+    sourceIds.addAll(_candidatesOf(songKey).keys);
+    final memAuto = _payloadMem[songKey];
+    if (memAuto != null) sourceIds.add(memAuto.sourceId);
+    // 其它手动来源内存缓存的 sourceId 也一并清掉。
+    final prefix = '$songKey::';
+    for (final key in _payloadMem.keys.toList()) {
+      if (key.startsWith(prefix)) {
+        sourceIds.add(key.substring(prefix.length));
+      }
+    }
+
+    _payloadMem.remove(songKey);
+    _payloadMem.removeWhere((key, _) => key.startsWith(prefix));
+    _sourcesMem.remove(songKey);
+    _songBySourceId.remove(songKey);
+    _failedAt.remove(songKey);
+    _clearedAutoSongs.add(songKey);
+    if (_prefetchKey == songKey) _prefetchKey = null;
+
+    await _removeCacheKey(_payloadCacheKey(music));
+    await _removeCacheKey(_sourcesCacheKey(music));
+    for (final sourceId in sourceIds) {
+      if (sourceId == localLyricSourceId || sourceId == customLyricSourceId) {
+        continue;
+      }
+      await _removeCacheKey(_sourceCacheKey(music, sourceId));
+    }
+    notifyListeners();
+  }
+
+  Future<void> _removeCacheKey(String key) async {
+    try {
+      await cache.removeFile(key);
+      return;
+    } catch (_) {
+      // 测试 / 精简 CacheManager 可能不支持单个删除，退化为写入空文件
+      // 覆盖旧内容；内存层和 [_clearedAutoSongs] 同时兜底。
+    }
+    try {
+      await cache.putFile(key, Uint8List(0), fileExtension: 'json');
+    } catch (e) {
+      debugPrint('[LyricsService] remove cache key failed: $e');
+    }
+  }
+
+  // ==================== 自定义歌词持久化 ====================
+
+  Future<void> _ensureCustomLoaded() {
+    if (_customLoaded) return Future<void>.value();
+    final pending = _customLoading;
+    if (pending != null) return pending;
+    final future = _loadCustomCache();
+    _customLoading = future;
+    return future.whenComplete(() {
+      if (identical(_customLoading, future)) _customLoading = null;
+    });
+  }
+
+  Future<void> _loadCustomCache() async {
+    try {
+      final info = await cache.getFileFromCache(_customCacheKey);
+      if (info != null) {
+        final file = info.file;
+        if (await file.exists()) {
+          final raw = await file.readAsString();
+          final decoded = jsonDecode(raw) as Map<String, Object?>;
+          final items = decoded['items'];
+          if (items is Map) {
+            for (final entry in items.entries) {
+              final songKey = entry.key.toString();
+              final value = entry.value;
+              if (value is! Map) continue;
+              final payload = _decodePayload(
+                jsonEncode(value.cast<String, Object?>()),
+              );
+              if (payload == null) continue;
+              _customMem[songKey] = payload.copyWith(
+                songKey: songKey,
+                kind: LyricKind.custom,
+                sourceId: customLyricSourceId,
+                name: customLyricDisplayName(payload.name),
+              );
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[LyricsService] load custom lyrics failed: $e');
+    } finally {
+      _customLoaded = true;
+    }
+  }
+
+  Future<void> _writeCustomCache() async {
+    try {
+      final raw = jsonEncode({
+        'v': 1,
+        'items': {
+          for (final entry in _customMem.entries)
+            entry.key: _encodePayload(entry.value),
+        },
+      });
+      final bytes = Uint8List.fromList(utf8.encode(raw));
+      await cache.putFile(_customCacheKey, bytes, fileExtension: 'json');
+      // 盘上重新写入了 custom 索引，避免被会话内清空标记误伤。
+    } catch (e) {
+      debugPrint('[LyricsService] write custom lyrics failed: $e');
+    }
+  }
+
   // ==================== key 与缓存文件 ====================
+
+  static const String _customCacheKey = 'lyrics:custom';
 
   /// 曲目唯一键：(bvid, cid)。id 缺失时退化为标题指纹。
   ///
@@ -780,22 +1295,20 @@ class LyricsService extends ChangeNotifier {
 
   Future<LyricsPayload?> _readAutoPayloadCache(Music music) async {
     try {
+      if (_clearedAutoSongs.contains(songKeyOf(music))) return null;
       final info = await cache.getFileFromCache(_payloadCacheKey(music));
       if (info == null) return null;
       final file = info.file;
       if (!await file.exists()) return null;
       final raw = await file.readAsString();
       final payload = _decodePayload(raw);
-      // 旧版本缓存没有 songKey 字段，按读取目标补戳
-      if (payload != null && payload.songKey.isEmpty) {
-        return LyricsPayload(
-          sourceId: payload.sourceId,
-          document: payload.document,
-          offsetMs: payload.offsetMs,
-          songKey: songKeyOf(music),
-        );
-      }
-      return payload;
+      if (payload == null) return null;
+      // 自动缓存始终是 auto / 本地缓存；旧版本缓存没有 songKey / name / kind。
+      return payload.copyWith(
+        songKey: payload.songKey.isEmpty ? songKeyOf(music) : payload.songKey,
+        name: autoLyricCachedName,
+        kind: LyricKind.auto,
+      );
     } catch (_) {
       return null;
     }
@@ -831,16 +1344,11 @@ class LyricsService extends ChangeNotifier {
       if (!await file.exists()) return null;
       final raw = await file.readAsString();
       final payload = _decodePayload(raw);
-      // 旧版本缓存没有 songKey 字段，按读取目标补戳
-      if (payload != null && payload.songKey.isEmpty) {
-        return LyricsPayload(
-          sourceId: payload.sourceId,
-          document: payload.document,
-          offsetMs: payload.offsetMs,
-          songKey: songKeyOf(music),
-        );
-      }
-      return payload;
+      if (payload == null) return null;
+      // 旧版本缓存没有 songKey 字段，按读取目标补戳。
+      return payload.copyWith(
+        songKey: payload.songKey.isEmpty ? songKeyOf(music) : payload.songKey,
+      );
     } catch (_) {
       return null;
     }
@@ -878,7 +1386,10 @@ class LyricsService extends ChangeNotifier {
       for (final entry in list.whereType<Map>()) {
         final id = entry['id']?.toString() ?? '';
         final name = entry['name']?.toString() ?? '';
-        sources.add(LyricSource(id: id, name: name));
+        final kind = LyricKind.parse(entry['kind']);
+        // custom 来源动态生成，不写进候选缓存；旧缓存若混入则忽略。
+        if (id == customLyricSourceId) continue;
+        sources.add(LyricSource(id: id, name: name, kind: kind));
         final songJson = entry['song'];
         if (songJson is Map) {
           try {
@@ -904,11 +1415,13 @@ class LyricsService extends ChangeNotifier {
     try {
       final raw = jsonEncode([
         for (final s in sources)
-          {
-            'id': s.id,
-            'name': s.name,
-            if (candidates[s.id] != null) 'song': candidates[s.id]!.toJson(),
-          },
+          if (s.id != customLyricSourceId)
+            {
+              'id': s.id,
+              'name': s.name,
+              'kind': s.kind.name,
+              if (candidates[s.id] != null) 'song': candidates[s.id]!.toJson(),
+            },
       ]);
       final bytes = Uint8List.fromList(utf8.encode(raw));
       await cache.putFile(
@@ -938,6 +1451,8 @@ class LyricsService extends ChangeNotifier {
       'sourceId': payload.sourceId,
       'offsetMs': payload.offsetMs,
       'songKey': payload.songKey,
+      'name': payload.name,
+      'kind': payload.kind.name,
       // 键名沿用旧缓存里的 'model'，避免升级后整库歌词缓存失效。
       'model': _encodeDocument(payload.document),
     };
@@ -954,10 +1469,14 @@ class LyricsService extends ChangeNotifier {
       if (version < payloadCacheVersion && _lacksWordTimings(document)) {
         return null;
       }
+      final kind = LyricKind.parse(map['kind']);
+      final rawName = map['name']?.toString() ?? '';
       return LyricsPayload(
         sourceId: map['sourceId']?.toString() ?? '',
         offsetMs: (map['offsetMs'] as num?)?.toInt() ?? 0,
         songKey: map['songKey']?.toString() ?? '',
+        name: rawName.isEmpty ? autoLyricCachedName : rawName,
+        kind: kind,
         document: document,
       );
     } catch (_) {
@@ -973,6 +1492,8 @@ class LyricsService extends ChangeNotifier {
     return {
       'tags': document.tags,
       'offset': document.offset.inMilliseconds,
+      if (document.vocalStart != null)
+        'vocalStart': document.vocalStart!.inMilliseconds,
       'lines': [for (final l in document.lines) _encodeLine(l)],
     };
   }
@@ -991,6 +1512,9 @@ class LyricsService extends ChangeNotifier {
       offset: json['offset'] == null
           ? null
           : Duration(milliseconds: (json['offset'] as num).toInt()),
+      vocalStart: json['vocalStart'] == null
+          ? null
+          : Duration(milliseconds: (json['vocalStart'] as num).toInt()),
       lines: lines,
     );
   }
@@ -1052,6 +1576,8 @@ class LyricsService extends ChangeNotifier {
     Lyrics lyrics, {
     required String sourceId,
     required String songKey,
+    String name = autoLyricCachedName,
+    LyricKind kind = LyricKind.auto,
   }) {
     // `toFullTimestamp` 会把每轨的 types 改写成 verbatim，所以必须在转换前取。
     final keepsWordTiming =
@@ -1066,6 +1592,8 @@ class LyricsService extends ChangeNotifier {
       sourceId: sourceId,
       document: document,
       songKey: songKey,
+      name: name,
+      kind: kind,
     );
   }
 

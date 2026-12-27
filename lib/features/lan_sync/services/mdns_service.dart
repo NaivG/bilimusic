@@ -15,7 +15,7 @@ import 'package:bilimusic/features/lan_sync/services/device_identity.dart';
 /// TXT 记录字段（写入）：
 ///   - `id`：设备 UUID
 ///   - `name`：用户可见设备名
-///   - `platform`：android / windows / macos / linux
+///   - `platform`：android / ios / windows / macos / linux / ohos
 ///   - `mode`：private / public
 ///   - `ver`：协议版本，固定 `1`
 ///

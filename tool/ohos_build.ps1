@@ -6,9 +6,12 @@
 #   .\tool\ohos_build.ps1                 # 模拟器 x64 debug
 #   .\tool\ohos_build.ps1 -TargetPlatform ohos-arm64
 #   .\tool\ohos_build.ps1 -Release
+#   .\tool\ohos_build.ps1 -Format app     # flutter build app，输出 .app 安装包
 param(
   [ValidateSet('ohos-arm64', 'ohos-arm', 'ohos-x64')]
   [string]$TargetPlatform = 'ohos-x64',
+  [ValidateSet('hap', 'app')]
+  [string]$Format = 'hap',
   [switch]$Release
 )
 
@@ -102,16 +105,20 @@ $item = Get-Item $configPath
 $wasReadOnly = $item.IsReadOnly
 $item.IsReadOnly = $true
 try {
-  $buildArgs = @('build', 'hap', '--target-platform', $TargetPlatform, '--no-pub')
+  $buildArgs = @('build', $Format, '--target-platform', $TargetPlatform, '--no-pub')
   if ($Release) {
     $buildArgs += '--release'
   } else {
     $buildArgs += '--debug'
   }
   & "$flutterSdk\bin\flutter.bat" @buildArgs
-  if ($LASTEXITCODE -ne 0) { throw "flutter build hap 失败" }
+  if ($LASTEXITCODE -ne 0) { throw "flutter build $Format 失败" }
 } finally {
   (Get-Item $configPath).IsReadOnly = $wasReadOnly
 }
 
-Write-Host "HAP 输出：build\ohos\hap\entry-default-signed.hap"
+if ($Format -eq 'app') {
+  Write-Host "APP 输出：build\ohos\app\ohos-default-signed.app"
+} else {
+  Write-Host "HAP 输出：build\ohos\hap\entry-default-signed.hap"
+}

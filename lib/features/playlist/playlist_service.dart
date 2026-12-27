@@ -13,8 +13,7 @@ import 'package:bilimusic/domain/playlist_tag.dart';
 
 /// 唯一一份播放列表数据层。
 ///
-/// 之前由 `playlist_service.dart` 和 `playlist_repository.dart` 各自维护一份 SharedPreferences
-/// 镜像，两边互不感知、可能漂移。合并后这里同时承担：
+/// 这里同时承担：
 ///
 /// - 当前播放队列（被 PlayerCoordinator 写入）
 /// - 收藏列表 + 播放历史（被 UI + 协调器写入）
@@ -62,7 +61,40 @@ class PlaylistService {
   Future<void> _doInitialize() async {
     _db = await AppDatabase.instance.database;
     _defaultTagsCache = DefaultPlaylistTags.allTags;
+    await _repairPlaylistSongCounts();
     await _loadAll();
+  }
+
+  /// 按 `playlist_song` 真实行数修正 `playlist.song_count`。
+  ///
+  /// 旧版本迁移、备份导入或异常中断可能在 `playlist` 表里留下与曲目行数不一致的
+  /// `song_count`，启动时统一自愈一次，保证后续 UI 读到的都是准确计数。
+  Future<void> _repairPlaylistSongCounts() async {
+    try {
+      await _dbChecked.rawUpdate(
+        'UPDATE playlist SET song_count = ('
+        '  SELECT COUNT(*) FROM playlist_song '
+        '  WHERE playlist_song.playlist_id = playlist.id'
+        ') '
+        'WHERE COALESCE(is_default, 0) = 0 AND song_count != ('
+        '  SELECT COUNT(*) FROM playlist_song '
+        '  WHERE playlist_song.playlist_id = playlist.id'
+        ')',
+      );
+    } catch (e) {
+      debugPrint('[PlaylistService] 修复歌单 song_count 失败: $e');
+    }
+  }
+
+  Future<int> _countPlaylistSongs(
+    DatabaseExecutor txn,
+    String playlistId,
+  ) async {
+    final countRow = await txn.rawQuery(
+      'SELECT COUNT(*) AS c FROM playlist_song WHERE playlist_id = ?',
+      [playlistId],
+    );
+    return (countRow.first['c'] as int?) ?? 0;
   }
 
   Future<void> _loadAll() async {
@@ -958,7 +990,7 @@ class PlaylistService {
     final info = getPlaylistInfo(playlistId);
     if (info == null) return null;
     final songs = await loadPlaylistSongs(playlistId);
-    return info.copyWith(songs: songs);
+    return info.copyWith(songs: songs, songCount: songs.length);
   }
 
   Future<Playlist?> getSystemPlaylistDetail(String playlistId) async {
@@ -1112,53 +1144,82 @@ class PlaylistService {
     var added = 0;
     var updatedRowCountOrCover = false;
     await db.transaction((txn) async {
-      final existing = await txn.query(
+      final existingRows = await txn.query(
         'playlist_song',
         columns: ['music_id', 'cid'],
         where: 'playlist_id = ?',
         whereArgs: [playlistId],
       );
-      final existingKeys = existing
-          .map((r) => '${r['music_id']}_${r['cid']}')
-          .toSet();
+      // 与队列 / 收藏同一条判等规则：空 cid 视为通配符；
+      //已有空 cid 行被详细信息原地补全，不新增。
+      final existing = <({String id, String cid})>[
+        for (final r in existingRows)
+          (id: r['music_id'] as String, cid: (r['cid'] as String?) ?? ''),
+      ];
       final fresh = <Music>[];
+      final enriched = <Music>[];
       for (final m in newSongs) {
-        if (existingKeys.add(m.key)) fresh.add(m);
+        var existingIdx = existing.indexWhere(
+          (e) => e.id == m.id && e.cid == m.cid,
+        );
+        if (existingIdx == -1) {
+          existingIdx = existing.indexWhere(
+            (e) => e.id == m.id && (e.cid.isEmpty || m.cid.isEmpty),
+          );
+        }
+        if (existingIdx == -1) {
+          fresh.add(m);
+          existing.add((id: m.id, cid: m.cid));
+          continue;
+        }
+        final matched = existing[existingIdx];
+        if (matched.cid.isEmpty && m.cid.isNotEmpty) {
+          existing[existingIdx] = (id: matched.id, cid: m.cid);
+          enriched.add(m);
+        }
       }
-      if (fresh.isEmpty) return;
+      if (fresh.isEmpty && enriched.isEmpty) return;
 
       // 封面跟原来那首（导入前 position 最靠前的一首）。
       var coverUrl = await _headCoverOf(txn, playlistId);
 
       // 新曲目整块插到最前：先给原有行让出位置，再按来源顺序写 0..n-1。
       // 这样单曲添加落在第一位，而批量导入（收藏夹同步、推荐刷新）仍保持来源顺序。
-      await txn.rawUpdate(
-        'UPDATE playlist_song SET position = position + ? WHERE playlist_id = ?',
-        [fresh.length, playlistId],
-      );
-      for (var i = 0; i < fresh.length; i++) {
-        final m = fresh[i];
-        await txn.insert('playlist_song', {
-          'playlist_id': playlistId,
-          'music_id': m.id,
-          'cid': m.cid,
-          'position': i,
-          'payload': jsonEncode(m.toJson()),
-          'added_at': DateTime.now().millisecondsSinceEpoch,
-        });
-        added += 1;
+      if (fresh.isNotEmpty) {
+        await txn.rawUpdate(
+          'UPDATE playlist_song SET position = position + ? WHERE playlist_id = ?',
+          [fresh.length, playlistId],
+        );
+        for (var i = 0; i < fresh.length; i++) {
+          final m = fresh[i];
+          await txn.insert('playlist_song', {
+            'playlist_id': playlistId,
+            'music_id': m.id,
+            'cid': m.cid,
+            'position': i,
+            'payload': jsonEncode(m.toJson()),
+            'added_at': DateTime.now().millisecondsSinceEpoch,
+          });
+          added += 1;
+        }
       }
 
-      if (added > 0) {
-        final countRow = await txn.rawQuery(
-          'SELECT COUNT(*) AS c FROM playlist_song WHERE playlist_id = ?',
-          [playlistId],
+      for (final m in enriched) {
+        await txn.rawUpdate(
+          'UPDATE playlist_song SET cid = ?, payload = ? '
+          'WHERE playlist_id = ? AND music_id = ? '
+          "AND (cid = '' OR cid IS NULL)",
+          [m.cid, jsonEncode(m.toJson()), playlistId, m.id],
         );
-        final count = (countRow.first['c'] as int?) ?? 0;
+      }
+
+      final changedSongs = <Music>[...fresh, ...enriched];
+      if (changedSongs.isNotEmpty) {
+        final count = await _countPlaylistSongs(txn, playlistId);
 
         if (!isSystemPlaylist(playlistId) &&
             (coverUrl == null || coverUrl.isEmpty)) {
-          for (final m in fresh) {
+          for (final m in changedSongs) {
             if (m.safeCoverUrl.isNotEmpty) {
               coverUrl = m.safeCoverUrl;
               break;
@@ -1219,17 +1280,34 @@ class PlaylistService {
     var touchedPlaylistRow = false;
     await db.transaction((txn) async {
       for (final m in songsToRemove) {
-        await txn.delete(
-          'playlist_song',
-          where: 'playlist_id = ? AND music_id = ? AND cid = ?',
-          whereArgs: [playlistId, m.id, m.cid],
-        );
+        if (m.cid.isEmpty) {
+          // 优先删掉同曲目下空 cid 的行；没有这样的行时再按通配语义兜底，
+          // 避免删除同一视频其它已回填 cid 的分P。
+          final deleted = await txn.delete(
+            'playlist_song',
+            where:
+                'playlist_id = ? AND music_id = ? '
+                "AND (cid = '' OR cid IS NULL)",
+            whereArgs: [playlistId, m.id],
+          );
+          if (deleted == 0) {
+            await txn.delete(
+              'playlist_song',
+              where: 'playlist_id = ? AND music_id = ?',
+              whereArgs: [playlistId, m.id],
+            );
+          }
+        } else {
+          await txn.delete(
+            'playlist_song',
+            where:
+                'playlist_id = ? AND music_id = ? '
+                "AND (cid = ? OR cid IS NULL OR cid = '')",
+            whereArgs: [playlistId, m.id, m.cid],
+          );
+        }
       }
-      final countRow = await txn.rawQuery(
-        'SELECT COUNT(*) AS c FROM playlist_song WHERE playlist_id = ?',
-        [playlistId],
-      );
-      final count = (countRow.first['c'] as int?) ?? 0;
+      final count = await _countPlaylistSongs(txn, playlistId);
       final updated = await txn.update(
         'playlist',
         {
@@ -1243,6 +1321,173 @@ class PlaylistService {
     });
     if (touchedPlaylistRow) {
       await _loadUserPlaylists();
+    }
+  }
+
+  /// 把 CRDT 合并 / 强制推送后的快照写回本地真实歌单表。
+  ///
+  /// 支持全部持久化歌单：
+  /// - 用户歌单：写 `playlist` + `playlist_song`；默认只更新已存在的歌单，
+  ///   [createIfMissing] 为 true 时按同一 id 创建（首次拉取对端歌单 / force
+  ///   push 自动追踪新歌单）；
+  /// - `favorites`：写 `favorite`（`added_at` 降序即列表顺序）；
+  /// - `history`：写 `play_history`（`played_at` 降序即列表顺序）；
+  /// - `recommended`：写 `playlist_song`（`position` 升序）。
+  ///
+  /// 返回是否实际写入；未允许创建且用户歌单不存在时返回 false。
+  Future<bool> applySyncedPlaylistSnapshot({
+    required String playlistId,
+    required String name,
+    String? description,
+    required List<Music> songs,
+    bool createIfMissing = false,
+  }) async {
+    if (playlistId == 'queue') {
+      throw ArgumentError.value(playlistId, 'playlistId', '播放队列不支持私有同步');
+    }
+    final db = _dbChecked;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+
+    if (isSystemPlaylist(playlistId)) {
+      switch (playlistId) {
+        case 'favorites':
+          await db.transaction((txn) async {
+            await txn.delete('favorite');
+            for (var i = 0; i < songs.length; i++) {
+              final m = songs[i].copyWith(isFavorite: true);
+              await txn.insert('favorite', {
+                'music_id': m.id,
+                'cid': m.cid,
+                'payload': jsonEncode(m.toJson()),
+                // 读取侧按 added_at DESC 排序；用递减时间戳保持快照顺序，
+                // 且最大值不超过当前时间，后续新收藏仍然会排到最前。
+                'added_at': nowMs - i,
+              });
+            }
+          });
+          await _loadFavorites();
+          return true;
+        case 'history':
+          await db.transaction((txn) async {
+            await txn.delete('play_history');
+            for (var i = 0; i < songs.length; i++) {
+              final m = songs[i];
+              await txn.insert('play_history', {
+                'music_id': m.id,
+                'cid': m.cid,
+                'payload': jsonEncode(m.toJson()),
+                'played_at': nowMs - i,
+              });
+            }
+          });
+          await _loadPlayHistory();
+          return true;
+        case 'recommended':
+          await db.transaction(
+            (txn) =>
+                _replacePlaylistSongsRows(txn, 'recommended', songs, nowMs),
+          );
+          return true;
+      }
+    }
+
+    final coverUrl = songs.isNotEmpty ? songs.first.safeCoverUrl : null;
+    final totalSeconds = songs.fold<int>(
+      0,
+      (sum, m) =>
+          sum +
+          (m.duration?.inSeconds ??
+              m.currentPage?.durationValue.inSeconds ??
+              0),
+    );
+
+    final applied = await db.transaction<bool>((txn) async {
+      final existingRows = await txn.query(
+        'playlist',
+        where: 'id = ? AND COALESCE(is_default, 0) = 0',
+        whereArgs: [playlistId],
+        limit: 1,
+      );
+      if (existingRows.isEmpty) {
+        if (!createIfMissing) return false;
+        await txn.insert('playlist', {
+          'id': playlistId,
+          'name': name,
+          'description': description,
+          'cover_url': coverUrl,
+          'song_count': songs.length,
+          'total_duration_sec': totalSeconds,
+          'tag_ids': '[]',
+          'source': PlaylistSource.user.name,
+          'play_count': 0,
+          'created_at': nowMs,
+          'updated_at': nowMs,
+          'last_played_at': null,
+          'is_default': 0,
+          'created_by': null,
+        });
+      } else {
+        final old = _rowToPlaylist(existingRows.first);
+        if (old == null) return false;
+        await txn.update(
+          'playlist',
+          {
+            'name': name,
+            'description': description,
+            'cover_url': coverUrl ?? old.coverUrl,
+            'song_count': songs.length,
+            'total_duration_sec': totalSeconds,
+            'updated_at': nowMs,
+          },
+          where: 'id = ? AND COALESCE(is_default, 0) = 0',
+          whereArgs: [playlistId],
+        );
+      }
+      await txn.delete(
+        'playlist_song',
+        where: 'playlist_id = ?',
+        whereArgs: [playlistId],
+      );
+      for (var i = 0; i < songs.length; i++) {
+        final m = songs[i];
+        await txn.insert('playlist_song', {
+          'playlist_id': playlistId,
+          'music_id': m.id,
+          'cid': m.cid,
+          'position': i,
+          'payload': jsonEncode(m.toJson()),
+          'added_at': nowMs - i,
+          'added_from': 'lan_sync',
+        });
+      }
+      return true;
+    });
+    if (applied) await _loadUserPlaylists();
+    return applied;
+  }
+
+  Future<void> _replacePlaylistSongsRows(
+    DatabaseExecutor txn,
+    String playlistId,
+    List<Music> songs,
+    int nowMs,
+  ) async {
+    await txn.delete(
+      'playlist_song',
+      where: 'playlist_id = ?',
+      whereArgs: [playlistId],
+    );
+    for (var i = 0; i < songs.length; i++) {
+      final m = songs[i];
+      await txn.insert('playlist_song', {
+        'playlist_id': playlistId,
+        'music_id': m.id,
+        'cid': m.cid,
+        'position': i,
+        'payload': jsonEncode(m.toJson()),
+        'added_at': nowMs - i,
+        'added_from': 'lan_sync',
+      });
     }
   }
 
@@ -1492,6 +1737,7 @@ class PlaylistService {
         } catch (_) {}
       }
 
+      final songPlaylistIds = <String>{};
       for (final key in data.keys) {
         if (!key.startsWith('playlist_songs_')) continue;
         if (data[key] is! String) continue;
@@ -1499,6 +1745,7 @@ class PlaylistService {
         try {
           final list = jsonDecode(data[key] as String);
           if (list is! List) continue;
+          songPlaylistIds.add(id);
           var pos = 0;
           for (final entry in list) {
             try {
@@ -1514,6 +1761,17 @@ class PlaylistService {
             } catch (_) {}
           }
         } catch (_) {}
+      }
+
+      // 一律按实际写入的行数重算 song_count。
+      for (final id in songPlaylistIds) {
+        final count = await _countPlaylistSongs(txn, id);
+        await txn.update(
+          'playlist',
+          {'song_count': count},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
       }
     });
 

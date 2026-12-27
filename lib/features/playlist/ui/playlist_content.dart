@@ -27,6 +27,7 @@ class PlaylistContent extends ConsumerWidget {
     required this.onExportEntries,
     required this.onImportEntries,
     required this.onOfflineCacheAll,
+    this.onLanSync,
     this.playlistId,
     this.currentPlaylist,
     this.onRemoveSong,
@@ -54,6 +55,7 @@ class PlaylistContent extends ConsumerWidget {
   final VoidCallback onExportEntries;
   final VoidCallback onImportEntries;
   final VoidCallback onOfflineCacheAll;
+  final VoidCallback? onLanSync;
   final Function(Music)? onRemoveSong;
   final Future<bool> Function(List<Music>)? onRemoveMany;
 
@@ -90,6 +92,7 @@ class PlaylistContent extends ConsumerWidget {
               onExportEntries: onExportEntries,
               onImportEntries: onImportEntries,
               onOfflineCacheAll: onOfflineCacheAll,
+              onLanSync: onLanSync,
               canImportEntries: canImportEntries,
             ),
           ),

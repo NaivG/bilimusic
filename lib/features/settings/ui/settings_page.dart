@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/features/lan_sync/ui/sync_page.dart';
@@ -11,7 +10,6 @@ import 'package:bilimusic/features/onboarding/ui/open_onboarding.dart';
 import 'package:bilimusic/features/settings/ui/widgets/app_background_settings_section.dart';
 import 'package:bilimusic/features/settings/ui/widgets/theme_picker.dart';
 import 'package:bilimusic/shared/theme/theme_registry.dart';
-import 'package:bilimusic/shared/ui/gallery/bm_gallery_page.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_dialog.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_select_menu.dart';
 import 'package:bilimusic/shared/ui/sections/bm_page_header.dart';
@@ -446,8 +444,8 @@ class SettingsPage extends ConsumerWidget {
           menuWidth: 300,
         ),
         BmSettingsValueRow(
-          title: '设备管理',
-          subtitle: '发现设备、配对、查看本机 PIN',
+          title: '局域网同步与设备',
+          subtitle: '同步模式、配对设备、播放控制与歌单同步',
           icon: Icons.devices_outlined,
           onTap: openLanSyncPage,
         ),
@@ -502,22 +500,20 @@ class SettingsPage extends ConsumerWidget {
   }
 
   Widget _buildAboutGroup(BuildContext context) {
-    final colors = context.bmColors;
     return BmSettingsGroup(
       title: '关于',
       children: [
-        GestureDetector(
-          onLongPress: () {
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const BmGalleryPage()),
-            );
-          },
-          child: BmSettingsValueRow(
-            title: '关于应用',
-            subtitle: 'BiliMusic $appVersion · AGPL-3.0',
-            icon: Icons.info_outlined,
-            onTap: () => _showAboutDialog(context),
-          ),
+        BmSettingsValueRow(
+          title: '关于 BiliMusic',
+          subtitle: '版本 $appVersion',
+          icon: Icons.info_outlined,
+          onTap: () => ShellPageManager.instance.push(ShellPage.about),
+        ),
+        BmSettingsValueRow(
+          title: '查看引导',
+          subtitle: '重新回顾功能与上手流程',
+          icon: Icons.menu_book_outlined,
+          onTap: () => openOnboarding(context),
         ),
         BmSettingsValueRow(
           title: '更新日志',
@@ -536,20 +532,6 @@ class SettingsPage extends ConsumerWidget {
           subtitle: '查看当前保存的 Cookie 信息',
           icon: Icons.cookie_outlined,
           onTap: () => ShellPageManager.instance.push(ShellPage.cookie),
-        ),
-        BmSettingsRow(
-          title: '查看 Github 仓库',
-          subtitle: 'NaivG/BiliMusic',
-          icon: Icons.code_outlined,
-          onTap: () {
-            final url = Uri.parse('https://github.com/NaivG/BiliMusic');
-            launchUrl(url, mode: LaunchMode.externalApplication);
-          },
-          trailing: Icon(
-            Icons.open_in_new_rounded,
-            size: BmTokens.iconMenu,
-            color: colors.textTertiary,
-          ),
         ),
         BmSettingsValueRow(
           title: '音频诊断',
@@ -574,6 +556,7 @@ class SettingsPage extends ConsumerWidget {
       PlatformType.windows => 'Windows',
       PlatformType.linux => 'Linux',
       PlatformType.macos => 'macOS',
+      PlatformType.ohos => 'HarmonyOS',
       PlatformType.unknown => '本机',
     };
   }
@@ -590,64 +573,6 @@ class SettingsPage extends ConsumerWidget {
   /// 缓存上限的显示：1024 的整数倍显示 GB，其余显示 MB。
   static String _formatCacheLimitMb(int mb) =>
       mb % 1024 == 0 ? '${mb ~/ 1024} GB' : '$mb MB';
-
-  /// 「关于应用」对话框。
-  Future<void> _showAboutDialog(BuildContext context) async {
-    final colors = context.bmColors;
-    final type = context.bmType;
-    final openGuide = await showBmDialog<bool>(
-      context: context,
-      builder: (dialogContext) => BmDialog(
-        title: '关于应用',
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ClipRRect(
-              borderRadius: BmTokens.r20All,
-              child: Image.asset(
-                'assets/ic_launcher.png',
-                width: 84,
-                height: 84,
-              ),
-            ),
-            const SizedBox(height: BmTokens.s3),
-            Text(
-              'BiliMusic',
-              style: type.title.copyWith(color: colors.textPrimary),
-            ),
-            const SizedBox(height: BmTokens.s1 / 2),
-            Text(
-              '版本 $appVersion',
-              style: type.caption.copyWith(color: colors.textSecondary),
-            ),
-            const SizedBox(height: BmTokens.s3),
-            Text(
-              '另一个基于 Flutter 开发的 Bilibili 音乐播放器应用',
-              textAlign: TextAlign.center,
-              style: type.body.copyWith(color: colors.textPrimary),
-            ),
-            const SizedBox(height: BmTokens.s2),
-            Text(
-              '© 2025-2027 NaivG and contributors.',
-              style: type.caption.copyWith(color: colors.textTertiary),
-            ),
-          ],
-        ),
-        actions: [
-          BmDialogAction(
-            label: '查看引导',
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-          ),
-          BmDialogAction(
-            label: '关闭',
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-          ),
-        ],
-      ),
-    );
-    if (openGuide != true || !context.mounted) return;
-    await openOnboarding(context);
-  }
 
   Future<void> _showPrivacyPolicy(BuildContext context) {
     return showBmDialog<void>(

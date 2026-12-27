@@ -31,6 +31,7 @@ class PlaylistHero extends StatelessWidget {
     this.onExportEntries,
     this.onImportEntries,
     this.onOfflineCacheAll,
+    this.onLanSync,
     this.canImportEntries = true,
   });
 
@@ -54,6 +55,9 @@ class PlaylistHero extends StatelessWidget {
   final VoidCallback? onExportEntries;
   final VoidCallback? onImportEntries;
   final VoidCallback? onOfflineCacheAll;
+
+  /// 打开「私有同步歌单」面板（用户歌单与系统歌单可用；临时列表为 null）。
+  final VoidCallback? onLanSync;
   final bool canImportEntries;
 
   /// 横屏封面与描述之间的间距（设计稿 28，token 没有这一档）。
@@ -161,6 +165,14 @@ class PlaylistHero extends StatelessWidget {
           ),
           callback: () => onImportEntries?.call(),
         ),
+        if (onLanSync != null) ...[
+          MenuSeparator(),
+          MenuAction(
+            title: '局域网同步',
+            image: MenuImage.icon(Icons.wifi_tethering_outlined),
+            callback: () => onLanSync?.call(),
+          ),
+        ],
         MenuSeparator(),
         MenuAction(
           title: '离线缓存全部',

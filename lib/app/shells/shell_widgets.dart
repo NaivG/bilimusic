@@ -21,6 +21,11 @@ import 'package:bilimusic/features/settings/ui/title_filter_rules_page.dart';
 import 'package:bilimusic/features/diagnostics/ui/audio_backend_page.dart';
 import 'package:bilimusic/features/settings/ui/audio_dsp_page.dart';
 import 'package:bilimusic/features/settings/ui/audio_output_page.dart';
+import 'package:bilimusic/features/settings/ui/about_page.dart';
+import 'package:bilimusic/features/settings/ui/license_page.dart';
+import 'package:bilimusic/features/settings/ui/open_source_libraries_page.dart';
+import 'package:bilimusic/features/settings/ui/open_source_license_page.dart';
+import 'package:bilimusic/features/settings/logic/open_source_libraries.dart';
 import 'package:bilimusic/features/auth/ui/login_page.dart';
 import 'package:bilimusic/features/fav_sync/ui/fav_import_page.dart';
 import 'package:bilimusic/features/following/ui/following_page.dart';
@@ -102,6 +107,15 @@ Widget buildShellPageContent({
       return const TasteProfilePage();
     case ShellPage.titleFilterRules:
       return const TitleFilterRulesPage();
+    case ShellPage.about:
+      return const AboutPage();
+    case ShellPage.license:
+      return const AppLicensePage();
+    case ShellPage.openSourceLibraries:
+      return const OpenSourceLibrariesPage();
+    case ShellPage.openSourceLicense:
+      final library = args['library'] as OpenSourceLibrary?;
+      return OpenSourceLicensePage(library: library);
   }
 }
 

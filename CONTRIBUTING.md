@@ -277,7 +277,7 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 
 ## 测试
 
-现有测试位于 `test/`，按关注面分子目录：`network/`、`storage/`、`audio_stream/`、`player/`、`offline/`、`sync/`、`settings/`、`lyrics/`、`automix/`、`fav_sync/`、`onboarding/`、`shell/` 等。
+现有测试位于 `test/`，按关注面分子目录：`network/`、`storage/`、`audio_stream/`、`player/`、`playlist/`、`playlist_sync/`、`roam/`、`offline/`、`sync/`、`settings/`、`lyrics/`、`automix/`、`fav_sync/`、`onboarding/`、`shell/` 等。
 
 **什么时候必须补测试**：
 
@@ -287,6 +287,8 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 | `lib/core/storage/` 的落点与搬迁 | 补 `test/storage/`，覆盖并发开库、搬迁失败回退这类不变量 |
 | 新增纯逻辑（解析、排序、编解码、状态归并、设置序列化） | 就地补单元测试 |
 | 播放编排 / 离线缓存 / 局域网同步 | 补 `test/player/`、`test/offline/`、`test/sync/` 下的对应用例 |
+| 私有歌单同步 | 补 `test/playlist_sync/`（CRDT / 存储 / 编排）与 `test/sync/`（协议 / 合并弹窗）用例 |
+| 歌词来源 / 自定义歌词 / 偏移 | 补 `test/lyrics/` 下的对应用例 |
 | `vela/` 手表端 | 断言写进 `vela/scripts/verify.mjs`（`npm run verify`） |
 | `kaios/` 适配版 | 断言写进 `kaios/scripts/verify.mjs`（`npm run verify`） |
 | Chrome 扩展 | 断言写进 `extension/scripts/verify.mjs` |
@@ -347,12 +349,12 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 | `assets/version.json` | `version` 字段，以及 `changelog` 数组新增一条条目 |
 | `lib/shared/utils/app_version.dart` | `appVersion` 显示 / 启动版本常量 |
 
-`assets/version.json` 被 `features/update/update_checker.dart` 拉取做应用内更新比较，同时也是「设置 → 更新日志」的数据源；`app_version.dart` 用于设置页显示与首启升级检查。条目按现有风格写：
+`assets/version.json` 被 `features/update/update_checker.dart` 拉取做应用内更新比较，同时也是「设置 → 更新日志」的数据源；`app_version.dart` 用于设置 / 关于页显示与首启升级检查。条目按现有风格写：
 
 ```json
 {
-  "version": "1.12.2",
-  "date": "2026-12-20",
+  "version": "1.12.3",
+  "date": "2026-12-27",
   "changes": [
     "新增……",
     "修复……",
@@ -373,9 +375,9 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 完整策略、范围界定与上报通道见 [`SECURITY.md`](SECURITY.md)。作为贡献者，这几条是底线：
 
 1. **不提交任何凭据**：Cookie、`SESSDATA`、`refresh_token`、账号密码、设备指纹，以及含上述内容的日志或抓包文件。
-2. **出站请求只有一个装配入口**：`NetworkConfig.headersFor(uri)`；不要手写 `Cookie` 头，也不要新增绕过它的请求路径。
+2. **出站请求只有一个装配入口**：`NetworkConfig.headersFor(uri)`（媒体 CDN 走 `NetworkConfig.mediaHeaders(uri)`）；不要手写 `Cookie` 头，也不要新增绕过它的请求路径。
 3. **新增出站目标必须显式评审**：把数据发往 B 站及其 CDN 之外的域名（尤其是任何遥测、统计、错误上报服务）属于需要讨论的变更，不能顺手加上。
-4. **新依赖需评估**：引入新的 pub / npm 依赖时请说明来源与用途；Vela 端不要引入与主项目无关的依赖。
+4. **新依赖需评估**：引入新的 pub / npm 依赖时请说明来源与用途；Vela、KaiOS 端不要引入与主项目无关的依赖。
 5. **更新链路不得放宽校验**：`assets/version.json` 与 Release 解析、下载、校验、替换的链路是攻击面，改动请附带测试。
 
 > [!IMPORTANT]
@@ -406,4 +408,5 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 - 本项目采用 [GNU Affero General Public License v3.0](LICENSE)。**你提交的代码将以 AGPL-3.0 授权**；提交 PR 即表示你同意这一点，并确认你对所提交内容拥有相应权利。
 - **仅供学习交流，不得用于任何商业用途。** 引入第三方代码或资源时，请确认其许可证与 AGPL-3.0 兼容，并在 PR 中说明来源与许可证。
 - 项目图标采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)，请勿用于商业场景。
+- 「关于」页的维护者 / 贡献者名单在 `lib/features/settings/logic/about_info.dart`，头像资源放在 `assets/contributors/`。
 

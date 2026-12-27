@@ -4,34 +4,40 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:bilimusic/app/app_providers.dart';
+import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/domain/lan_sync_mode.dart';
 import 'package:bilimusic/domain/peer_device.dart';
 import 'package:bilimusic/features/lan_sync/lan_sync_providers.dart';
-import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/features/lan_sync/services/device_identity.dart';
 import 'package:bilimusic/features/lan_sync/services/lan_sync_service.dart';
 import 'package:bilimusic/features/lan_sync/services/pairing_service.dart';
-import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/features/lan_sync/ui/device_tile.dart';
+import 'package:bilimusic/features/lan_sync/ui/device_visuals.dart';
 import 'package:bilimusic/features/lan_sync/ui/pair_qr_dialog.dart';
 import 'package:bilimusic/features/lan_sync/ui/pair_request_dialog.dart';
+import 'package:bilimusic/features/lan_sync/ui/playlist_sync_section.dart';
+import 'package:bilimusic/features/lan_sync/ui/sync_panel.dart';
+import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/shared/ui/controls/bm_field.dart';
 import 'package:bilimusic/shared/ui/controls/bm_icon_button.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_dialog.dart';
+import 'package:bilimusic/shared/ui/overlay/bm_toast.dart';
+import 'package:bilimusic/shared/ui/status/bm_empty.dart';
+import 'package:bilimusic/shared/ui/surfaces/bm_card.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_typography.dart';
 import 'package:bilimusic/shared/utils/clipboard_helpers.dart';
+import 'package:bilimusic/shared/utils/responsive.dart';
 import 'package:bilimusic/shared/widgets/auto_appbar.dart';
 
-/// 局域网同步设备管理页。
+/// 局域网同步页（所有 LAN Sync 操作的统一入口）。
 ///
-/// 三段式布局：
-/// 1. 本机信息卡：设备名、平台、ID、当前 PIN
-/// 2. "已配对"列表（含已连接 / 未连接）
-/// 3. "可发现"列表（未配对的设备）
-///
-/// 顶部操作：模式切换、显示 QR、设置设备名。
+/// 从上到下：
+/// 1. 本机信息卡：设备名、平台、ID、当前 PIN、二维码
+/// 2. 配对与设备：已配对 / 可发现设备列表与配对、连接、断开、取消配对
+/// 3. 播放同步与控制：嵌入 `SyncPanel` 的远端播放、遥控、推送/跟随、队列
+/// 4. 歌单同步：可同步歌单开关、全局发起同步与冲突合并结果
 class LanSyncPage extends ConsumerStatefulWidget {
   const LanSyncPage({super.key});
 
@@ -75,51 +81,93 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
     final peersAsync = ref.watch(peersProvider);
 
     final mode = LanSyncMode.fromString(settings.lanSyncMode);
+    final isLandscape = LandscapeBreakpoints.shouldUseLandscapeLayout(context);
+    // 与设置页一致：竖屏由各组自己的 16 边距负责，横屏再补到 30。
+    final groupInset = isLandscape ? BmTokens.contentInset - BmTokens.s4 : 0.0;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AutoAppBar.generateAppBar(context: context, title: '局域网同步'),
-      body: mode == LanSyncMode.off
-          ? const _OffModeHint()
-          : ListView(
+      body: ListView(
+        padding: EdgeInsets.only(
+          bottom: BmTokens.s6 + MediaQuery.paddingOf(context).bottom,
+        ),
+        children: [
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: groupInset),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _SelfCard(
-                  name: identity.name,
-                  platform: identity.platform,
-                  id: identity.id,
-                  pin: pairing.currentPin,
-                  mode: mode,
-                  onChangeName: () => _editDeviceName(identity.name),
-                  onShowQr: () => _showQr(identity, pairing),
-                  onRotatePin: () => _rotatePin(pairing),
-                ),
-                const SizedBox(height: 12),
-                peersAsync.when(
-                  data: (peers) => _PeerSection(
-                    peers: peers,
-                    localMode: mode,
-                    onPair: (peer, pin) => _startPairWithDialog(peer, pin),
-                    onConnectPublic: (peer) =>
-                        ref.read(lanSyncServiceProvider).connectPublic(peer),
-                    onConnectPaired: (peer) =>
-                        ref.read(lanSyncServiceProvider).connectPaired(peer),
-                    onDisconnect: (id) =>
-                        ref.read(lanSyncServiceProvider).disconnect(id),
-                    onUnpair: (id) =>
-                        ref.read(lanSyncServiceProvider).unpair(id),
+                if (mode == LanSyncMode.off)
+                  const _OffModeHint()
+                else ...[
+                  _SelfCard(
+                    name: identity.name,
+                    platform: identity.platform,
+                    id: identity.id,
+                    pin: pairing.currentPin,
+                    mode: mode,
+                    onChangeName: () => _editDeviceName(identity.name),
+                    onShowQr: () => _showQr(identity, pairing),
+                    onRotatePin: () => _rotatePin(pairing),
                   ),
-                  loading: () => const Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Center(child: CircularProgressIndicator()),
+                  peersAsync.when(
+                    data: (peers) => _PeerSection(
+                      peers: peers,
+                      localMode: mode,
+                      onPair: (peer, pin) => _startPairWithDialog(peer, pin),
+                      onConnectPublic: (peer) =>
+                          ref.read(lanSyncServiceProvider).connectPublic(peer),
+                      onConnectPaired: (peer) =>
+                          ref.read(lanSyncServiceProvider).connectPaired(peer),
+                      onDisconnect: (id) =>
+                          ref.read(lanSyncServiceProvider).disconnect(id),
+                      onUnpair: (id) =>
+                          ref.read(lanSyncServiceProvider).unpair(id),
+                    ),
+                    loading: () => _GroupBlock(
+                      title: '配对与设备',
+                      child: BmCard(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: BmTokens.s8,
+                          ),
+                          child: Center(
+                            child: SizedBox(
+                              width: BmTokens.iconLarge,
+                              height: BmTokens.iconLarge,
+                              child: const CircularProgressIndicator(
+                                strokeWidth: 2,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    error: (e, _) => _GroupBlock(
+                      title: '配对与设备',
+                      child: BmCard(
+                        child: BmEmptyState(
+                          compact: true,
+                          icon: Icons.error_outline_rounded,
+                          title: '加载设备列表失败',
+                          message: '$e',
+                        ),
+                      ),
+                    ),
                   ),
-                  error: (e, _) => Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text('加载失败: $e'),
+                  const _GroupBlock(
+                    title: '播放同步与控制',
+                    child: SyncPanel(embedded: true),
                   ),
-                ),
-                const SizedBox(height: 80),
+                  const SizedBox(height: BmTokens.s4),
+                  const PlaylistSyncSection(),
+                ],
               ],
             ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -154,6 +202,7 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
       builder: (dialogContext) => BmDialog(
         title: '重置 PIN？',
         message: '重置后其他设备需要重新输入新 PIN 才能连接。',
+        destructive: true,
         actions: [
           BmDialogAction(
             label: '取消',
@@ -183,14 +232,17 @@ class _LanSyncPageState extends ConsumerState<LanSyncPage> {
       builder: (_) => _WaitingForPeerDialog(peer: peer),
     );
     if (!mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
     if (result?.ok == true) {
-      messenger.showSnackBar(SnackBar(content: Text('与 ${peer.name} 配对成功')));
+      showBmToast(
+        context,
+        '与 ${peer.name} 配对成功',
+        status: BmToastStatus.success,
+      );
     } else {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('与 ${peer.name} 配对失败：${result?.reason ?? "对方无响应"}'),
-        ),
+      showBmToast(
+        context,
+        '与 ${peer.name} 配对失败：${result?.reason ?? "对方无响应"}',
+        status: BmToastStatus.error,
       );
     }
   }
@@ -229,6 +281,7 @@ class _EditDeviceNameDialogState extends State<_EditDeviceNameDialog> {
         hintText: '对方看到的名称',
         autofocus: true,
         maxLength: 24,
+        textInputAction: TextInputAction.done,
         onSubmitted: (value) => Navigator.of(context).pop(value),
       ),
       actions: [
@@ -247,47 +300,91 @@ class _OffModeHint extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.wifi_off,
-              size: 64,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              '局域网同步已关闭',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '前往"设置 → 局域网同步"开启后才能发现其他设备。',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        BmTokens.s4,
+        BmTokens.s5,
+        BmTokens.s4,
+        0,
+      ),
+      child: const BmCard(
+        child: BmEmptyState(
+          icon: Icons.wifi_off_rounded,
+          title: '局域网同步已关闭',
+          message: '请先在「设置 → 局域网同步」中选择「私有」或「公共」模式，才能发现设备并同步。',
         ),
       ),
     );
   }
 }
 
-class _SelfCard extends StatelessWidget {
-  final String name;
-  final String platform;
-  final String id;
-  final String pin;
-  final LanSyncMode mode;
-  final VoidCallback onChangeName;
-  final VoidCallback onShowQr;
-  final VoidCallback onRotatePin;
+/// 设置页风格的分组标题 + 卡片。
+class _GroupBlock extends StatelessWidget {
+  const _GroupBlock({required this.title, required this.child});
 
+  final String title;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        BmTokens.s4,
+        BmTokens.s5,
+        BmTokens.s4,
+        0,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [_GroupLabel(title), child],
+      ),
+    );
+  }
+}
+
+class _GroupLabel extends StatelessWidget {
+  const _GroupLabel(this.title);
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.bmColors;
+    final type = context.bmType;
+    return Padding(
+      padding: const EdgeInsets.only(
+        left: BmTokens.s1,
+        right: BmTokens.s1,
+        bottom: BmTokens.s2 / 2,
+      ),
+      child: Text(
+        title,
+        style: type.label.copyWith(
+          color: colors.textSecondary,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.2,
+        ),
+      ),
+    );
+  }
+}
+
+class _CardDivider extends StatelessWidget {
+  const _CardDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: BmTokens.s4),
+      child: SizedBox(
+        height: BmTokens.hairlineWidth,
+        child: ColoredBox(color: context.bmColors.hairline),
+      ),
+    );
+  }
+}
+
+class _SelfCard extends StatelessWidget {
   const _SelfCard({
     required this.name,
     required this.platform,
@@ -299,140 +396,230 @@ class _SelfCard extends StatelessWidget {
     required this.onRotatePin,
   });
 
+  final String name;
+  final String platform;
+  final String id;
+  final String pin;
+  final LanSyncMode mode;
+  final VoidCallback onChangeName;
+  final VoidCallback onShowQr;
+  final VoidCallback onRotatePin;
+
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Card(
-      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    final colors = context.bmColors;
+    final type = context.bmType;
+    final platformAccent = platformColor(platform);
+    final pinReady = pin.isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        BmTokens.s4,
+        BmTokens.s5,
+        BmTokens.s4,
+        0,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const _GroupLabel('本机设备'),
+          BmCard(
+            child: Column(
               children: [
-                Icon(Icons.smartphone, color: colorScheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  '本机',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    color: colorScheme.onSurface,
+                Padding(
+                  padding: const EdgeInsets.all(BmTokens.s4),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: platformAccent.withValues(
+                            alpha: BmAlpha.selected,
+                          ),
+                          borderRadius: BmTokens.r14All,
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          platformIcon(platform),
+                          size: BmTokens.iconLarge,
+                          color: platformAccent,
+                        ),
+                      ),
+                      const SizedBox(width: BmTokens.s3),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: type.bodyStrong.copyWith(
+                                      color: colors.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: BmTokens.s2),
+                                DeviceModeChip(mode),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              platformLabel(platform),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: type.caption.copyWith(
+                                color: colors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: BmTokens.s2),
+                      BmIconButton(
+                        icon: Icons.qr_code_2_rounded,
+                        tooltip: '显示配对二维码',
+                        soft: true,
+                        onPressed: onShowQr,
+                      ),
+                    ],
                   ),
                 ),
-                const Spacer(),
-                Text(
-                  _modeLabel(mode),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: colorScheme.primary,
-                    fontWeight: FontWeight.w500,
+                const _CardDivider(),
+                _InfoRow(
+                  label: '设备名',
+                  value: name,
+                  trailing: BmIconButton(
+                    icon: Icons.edit_outlined,
+                    tooltip: '修改设备名',
+                    size: BmIconButtonSize.sm,
+                    onPressed: onChangeName,
+                  ),
+                ),
+                const _CardDivider(),
+                _InfoRow(label: '平台', value: platformLabel(platform)),
+                const _CardDivider(),
+                _InfoRow(
+                  label: '设备 ID',
+                  value: id,
+                  monospace: true,
+                  trailing: BmIconButton(
+                    icon: Icons.copy_rounded,
+                    tooltip: '复制设备 ID',
+                    size: BmIconButtonSize.sm,
+                    onPressed: () => copyToClipboard(context, id),
+                  ),
+                ),
+                const _CardDivider(),
+                _InfoRow(
+                  label: '配对 PIN',
+                  value: pinReady ? pin : '未加载',
+                  monospace: pinReady,
+                  emphasize: pinReady,
+                  valueColor: pinReady
+                      ? colors.textPrimary
+                      : colors.textTertiary,
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      BmIconButton(
+                        icon: Icons.copy_rounded,
+                        tooltip: '复制 PIN',
+                        size: BmIconButtonSize.sm,
+                        onPressed: pinReady
+                            ? () => copyToClipboard(context, pin)
+                            : null,
+                      ),
+                      BmIconButton(
+                        icon: Icons.refresh_rounded,
+                        tooltip: '重置 PIN',
+                        size: BmIconButtonSize.sm,
+                        onPressed: onRotatePin,
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            _Field(label: '设备名', value: name, onEdit: onChangeName),
-            const SizedBox(height: 6),
-            _Field(label: '平台', value: platform),
-            const SizedBox(height: 6),
-            _Field(label: 'ID', value: id, monospace: true, copyValue: id),
-            const SizedBox(height: 6),
-            _Field(
-              label: 'PIN',
-              value: pin.isEmpty ? '未加载' : pin,
-              monospace: true,
-              copyValue: pin,
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  BmIconButton(
-                    icon: Icons.refresh,
-                    tooltip: '重置 PIN',
-                    size: BmIconButtonSize.sm,
-                    onPressed: onRotatePin,
-                  ),
-                  BmIconButton(
-                    icon: Icons.qr_code_2,
-                    tooltip: '显示二维码',
-                    size: BmIconButtonSize.sm,
-                    onPressed: onShowQr,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
-
-  static String _modeLabel(LanSyncMode m) {
-    return switch (m) {
-      LanSyncMode.off => '已关闭',
-      LanSyncMode.private => '私有模式',
-      LanSyncMode.public => '公共模式',
-    };
-  }
 }
 
-class _Field extends StatelessWidget {
-  final String label;
-  final String value;
-  final bool monospace;
-  final String? copyValue;
-  final VoidCallback? onEdit;
-  final Widget? trailing;
-
-  const _Field({
+/// 左标签 / 右值的单行信息。长值单行省略，由 trailing 提供编辑、复制等动作。
+class _InfoRow extends StatelessWidget {
+  const _InfoRow({
     required this.label,
     required this.value,
     this.monospace = false,
-    this.copyValue,
-    this.onEdit,
+    this.emphasize = false,
+    this.valueColor,
     this.trailing,
   });
 
+  final String label;
+  final String value;
+  final bool monospace;
+  final bool emphasize;
+  final Color? valueColor;
+  final Widget? trailing;
+
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 64,
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+    final colors = context.bmColors;
+    final type = context.bmType;
+    final style = monospace
+        ? BmTypography.numeric(
+            type.label.copyWith(
+              fontFamily: 'monospace',
+              fontSize: emphasize ? 15 : 13,
+              fontWeight: emphasize ? FontWeight.w700 : FontWeight.w500,
+              letterSpacing: emphasize ? 1.2 : 0.2,
+              color: valueColor ?? colors.textPrimary,
             ),
-          ),
+          )
+        : type.body.copyWith(color: valueColor ?? colors.textPrimary);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 44),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          BmTokens.s4,
+          BmTokens.s1 / 2,
+          BmTokens.s2,
+          BmTokens.s1 / 2,
         ),
-        Expanded(
-          child: Text(
-            value,
-            style: TextStyle(
-              fontSize: monospace ? 13 : 14,
-              fontFamily: monospace ? 'monospace' : null,
+        child: Row(
+          children: [
+            SizedBox(
+              width: 76,
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: type.caption.copyWith(color: colors.textTertiary),
+              ),
             ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+            Expanded(
+              child: Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+            if (trailing != null) ...[
+              const SizedBox(width: BmTokens.s1),
+              trailing!,
+            ],
+          ],
         ),
-        if (onEdit != null)
-          BmIconButton(
-            icon: Icons.edit,
-            size: BmIconButtonSize.sm,
-            onPressed: onEdit,
-          ),
-        if (copyValue != null && copyValue!.isNotEmpty)
-          BmIconButton(
-            icon: Icons.copy,
-            size: BmIconButtonSize.sm,
-            onPressed: () => copyToClipboard(context, copyValue!),
-          ),
-        ?trailing,
-      ],
+      ),
     );
   }
 }
@@ -480,13 +667,19 @@ class _WaitingForPeerDialogState extends ConsumerState<_WaitingForPeerDialog> {
   Widget build(BuildContext context) {
     final colors = context.bmColors;
     final type = context.bmType;
+    final pin = ref.watch(pairingServiceProvider).currentPin;
+    final pinReady = pin.isNotEmpty;
     return BmDialog(
       title: '等待对方响应',
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          CircularProgressIndicator(color: colors.accent),
-          const SizedBox(height: BmTokens.s3),
+          const SizedBox(
+            width: BmTokens.iconLarge + BmTokens.s1,
+            height: BmTokens.iconLarge + BmTokens.s1,
+            child: CircularProgressIndicator(strokeWidth: 3),
+          ),
+          const SizedBox(height: BmTokens.s4),
           Text(
             '正在等待 ${widget.peer.name} 在其设备上确认配对…',
             textAlign: TextAlign.center,
@@ -494,9 +687,66 @@ class _WaitingForPeerDialogState extends ConsumerState<_WaitingForPeerDialog> {
           ),
           const SizedBox(height: BmTokens.s2),
           Text(
-            '对方需要在弹窗中输入你的 6 位 PIN 后双方才配对成功。',
+            '请在对方设备的「配对请求」弹窗中输入以下本机的 6 位 PIN：',
             textAlign: TextAlign.center,
-            style: type.caption.copyWith(color: colors.textTertiary),
+            style: type.caption.copyWith(color: colors.textSecondary),
+          ),
+          const SizedBox(height: BmTokens.s3),
+          Container(
+            padding: const EdgeInsets.fromLTRB(
+              BmTokens.s4,
+              BmTokens.s3,
+              BmTokens.s2,
+              BmTokens.s3,
+            ),
+            decoration: BoxDecoration(
+              color: colors.fillMuted,
+              borderRadius: BmTokens.r14All,
+              border: Border.all(
+                color: colors.hairline,
+                width: BmTokens.hairlineWidth,
+              ),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '本机配对 PIN',
+                        style: type.caption.copyWith(
+                          color: colors.textTertiary,
+                        ),
+                      ),
+                      const SizedBox(height: BmTokens.s1 / 2),
+                      Text(
+                        pinReady ? pin : '未加载',
+                        style: BmTypography.numeric(
+                          type.section.copyWith(
+                            color: pinReady
+                                ? colors.textPrimary
+                                : colors.textTertiary,
+                            fontFamily: pinReady ? 'monospace' : null,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: pinReady ? 4 : null,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                BmIconButton(
+                  icon: Icons.copy_rounded,
+                  tooltip: '复制 PIN',
+                  soft: true,
+                  onPressed: pinReady
+                      ? () => copyToClipboard(context, pin)
+                      : null,
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -530,83 +780,84 @@ class _PeerSection extends StatelessWidget {
     final unpaired = peers.where((p) => !p.isPaired).toList();
 
     if (peers.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
-        child: Column(
-          children: [
-            Icon(
-              Icons.search_off,
-              size: 48,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '暂未发现局域网内的其他 BiliMusic 设备',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '请确认所有设备连接到同一 WiFi/路由器',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
+      return const _GroupBlock(
+        title: '配对与设备',
+        child: BmCard(
+          child: BmEmptyState(
+            compact: true,
+            icon: Icons.search_off_rounded,
+            title: '暂未发现局域网内的其他设备',
+            message: '请确认所有设备连接到同一 WiFi / 路由器',
+          ),
         ),
       );
     }
 
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (paired.isNotEmpty) ...[
-          const _SectionHeader('已配对'),
-          ...paired.map((p) {
-            // 已配对但当前离线(mDNS lost 但 isPaired 仍为 true)时 p.host
-            // 仍指向最后一次见到时的地址,点「连接」由服务层负责 connect 失败处理
-            return DeviceTile(
-              peer: p,
-              onConnectPairedTap: p.isConnected
-                  ? null
-                  : () => onConnectPaired(p),
-              onDisconnectTap: p.isConnected
-                  ? () => _confirmDisconnect(context, p, onDisconnect)
-                  : null,
-              onUnpairTap: p.isConnected
-                  ? () => _confirmUnpair(context, p, onUnpair)
-                  : null,
-            );
-          }),
-        ],
-        if (unpaired.isNotEmpty) ...[
-          const _SectionHeader('可发现'),
-          ...unpaired.map((p) {
-            final requiresPrivate =
-                localMode.acceptsPrivate && p.mode.acceptsPrivate;
-            // 公共模式已连接的对端会落到这里(无配对概念),
-            // 同样需要能断开 → 总是注入 onDisconnectTap,DeviceTile 内部按状态分发
-            return DeviceTile(
-              peer: p,
-              requiresPrivate: requiresPrivate,
-              onPairTap: () => _onUnpairedTap(
-                context: context,
-                peer: p,
-                requiresPrivate: requiresPrivate,
-                onPair: onPair,
-                onConnectPublic: onConnectPublic,
-              ),
-              onDisconnectTap: p.isConnected
-                  ? () => _confirmDisconnect(context, p, onDisconnect)
-                  : null,
-            );
-          }),
-        ],
+        if (paired.isNotEmpty)
+          _GroupBlock(
+            title: '已配对设备',
+            child: _buildDeviceCard(
+              paired.map((p) {
+                // 已配对但当前离线(mDNS lost 但 isPaired 仍为 true)时 p.host
+                // 仍指向最后一次见到时的地址,点「连接」由服务层负责 connect 失败处理
+                return DeviceTile(
+                  peer: p,
+                  onConnectPairedTap: p.isConnected
+                      ? null
+                      : () => onConnectPaired(p),
+                  onDisconnectTap: p.isConnected
+                      ? () => _confirmDisconnect(context, p, onDisconnect)
+                      : null,
+                  onUnpairTap: p.isConnected
+                      ? () => _confirmUnpair(context, p, onUnpair)
+                      : null,
+                );
+              }).toList(),
+            ),
+          ),
+        if (unpaired.isNotEmpty)
+          _GroupBlock(
+            title: '可发现设备',
+            child: _buildDeviceCard(
+              unpaired.map((p) {
+                final requiresPrivate =
+                    localMode.acceptsPrivate && p.mode.acceptsPrivate;
+                // 公共模式已连接的对端会落到这里(无配对概念),
+                // 同样需要能断开 → 总是注入 onDisconnectTap,DeviceTile 内部按状态分发
+                return DeviceTile(
+                  peer: p,
+                  requiresPrivate: requiresPrivate,
+                  onPairTap: () => _onUnpairedTap(
+                    context: context,
+                    peer: p,
+                    requiresPrivate: requiresPrivate,
+                    onPair: onPair,
+                    onConnectPublic: onConnectPublic,
+                  ),
+                  onDisconnectTap: p.isConnected
+                      ? () => _confirmDisconnect(context, p, onDisconnect)
+                      : null,
+                );
+              }).toList(),
+            ),
+          ),
       ],
+    );
+  }
+
+  Widget _buildDeviceCard(List<Widget> tiles) {
+    return BmCard(
+      child: Column(
+        children: [
+          for (var i = 0; i < tiles.length; i++) ...[
+            if (i > 0) const _CardDivider(),
+            tiles[i],
+          ],
+        ],
+      ),
     );
   }
 
@@ -634,6 +885,7 @@ class _PeerSection extends StatelessWidget {
       builder: (dialogContext) => BmDialog(
         title: '断开连接？',
         message: '确定断开与 "${peer.name}" 的连接？\n配对信息会保留,可在列表中再次连接。',
+        destructive: true,
         actions: [
           BmDialogAction(
             label: '返回',
@@ -659,6 +911,7 @@ class _PeerSection extends StatelessWidget {
       builder: (dialogContext) => BmDialog(
         title: '取消配对？',
         message: '确定取消与 "${peer.name}" 的配对？\n需要重新输入 PIN 才能再次连接。',
+        destructive: true,
         actions: [
           BmDialogAction(
             label: '返回',
@@ -737,6 +990,7 @@ class _EnterPinDialogState extends State<_EnterPinDialog> {
             autofocus: true,
             keyboardType: TextInputType.number,
             maxLength: 6,
+            textInputAction: TextInputAction.done,
             onChanged: (_) => setState(() {}),
             onSubmitted: (_) => _submit(),
           ),
@@ -753,26 +1007,6 @@ class _EnterPinDialogState extends State<_EnterPinDialog> {
           onPressed: _submit,
         ),
       ],
-    );
-  }
-}
-
-class _SectionHeader extends StatelessWidget {
-  final String title;
-  const _SectionHeader(this.title);
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-      child: Text(
-        title,
-        style: TextStyle(
-          fontSize: 14,
-          fontWeight: FontWeight.w600,
-          color: Theme.of(context).colorScheme.primary,
-        ),
-      ),
     );
   }
 }

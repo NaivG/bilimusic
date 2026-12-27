@@ -6,7 +6,7 @@
  */
 
 export const APP_VERSION =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.12.1'
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.12.3'
 export const BUILD_TARGET =
   typeof __KAIOS_TARGET__ !== 'undefined' ? __KAIOS_TARGET__ : 'k25'
 

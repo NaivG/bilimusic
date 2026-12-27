@@ -13,6 +13,7 @@ IconData platformIcon(String platform) {
     'windows' => Icons.laptop_windows,
     'macos' => Icons.laptop_mac,
     'linux' => Icons.computer,
+    'ohos' => Icons.smartphone,
     _ => Icons.device_unknown,
   };
 }
@@ -24,6 +25,7 @@ String platformLabel(String platform) {
     'windows' => 'Windows',
     'macos' => 'macOS',
     'linux' => 'Linux',
+    'ohos' => 'HarmonyOS',
     _ => platform,
   };
 }
@@ -35,6 +37,7 @@ Color platformColor(String platform) {
     'windows' => Colors.blue,
     'macos' => Colors.indigo,
     'linux' => Colors.orange,
+    'ohos' => Colors.cyan,
     _ => Colors.grey,
   };
 }

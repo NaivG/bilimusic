@@ -13,7 +13,7 @@ class PeerDevice {
   /// 用户可见的设备名。
   final String name;
 
-  /// 平台标识：`android` / `windows` / `macos` / `linux` / `ios`。
+  /// 平台标识：`android` / `windows` / `macos` / `linux` / `ios` / `ohos`。
   final String platform;
 
   /// 对端在 mDNS TXT 中声明的模式。

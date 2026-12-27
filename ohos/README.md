@@ -13,9 +13,12 @@
 .\tool\ohos_build.ps1                                   # 模拟器 x64 debug
 .\tool\ohos_build.ps1 -TargetPlatform ohos-arm64        # 真机
 .\tool\ohos_build.ps1 -TargetPlatform ohos-arm64 -Release
+.\tool\ohos_build.ps1 -TargetPlatform ohos-arm64 -Release -Format app  # 编译 .app 安装包
 ```
 
-产物：`build\ohos\hap\entry-default-signed.hap`。
+产物：
+- `-Format hap`（默认）：`build\ohos\hap\entry-default-signed.hap`
+- `-Format app`：`build\ohos\app\ohos-default-signed.app`
 
 装到设备/模拟器：
 

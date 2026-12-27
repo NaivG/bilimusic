@@ -14,7 +14,17 @@ import 'package:bilimusic/features/lan_sync/services/lan_sync_service.dart';
 import 'package:bilimusic/features/lan_sync/ui/device_visuals.dart';
 import 'package:bilimusic/features/lan_sync/ui/sync_page.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
+import 'package:bilimusic/shared/motion/bm_pressable.dart';
+import 'package:bilimusic/shared/motion/motion_scope.dart';
+import 'package:bilimusic/shared/motion/motion_tokens.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_dialog.dart';
+import 'package:bilimusic/shared/ui/overlay/bm_sheet.dart';
+import 'package:bilimusic/shared/ui/overlay/bm_toast.dart';
+import 'package:bilimusic/shared/ui/status/bm_empty.dart';
+import 'package:bilimusic/shared/ui/surfaces/bm_card.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
+import 'package:bilimusic/shared/ui/tokens/bm_typography.dart';
 import 'package:bilimusic/shared/utils/dialog_helpers.dart';
 import 'package:bilimusic/shared/utils/formatters.dart';
 
@@ -22,15 +32,11 @@ import 'package:bilimusic/shared/utils/formatters.dart';
 ///
 /// 面板与入口解耦：当前从播放详情页「更多」操作单进入（临时接线，
 /// 见 [syncPanelSheetAction]），后续挪到常驻入口时本函数直接复用。
-Future<void> showSyncPanel(BuildContext context) {
-  return showModalBottomSheet<void>(
+Future<void> showSyncPanel(BuildContext context) async {
+  await showBmSheet<void>(
     context: context,
-    backgroundColor: Colors.grey[900],
-    isScrollControlled: true,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-    ),
-    builder: (_) => const SyncPanel(),
+    maxHeightFactor: 0.88,
+    builder: (_) => const BmSheet(padding: EdgeInsets.zero, child: SyncPanel()),
   );
 }
 
@@ -61,7 +67,11 @@ SheetAction syncPanelSheetAction(BuildContext context, {int onlinePeers = 0}) {
 /// 数据源：[connectedPeersProvider]（在线成员）与 [remoteNowPlayingMapProvider]
 /// （各成员最近一次推送的快照）。
 class SyncPanel extends ConsumerStatefulWidget {
-  const SyncPanel({super.key});
+  const SyncPanel({super.key, this.embedded = false});
+
+  /// 嵌入「局域网同步」页作为「播放同步与控制」区块时隐藏弹层外壳，
+  /// 使用紧凑的非滚动内容交给页面 ListView 统一滚动。
+  final bool embedded;
 
   @override
   ConsumerState<SyncPanel> createState() => _SyncPanelState();
@@ -116,34 +126,53 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
     _stamp(remote);
     _syncTicker(remote?.isPlaying ?? false);
 
-    return SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.82,
-        ),
+    if (widget.embedded) {
+      return BmCard(
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const _DragHandle(),
-            _PanelHeader(
-              mode: mode,
-              localName: identity.name,
-              onlineCount: peers.length,
-              onManageDevices: _openDeviceManager,
-            ),
-            if (selected != null)
+            if (selected != null) ...[
               _MemberChips(
                 peers: peers,
                 remotes: remotes,
                 selectedId: selected.id,
+                horizontalPadding: BmTokens.s4,
                 onSelect: _selectPeer,
               ),
-            const Divider(height: 1, color: Colors.white12),
-            Flexible(child: _buildBody(mode, selected, remote)),
+              const _Hairline(),
+            ],
+            _buildBody(mode, selected, remote),
           ],
         ),
-      ),
+      );
+    }
+
+    final body = _buildBody(mode, selected, remote);
+    final isHint = mode == LanSyncMode.off || selected == null;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _PanelHeader(
+          mode: mode,
+          localName: identity.name,
+          onlineCount: peers.length,
+          onManageDevices: _openDeviceManager,
+        ),
+        if (selected != null)
+          _MemberChips(
+            peers: peers,
+            remotes: remotes,
+            selectedId: selected.id,
+            horizontalPadding: BmTokens.s5,
+            onSelect: _selectPeer,
+          ),
+        const _Hairline(),
+        // 提示态自然高度，不占满整张底部单；设备详情接 Flexible 滚动。
+        if (isHint) body else Flexible(child: body),
+      ],
     );
   }
 
@@ -154,32 +183,43 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
   ) {
     if (mode == LanSyncMode.off) {
       return _PanelHint(
-        icon: Icons.wifi_off,
+        icon: Icons.wifi_off_rounded,
         title: '局域网同步已关闭',
         description: '在「设置 → 局域网同步」里选私有模式后，才能与其它设备互相同步与控制。',
-        actionLabel: '设备管理',
-        onAction: _openDeviceManager,
+        compact: widget.embedded,
+        actionLabel: widget.embedded ? null : '设备管理',
+        onAction: widget.embedded ? null : _openDeviceManager,
       );
     }
     if (peer == null) {
       return _PanelHint(
-        icon: Icons.devices_other,
+        icon: Icons.devices_other_rounded,
         title: '组内暂无在线设备',
-        description: '同一 WiFi 下已配对的设备会自动连接；未配对的设备请先在设备管理页完成配对。',
-        actionLabel: '设备管理',
-        onAction: _openDeviceManager,
+        description: widget.embedded
+            ? '已配对的设备会自动连接；未配对的设备请先在上方「配对与设备」完成配对。'
+            : '同一 WiFi 下已配对的设备会自动连接；未配对的设备请先在设备管理页完成配对。',
+        compact: widget.embedded,
+        actionLabel: widget.embedded ? null : '设备管理',
+        onAction: widget.embedded ? null : _openDeviceManager,
       );
     }
 
     final canControl = _canControl(peer);
     final music = remote?.music;
+    final horizontal = widget.embedded ? BmTokens.s4 : BmTokens.s5;
 
     return ListView(
       shrinkWrap: true,
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+      physics: widget.embedded ? const NeverScrollableScrollPhysics() : null,
+      padding: EdgeInsets.fromLTRB(
+        horizontal,
+        widget.embedded ? BmTokens.s4 : BmTokens.s3,
+        horizontal,
+        widget.embedded ? BmTokens.s4 : BmTokens.s6,
+      ),
       children: [
         _DeviceSummary(peer: peer),
-        const SizedBox(height: 14),
+        const SizedBox(height: BmTokens.s3),
         if (remote == null || music == null)
           _NoSnapshotHint(onRefresh: () => _requestState(peer.id))
         else ...[
@@ -198,7 +238,7 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
               );
             },
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: BmTokens.s3),
           _RemoteTransport(
             enabled: canControl,
             playing: remote.isPlaying,
@@ -210,7 +250,7 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
             onNext: () => _send(peer.id, CmdActions.next),
           ),
         ],
-        const SizedBox(height: 18),
+        const SizedBox(height: BmTokens.s4),
         _PanelActions(
           peerName: peer.name,
           hasRemoteQueue: (remote?.queue.isNotEmpty ?? false),
@@ -220,7 +260,7 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
           onDisconnect: () => _confirmDisconnect(peer),
         ),
         if (remote != null && remote.queue.isNotEmpty) ...[
-          const SizedBox(height: 18),
+          const SizedBox(height: BmTokens.s4),
           _RemoteQueue(
             remote: remote,
             enabled: canControl,
@@ -292,7 +332,7 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
         .read(lanSyncServiceProvider)
         .sendRemoteCommand(peerId, action, payload: payload);
     if (ok || !mounted) return;
-    _toast('指令未发送：该设备未处于私有连接状态');
+    _toast('指令未发送：该设备未处于私有连接状态', status: BmToastStatus.error);
   }
 
   /// 让本机跟随选中设备的队列播放。
@@ -302,7 +342,7 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
   /// 并由 `adoptRemotePlaylist` 负责退出本机正在进行的漫游。
   Future<void> _followRemote(PeerDevice peer, RemoteNowPlaying remote) async {
     if (remote.queue.isEmpty) {
-      _toast('该设备没有共享队列（公共只读连接），无法跟随');
+      _toast('该设备没有共享队列（公共只读连接），无法跟随', status: BmToastStatus.error);
       return;
     }
     final coordinator = ref.read(playerCoordinatorProvider);
@@ -315,6 +355,7 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
     _toast(
       '已跟随「${peer.name}」的队列（${remote.queue.length} 首）'
       '${wasRoaming ? '，已退出漫游' : ''}',
+      status: BmToastStatus.success,
     );
   }
 
@@ -325,7 +366,7 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
   Future<void> _pushCurrentMusic(PeerDevice peer) async {
     final music = ref.read(playerCoordinatorProvider).currentMusic;
     if (music == null) {
-      _toast('本机当前没有播放中的曲目');
+      _toast('本机当前没有播放中的曲目', status: BmToastStatus.error);
       return;
     }
     try {
@@ -335,9 +376,16 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
       final ok = ref
           .read(lanSyncServiceProvider)
           .pushMusicToPeer(peer.id, detailed);
-      _toast(ok ? '已推送到「${peer.name}」：${detailed.title}' : '推送失败：该设备未处于私有连接状态');
+      if (ok) {
+        _toast(
+          '已推送到「${peer.name}」：${detailed.title}',
+          status: BmToastStatus.success,
+        );
+      } else {
+        _toast('推送失败：该设备未处于私有连接状态', status: BmToastStatus.error);
+      }
     } catch (e) {
-      if (mounted) _toast('推送失败：$e');
+      if (mounted) _toast('推送失败：$e', status: BmToastStatus.error);
     }
   }
 
@@ -347,6 +395,7 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
       builder: (dialogContext) => BmDialog(
         title: '断开连接？',
         message: '确定断开与「${peer.name}」的连接？\n配对信息会保留，可在设备管理页再次连接。',
+        destructive: true,
         actions: [
           BmDialogAction(
             label: '返回',
@@ -363,7 +412,7 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
     await ref.read(lanSyncServiceProvider).disconnect(peer.id);
     if (!mounted) return;
     setState(() => _selectedPeerId = null);
-    _toast('已断开与「${peer.name}」的连接');
+    _toast('已断开与「${peer.name}」的连接', status: BmToastStatus.success);
   }
 
   /// 关闭面板并跳到设备管理页（配对、改设备名、看 PIN 都在那里）。
@@ -372,28 +421,23 @@ class _SyncPanelState extends ConsumerState<SyncPanel> {
     openLanSyncPage();
   }
 
-  void _toast(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
-    );
+  void _toast(String message, {BmToastStatus status = BmToastStatus.neutral}) {
+    if (!mounted) return;
+    showBmToast(context, message, status: status);
   }
 }
 
 // ==================== 结构件 ====================
 
-class _DragHandle extends StatelessWidget {
-  const _DragHandle();
+/// 0.5px 分割线。
+class _Hairline extends StatelessWidget {
+  const _Hairline();
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: 36,
-      height: 4,
-      margin: const EdgeInsets.only(top: 10),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.3),
-        borderRadius: BorderRadius.circular(2),
-      ),
+    return SizedBox(
+      height: BmTokens.hairlineWidth,
+      child: ColoredBox(color: context.bmColors.hairline),
     );
   }
 }
@@ -413,43 +457,46 @@ class _PanelHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.bmColors;
+    final type = context.bmType;
     final summary = mode == LanSyncMode.off
         ? '本机「$localName」· 同步已关闭'
         : '${_modeLabel(mode)} · 本机「$localName」· $onlineCount 台在线';
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+      padding: const EdgeInsets.fromLTRB(
+        BmTokens.s5,
+        BmTokens.s2,
+        BmTokens.s4,
+        BmTokens.s3,
+      ),
       child: Row(
         children: [
-          const Icon(Icons.cast_rounded, color: Colors.white, size: 20),
-          const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
+                Text(
                   '同步面板',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: type.section.copyWith(color: colors.textPrimary),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   summary,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white60, fontSize: 12),
+                  style: type.caption.copyWith(color: colors.textSecondary),
                 ),
               ],
             ),
           ),
-          TextButton.icon(
-            onPressed: onManageDevices,
-            icon: const Icon(Icons.tune, size: 16),
-            label: const Text('设备管理'),
-            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+          const SizedBox(width: BmTokens.s3),
+          _PillButton(
+            label: '设备管理',
+            icon: Icons.tune_rounded,
+            dense: true,
+            onTap: onManageDevices,
           ),
         ],
       ),
@@ -470,34 +517,39 @@ class _MemberChips extends StatelessWidget {
   final List<PeerDevice> peers;
   final Map<String, RemoteNowPlaying> remotes;
   final String selectedId;
+  final double horizontalPadding;
   final void Function(PeerDevice peer) onSelect;
 
   const _MemberChips({
     required this.peers,
     required this.remotes,
     required this.selectedId,
+    required this.horizontalPadding,
     required this.onSelect,
   });
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 52,
-      child: ListView(
+      height: BmTokens.controlMd + BmTokens.s2,
+      child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        children: [
-          for (final peer in peers) ...[
-            _MemberChip(
-              name: peer.name,
-              icon: platformIcon(peer.platform),
-              selected: peer.id == selectedId,
-              remote: remotes[peer.id],
-              onTap: () => onSelect(peer),
-            ),
-            const SizedBox(width: 8),
-          ],
-        ],
+        padding: EdgeInsets.symmetric(
+          horizontal: horizontalPadding,
+          vertical: BmTokens.s1,
+        ),
+        itemCount: peers.length,
+        separatorBuilder: (_, _) => const SizedBox(width: BmTokens.s2),
+        itemBuilder: (context, index) {
+          final peer = peers[index];
+          return _MemberChip(
+            name: peer.name,
+            icon: platformIcon(peer.platform),
+            selected: peer.id == selectedId,
+            remote: remotes[peer.id],
+            onTap: () => onSelect(peer),
+          );
+        },
       ),
     );
   }
@@ -520,54 +572,65 @@ class _MemberChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final playing = remote?.isPlaying;
-    final statusColor = switch (playing) {
-      true => Colors.greenAccent,
-      false => Colors.amber,
-      null => Colors.white24,
-    };
+    final colors = context.bmColors;
+    final type = context.bmType;
+    final statusColor = remote == null
+        ? colors.textTertiary
+        : remote!.isPlaying
+        ? colors.success
+        : colors.warning;
+    final duration = motionDuration(context, BmMotion.medium);
 
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: selected ? 0.16 : 0.06),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: selected ? Colors.white54 : Colors.transparent,
-          ),
+    return AnimatedContainer(
+      duration: duration,
+      curve: motionCurve(context, BmMotion.emphasized),
+      decoration: BoxDecoration(
+        color: selected ? colors.accentSoft : colors.fillMuted,
+        borderRadius: BmTokens.rPillAll,
+        border: Border.all(
+          color: selected ? colors.accentBorder : colors.hairline,
+          width: BmTokens.hairlineWidth,
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 14, color: Colors.white70),
-            const SizedBox(width: 6),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 120),
-              child: Text(
-                name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: selected ? Colors.white : Colors.white70,
-                  fontSize: 13,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+      ),
+      child: BmPressable(
+        onTap: onTap,
+        borderRadius: BmTokens.rPillAll,
+        pressScale: BmMotion.pressScale,
+        semanticLabel: '$name，${selected ? '当前查看' : '点击查看'}',
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: BmTokens.s3),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: BmTokens.iconMenu,
+                color: selected ? colors.accent : colors.textSecondary,
+              ),
+              const SizedBox(width: BmTokens.s1 + 2),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 120),
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: type.label.copyWith(
+                    color: selected ? colors.textPrimary : colors.textSecondary,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 6),
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                color: statusColor,
-                shape: BoxShape.circle,
+              const SizedBox(width: BmTokens.s1 + 2),
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  color: statusColor,
+                  shape: BoxShape.circle,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -581,41 +644,48 @@ class _DeviceSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.bmColors;
+    final type = context.bmType;
     final color = platformColor(peer.platform);
     return Row(
       children: [
-        CircleAvatar(
-          radius: 18,
-          backgroundColor: color.withValues(alpha: 0.18),
-          foregroundColor: color,
-          child: Icon(platformIcon(peer.platform), size: 18),
+        Container(
+          width: BmTokens.controlLg,
+          height: BmTokens.controlLg,
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: BmAlpha.selected),
+            shape: BoxShape.circle,
+          ),
+          alignment: Alignment.center,
+          child: Icon(
+            platformIcon(peer.platform),
+            size: BmTokens.icon,
+            color: color,
+          ),
         ),
-        const SizedBox(width: 10),
+        const SizedBox(width: BmTokens.s3),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Text(
                 peer.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                ),
+                style: type.bodyStrong.copyWith(color: colors.textPrimary),
               ),
               const SizedBox(height: 2),
               Text(
                 '${platformLabel(peer.platform)} · 已连接 · 最近 ${_formatClock(peer.lastSeen)}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white54, fontSize: 12),
+                style: type.caption.copyWith(color: colors.textSecondary),
               ),
             ],
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: BmTokens.s2),
         DeviceModeChip(peer.mode),
       ],
     );
@@ -648,6 +718,8 @@ class _RemoteNowPlayingCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.bmColors;
+    final type = context.bmType;
     final music = remote.music!;
     final total = music.duration;
     final totalMs = total?.inMilliseconds ?? 0;
@@ -656,10 +728,14 @@ class _RemoteNowPlayingCard extends StatelessWidget {
     final shownMs = draft ?? currentMs;
 
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(BmTokens.s3),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(12),
+        color: colors.fillMuted,
+        borderRadius: BmTokens.r14All,
+        border: Border.all(
+          color: colors.hairline,
+          width: BmTokens.hairlineWidth,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -668,58 +744,52 @@ class _RemoteNowPlayingCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _CoverArt(url: music.coverUrl),
-              const SizedBox(width: 12),
+              const SizedBox(width: BmTokens.s3),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
                       music.title,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
+                      style: type.bodyStrong.copyWith(
+                        color: colors.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 2),
                     Text(
                       music.artist.displayName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 12,
-                      ),
+                      style: type.caption.copyWith(color: colors.textSecondary),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: BmTokens.s1 + 2),
                     Row(
                       children: [
                         Icon(
                           remote.isPlaying
-                              ? Icons.graphic_eq
-                              : Icons.pause_circle_outline,
-                          size: 14,
+                              ? Icons.graphic_eq_rounded
+                              : Icons.pause_circle_outline_rounded,
+                          size: BmTokens.iconInline,
                           color: remote.isPlaying
-                              ? Colors.greenAccent
-                              : Colors.amber,
+                              ? colors.success
+                              : colors.warning,
                         ),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: BmTokens.s1),
                         Text(
                           remote.isPlaying ? '正在播放' : '已暂停',
-                          style: const TextStyle(
-                            color: Colors.white60,
-                            fontSize: 11,
+                          style: type.micro.copyWith(
+                            color: colors.textSecondary,
                           ),
                         ),
                         if (remote.queue.isNotEmpty) ...[
-                          const SizedBox(width: 8),
+                          const SizedBox(width: BmTokens.s2),
                           Text(
                             '队列 ${remote.currentIndex + 1}/${remote.queue.length}',
-                            style: const TextStyle(
-                              color: Colors.white60,
-                              fontSize: 11,
+                            style: BmTypography.numeric(
+                              type.micro.copyWith(color: colors.textTertiary),
                             ),
                           ),
                         ],
@@ -730,15 +800,13 @@ class _RemoteNowPlayingCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: BmTokens.s1),
           SliderTheme(
             data: SliderTheme.of(context).copyWith(
-              trackHeight: 2,
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-              activeTrackColor: Colors.white,
-              inactiveTrackColor: Colors.white24,
-              thumbColor: Colors.white,
+              activeTrackColor: colors.accent,
+              inactiveTrackColor: colors.lineStrong,
+              thumbColor: colors.accent,
+              overlayColor: colors.accentSoft,
             ),
             child: Slider(
               value: totalMs == 0 ? 0 : shownMs.toDouble(),
@@ -749,17 +817,21 @@ class _RemoteNowPlayingCard extends StatelessWidget {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
+            padding: const EdgeInsets.symmetric(horizontal: BmTokens.s2),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
                   formatDuration(Duration(milliseconds: shownMs.round())),
-                  style: const TextStyle(color: Colors.white60, fontSize: 11),
+                  style: BmTypography.numeric(
+                    type.micro.copyWith(color: colors.textSecondary),
+                  ),
                 ),
                 Text(
                   total == null ? '--:--' : formatDuration(total),
-                  style: const TextStyle(color: Colors.white60, fontSize: 11),
+                  style: BmTypography.numeric(
+                    type.micro.copyWith(color: colors.textSecondary),
+                  ),
                 ),
               ],
             ),
@@ -777,7 +849,7 @@ class _CoverArt extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BmTokens.albumArtRadius,
       child: SizedBox(
         width: 64,
         height: 64,
@@ -800,9 +872,14 @@ class _CoverFallback extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      color: Colors.white.withValues(alpha: 0.08),
-      child: const Icon(Icons.music_note, color: Colors.white38, size: 24),
+    final colors = context.bmColors;
+    return ColoredBox(
+      color: colors.bgDeep,
+      child: Icon(
+        Icons.music_note_rounded,
+        color: colors.textTertiary,
+        size: BmTokens.iconLarge,
+      ),
     );
   }
 }
@@ -825,35 +902,86 @@ class _RemoteTransport extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.bmColors;
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        IconButton(
-          iconSize: 30,
-          tooltip: '远端上一首',
-          onPressed: enabled ? onPrevious : null,
-          icon: const Icon(Icons.skip_previous),
-          color: Colors.white,
-          disabledColor: Colors.white24,
+        _CircleButton(
+          icon: Icons.skip_previous_rounded,
+          diameter: BmTokens.touchScreen,
+          iconSize: BmTokens.iconLarge,
+          background: colors.fillMuted,
+          foreground: colors.textPrimary,
+          semanticLabel: '远端上一首',
+          onTap: enabled ? onPrevious : null,
         ),
-        const SizedBox(width: 12),
-        IconButton.filled(
-          iconSize: 34,
-          tooltip: playing ? '远端暂停' : '远端播放',
-          onPressed: enabled ? onPlayPause : null,
-          icon: Icon(playing ? Icons.pause : Icons.play_arrow),
-        ),
-        const SizedBox(width: 12),
-        IconButton(
+        const SizedBox(width: BmTokens.s4),
+        _CircleButton(
+          icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+          diameter: 56,
           iconSize: 30,
-          tooltip: '远端下一首',
-          onPressed: enabled ? onNext : null,
-          icon: const Icon(Icons.skip_next),
-          color: Colors.white,
-          disabledColor: Colors.white24,
+          background: colors.accent,
+          foreground: colors.onAccent,
+          semanticLabel: playing ? '远端暂停' : '远端播放',
+          onTap: enabled ? onPlayPause : null,
+        ),
+        const SizedBox(width: BmTokens.s4),
+        _CircleButton(
+          icon: Icons.skip_next_rounded,
+          diameter: BmTokens.touchScreen,
+          iconSize: BmTokens.iconLarge,
+          background: colors.fillMuted,
+          foreground: colors.textPrimary,
+          semanticLabel: '远端下一首',
+          onTap: enabled ? onNext : null,
         ),
       ],
     );
+  }
+}
+
+/// 圆形播放控制按钮。
+class _CircleButton extends StatelessWidget {
+  const _CircleButton({
+    required this.icon,
+    required this.diameter,
+    required this.iconSize,
+    required this.background,
+    required this.foreground,
+    required this.semanticLabel,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final double diameter;
+  final double iconSize;
+  final Color background;
+  final Color foreground;
+  final String semanticLabel;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.bmColors;
+    final button = Container(
+      width: diameter,
+      height: diameter,
+      decoration: BoxDecoration(color: background, shape: BoxShape.circle),
+      child: BmPressable(
+        onTap: onTap,
+        enabled: onTap != null,
+        borderRadius: BmTokens.rPillAll,
+        pressScale: BmMotion.pressScale,
+        semanticLabel: semanticLabel,
+        overlayColor: background == colors.accent
+            ? colors.onAccent.withValues(alpha: BmAlpha.pressed)
+            : null,
+        child: Center(
+          child: Icon(icon, size: iconSize, color: foreground),
+        ),
+      ),
+    );
+    return Tooltip(message: semanticLabel, child: button);
   }
 }
 
@@ -884,31 +1012,36 @@ class _PanelActions extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            OutlinedButton.icon(
-              onPressed: canControl ? onPush : null,
-              icon: const Icon(Icons.cast_connected, size: 18),
-              label: const Text('推送本机曲目'),
-            ),
-            FilledButton.tonalIcon(
-              onPressed: hasRemoteQueue ? onFollow : null,
-              icon: const Icon(Icons.swap_horiz_outlined, size: 18),
-              label: const Text('跟随此设备'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            onPressed: onDisconnect,
-            icon: const Icon(Icons.link_off, size: 18),
-            label: Text('断开与「$peerName」的连接'),
-            style: TextButton.styleFrom(foregroundColor: Colors.white54),
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: _PillButton(
+                  label: '推送本机曲目',
+                  icon: Icons.cast_connected_rounded,
+                  variant: _ButtonVariant.primary,
+                  onTap: canControl ? onPush : null,
+                ),
+              ),
+              const SizedBox(width: BmTokens.s2),
+              Expanded(
+                child: _PillButton(
+                  label: '跟随此设备',
+                  icon: Icons.swap_horiz_rounded,
+                  variant: _ButtonVariant.soft,
+                  onTap: hasRemoteQueue ? onFollow : null,
+                ),
+              ),
+            ],
           ),
+        ),
+        const SizedBox(height: BmTokens.s2),
+        _PillButton(
+          label: '断开与「$peerName」的连接',
+          icon: Icons.link_off_rounded,
+          variant: _ButtonVariant.danger,
+          onTap: onDisconnect,
         ),
       ],
     );
@@ -929,63 +1062,132 @@ class _RemoteQueue extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.bmColors;
+    final type = context.bmType;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          '远端队列（${remote.queue.length} 首）',
-          style: const TextStyle(
-            color: Colors.white70,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
+        Row(
+          children: [
+            Icon(
+              Icons.queue_music_rounded,
+              size: BmTokens.iconMenu,
+              color: colors.textSecondary,
+            ),
+            const SizedBox(width: BmTokens.s1 + 2),
+            Expanded(
+              child: Text(
+                '远端队列（${remote.queue.length} 首）',
+                style: type.label.copyWith(
+                  color: colors.textSecondary,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.2,
+                ),
+              ),
+            ),
+            if (enabled)
+              Text(
+                '点按切歌',
+                style: type.micro.copyWith(color: colors.textTertiary),
+              ),
+          ],
         ),
-        const SizedBox(height: 6),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 180),
-          child: ListView.builder(
-            shrinkWrap: true,
-            padding: EdgeInsets.zero,
-            itemCount: remote.queue.length,
-            itemBuilder: (context, index) {
-              final music = remote.queue[index];
-              final isCurrent = index == remote.currentIndex;
-              return ListTile(
-                dense: true,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                enabled: enabled,
-                leading: Icon(
-                  isCurrent ? Icons.graphic_eq : Icons.music_note,
-                  size: 16,
-                  color: isCurrent ? Colors.greenAccent : Colors.white38,
-                ),
-                title: Text(
-                  music.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: isCurrent ? Colors.white : Colors.white70,
-                    fontSize: 13,
-                  ),
-                ),
-                subtitle: Text(
-                  music.artist.displayName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white38, fontSize: 11),
-                ),
-                trailing: music.duration == null
-                    ? null
-                    : Text(
-                        formatDuration(music.duration!),
-                        style: const TextStyle(
-                          color: Colors.white38,
-                          fontSize: 11,
+        const SizedBox(height: BmTokens.s2),
+        Container(
+          decoration: BoxDecoration(
+            color: colors.fillMuted,
+            borderRadius: BmTokens.r14All,
+            border: Border.all(
+              color: colors.hairline,
+              width: BmTokens.hairlineWidth,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 200),
+            child: ListView.separated(
+              shrinkWrap: true,
+              padding: EdgeInsets.zero,
+              itemCount: remote.queue.length,
+              separatorBuilder: (_, _) => Padding(
+                padding: const EdgeInsets.only(left: 40),
+                child: _Hairline(),
+              ),
+              itemBuilder: (context, index) {
+                final music = remote.queue[index];
+                final isCurrent = index == remote.currentIndex;
+                return BmPressable(
+                  onTap: enabled ? () => onPick(index) : null,
+                  enabled: enabled,
+                  selected: isCurrent,
+                  selectedColor: colors.accentSoft,
+                  borderRadius: BorderRadius.zero,
+                  semanticLabel: music.title,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: BmTokens.s3,
+                      vertical: BmTokens.s2 + 1,
+                    ),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: BmTokens.iconMenu,
+                          child: Icon(
+                            isCurrent
+                                ? Icons.graphic_eq_rounded
+                                : Icons.music_note_rounded,
+                            size: BmTokens.iconMenu,
+                            color: isCurrent
+                                ? colors.accent
+                                : colors.textTertiary,
+                          ),
                         ),
-                      ),
-                onTap: enabled ? () => onPick(index) : null,
-              );
-            },
+                        const SizedBox(width: BmTokens.s2),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                music.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: type.label.copyWith(
+                                  color: isCurrent
+                                      ? colors.textPrimary
+                                      : colors.textSecondary,
+                                  fontWeight: isCurrent
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                music.artist.displayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: type.caption.copyWith(
+                                  color: colors.textTertiary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (music.duration != null) ...[
+                          const SizedBox(width: BmTokens.s2),
+                          Text(
+                            formatDuration(music.duration!),
+                            style: BmTypography.numeric(
+                              type.micro.copyWith(color: colors.textTertiary),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
           ),
         ),
       ],
@@ -1000,34 +1202,28 @@ class _NoSnapshotHint extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.bmColors;
     return Container(
-      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(12),
+        color: colors.fillMuted,
+        borderRadius: BmTokens.r14All,
+        border: Border.all(
+          color: colors.hairline,
+          width: BmTokens.hairlineWidth,
+        ),
       ),
-      child: Column(
-        children: [
-          const Icon(Icons.cloud_sync_outlined, color: Colors.white38),
-          const SizedBox(height: 8),
-          const Text(
-            '尚未收到该设备的播放快照',
-            style: TextStyle(color: Colors.white70, fontSize: 13),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            '对端只在播放状态变化时广播，可手动索取一次。',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white38, fontSize: 11),
-          ),
-          const SizedBox(height: 8),
-          TextButton.icon(
-            onPressed: onRefresh,
-            icon: const Icon(Icons.refresh, size: 16),
-            label: const Text('索取快照'),
-            style: TextButton.styleFrom(foregroundColor: Colors.white70),
-          ),
-        ],
+      child: BmEmptyState(
+        compact: true,
+        icon: Icons.cloud_sync_outlined,
+        title: '尚未收到该设备的播放快照',
+        message: '对端只在播放状态变化时广播，可手动索取一次。',
+        action: _PillButton(
+          label: '索取快照',
+          icon: Icons.refresh_rounded,
+          variant: _ButtonVariant.soft,
+          dense: true,
+          onTap: onRefresh,
+        ),
       ),
     );
   }
@@ -1042,6 +1238,7 @@ class _PanelHint extends StatelessWidget {
   /// 可选的动作按钮（如"设备管理"）；为空时不渲染。
   final String? actionLabel;
   final VoidCallback? onAction;
+  final bool compact;
 
   const _PanelHint({
     required this.icon,
@@ -1049,42 +1246,115 @@ class _PanelHint extends StatelessWidget {
     required this.description,
     this.actionLabel,
     this.onAction,
+    this.compact = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final label = actionLabel;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(32, 32, 32, 40),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 48, color: Colors.white38),
-          const SizedBox(height: 12),
-          Text(
-            title,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 15,
-              fontWeight: FontWeight.w500,
+    final action = label != null && onAction != null
+        ? _PillButton(
+            label: label,
+            icon: Icons.tune_rounded,
+            variant: _ButtonVariant.soft,
+            dense: true,
+            onTap: onAction,
+          )
+        : null;
+    return BmEmptyState(
+      icon: icon,
+      title: title,
+      message: description,
+      compact: compact,
+      action: action,
+    );
+  }
+}
+
+enum _ButtonVariant { neutral, primary, soft, danger }
+
+/// 胶囊按钮：主操作 accent 实底，软操作 accentSoft 底，危险操作 danger 浅底，
+/// 其余 `fillMuted` 中性底。
+class _PillButton extends StatelessWidget {
+  const _PillButton({
+    required this.label,
+    this.icon,
+    this.onTap,
+    this.variant = _ButtonVariant.neutral,
+    this.dense = false,
+  });
+
+  final String label;
+  final IconData? icon;
+  final VoidCallback? onTap;
+  final _ButtonVariant variant;
+
+  /// 紧凑档（34 高）；默认 40 高。
+  final bool dense;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.bmColors;
+    final type = context.bmType;
+    final enabled = onTap != null;
+    final (background, foreground) = switch (variant) {
+      _ButtonVariant.primary => (colors.accent, colors.onAccent),
+      _ButtonVariant.soft => (colors.accentSoft, colors.accentDeep),
+      _ButtonVariant.danger => (
+        colors.danger.withValues(alpha: BmAlpha.selected),
+        colors.danger,
+      ),
+      _ButtonVariant.neutral => (colors.fillMuted, colors.textPrimary),
+    };
+    final iconData = icon;
+
+    return Container(
+      constraints: BoxConstraints(
+        minHeight: dense ? BmTokens.controlMd : BmTokens.controlLg,
+      ),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BmTokens.rPillAll,
+      ),
+      child: BmPressable(
+        onTap: onTap,
+        enabled: enabled,
+        borderRadius: BmTokens.rPillAll,
+        pressScale: BmMotion.pressScale,
+        semanticLabel: label,
+        overlayColor: variant == _ButtonVariant.primary
+            ? colors.onAccent.withValues(alpha: BmAlpha.pressed)
+            : null,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: BmTokens.s3,
+              vertical: BmTokens.s1,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (iconData != null) ...[
+                  Icon(iconData, size: BmTokens.iconMenu, color: foreground),
+                  const SizedBox(width: BmTokens.s1 + 2),
+                ],
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: type.label.copyWith(
+                      color: foreground,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            description,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.white54, fontSize: 12),
-          ),
-          if (label != null && onAction != null) ...[
-            const SizedBox(height: 12),
-            TextButton.icon(
-              onPressed: onAction,
-              icon: const Icon(Icons.tune, size: 16),
-              label: Text(label),
-              style: TextButton.styleFrom(foregroundColor: Colors.white70),
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }

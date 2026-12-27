@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -6,12 +7,14 @@ import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/domain/playlist.dart';
 import 'package:bilimusic/app/app_providers.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
+import 'package:bilimusic/features/lan_sync/ui/playlist_sync_dialog.dart';
 import 'package:bilimusic/features/playlist/ui/portrait_playlist_page.dart';
 import 'package:bilimusic/features/playlist/ui/landscape_playlist_page.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/features/playlist/playlist_entries_io.dart';
 import 'package:bilimusic/features/offline/ui/offline_batch_download_dialog.dart';
+import 'package:bilimusic/features/playlist_sync/playlist_sync_providers.dart';
 import 'package:bilimusic/shared/ui/controls/bm_field.dart';
 import 'package:bilimusic/shared/ui/menu/bm_menu_row.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_dialog.dart';
@@ -134,14 +137,14 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
     );
   }
 
-  /// 比较两个歌曲列表是否相同（基于第一个可区分的歌曲）
+  /// 比较两个歌曲列表是否相同（按 (bvid, cid) 判等前几首曲目）
   bool _isSameList(List<Music> a, List<Music> b) {
     if (a.length != b.length) return false;
     if (a.isEmpty) return true;
-    // 比较前几个歌曲的ID
+    // 比较前几个歌曲
     final compareCount = a.length < 5 ? a.length : 5;
     for (int i = 0; i < compareCount; i++) {
-      if (a[i].id != b[i].id) return false;
+      if (!a[i].sameTrackAs(b[i])) return false;
     }
     return true;
   }
@@ -191,6 +194,44 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
         duration: const Duration(seconds: 1),
       ),
     );
+  }
+
+  /// 是否可打开私有同步面板：用户歌单与系统歌单（我喜欢 / 最近播放 /
+  /// 每日推荐）均可；播放队列与搜索/多 P 临时列表不行。
+  bool get _canSyncPlaylist {
+    final id = widget.playlistId;
+    if (id == null || id == 'queue') return false;
+    final service = ref.read(playlistServiceProvider);
+    if (service.isSystemPlaylist(id)) return true;
+    return service.getPlaylistInfo(id) != null;
+  }
+
+  /// 打开当前歌单的同步弹窗（只有「加入同步」开关）；关闭后重新拉取内容。
+  Future<void> _openPlaylistSync() async {
+    final id = widget.playlistId;
+    if (id == null) return;
+    final name = _currentPlaylist?.displayName ?? widget.playlistName ?? '歌单';
+    await showPlaylistSyncDialog(context, playlistId: id, playlistName: name);
+    if (!mounted) return;
+    await _reloadFromService();
+  }
+
+  /// 其他端强推落盘后静默重载当前页，不显示整页加载态。
+  Future<void> _reloadFromService() async {
+    final id = widget.playlistId;
+    if (id == null) return;
+    try {
+      final detail = await ref
+          .read(playlistServiceProvider)
+          .getPlaylistDetail(id);
+      if (!mounted || detail == null) return;
+      setState(() {
+        _currentPlaylist = detail;
+        _songs = detail.songs;
+      });
+    } catch (e) {
+      debugPrint('Failed to reload playlist after sync: $e');
+    }
   }
 
   /// 临时曲目列表添加「另存为歌单」落库出口。
@@ -642,6 +683,12 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 其他端 force push 落盘或本页发起合并后刷新歌单内容。
+    ref.listen<int>(playlistSyncRevisionProvider, (previous, next) {
+      if (previous == next || _isLoading) return;
+      unawaited(_reloadFromService());
+    });
+
     if (_isLoading) {
       return const Scaffold(
         backgroundColor: Colors.transparent,
@@ -677,6 +724,7 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
         onExportEntries: _exportEntries,
         onImportEntries: _importEntries,
         onOfflineCacheAll: _offlineCacheAll,
+        onLanSync: _canSyncPlaylist ? _openPlaylistSync : null,
         canImportEntries: _canImportEntries,
       );
     }
@@ -700,6 +748,7 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
       onExportEntries: _exportEntries,
       onImportEntries: _importEntries,
       onOfflineCacheAll: _offlineCacheAll,
+      onLanSync: _canSyncPlaylist ? _openPlaylistSync : null,
       canImportEntries: _canImportEntries,
     );
   }

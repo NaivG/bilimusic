@@ -457,7 +457,7 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
                             color: _getPrimaryColor(context),
                           ),
                           title: const Text('清空歌词缓存'),
-                          subtitle: Text('当前 $_lyricsCacheSize · 清空后当前曲目重新搜索'),
+                          subtitle: Text('当前 $_lyricsCacheSize · 仅清自动歌词，保留自定义'),
                           trailing: const Icon(
                             Icons.arrow_forward_ios,
                             size: 16,
@@ -558,15 +558,16 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
     }
   }
 
-  /// 清空歌词缓存（磁盘 + 内存），用于歌词搜不到 / 搜错时强制重搜。
+  /// 清空自动歌词缓存（磁盘 + 内存），用于歌词搜不到 / 搜错时强制重搜。
   ///
-  /// 走 [LyricsService.clearCache] 而不是直接 emptyCache：内存层清掉后
-  /// 服务会通知 UI 重建，当前曲目立刻重新搜索，入口点下去能马上看到效果。
+  /// 只清 auto 标记的自动歌词与候选来源，上传 / 调过偏移的 custom 歌词会
+  /// 保留。走 [LyricsService.clearCache] 而不是直接 emptyCache：内存层清掉
+  /// 后服务会通知 UI 重建，当前曲目有自定义歌词继续显示，否则立刻重新搜索。
   Future<void> _clearLyricsCache() async {
     final confirm = await _confirm(
       '清空歌词缓存',
-      '将删除已缓存的歌词与候选来源记录（不含已下载的离线音频），'
-          '当前曲目会立即重新联网搜索。',
+      '将删除自动搜索 / 预选的歌词缓存与候选来源记录，并保留上传或调整过偏移的'
+          '自定义歌词（不含已下载的离线音频）。',
     );
     if (!confirm) return;
 
@@ -574,12 +575,13 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
     try {
       // 先复位手动选的歌词源：它是上一轮搜索的产物（`${source.name}:$id`），
       // 缓存清空后候选要重新搜，旧 id 大概率已失效 —— 不复位就会拿着失效 id
-      // 去取歌词，表现为「清完缓存歌词反而不见了」。复位后走自动选源。
+      // 去取歌词，表现为「清完缓存歌词反而不见了」。复位后走自动选源（有
+      // custom 时默认显示 custom）。
       ref.read(selectedLyricSourceProvider.notifier).clear();
       await ref.read(lyricsServiceProvider).clearCache();
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('歌词缓存已清空')));
+            .showSnackBar(const SnackBar(content: Text('自动歌词缓存已清空，自定义歌词已保留')));
         await _loadCacheSize();
       }
     } catch (e) {

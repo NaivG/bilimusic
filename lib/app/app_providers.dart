@@ -37,6 +37,8 @@ import 'package:bilimusic/features/taste/services/taste_worker.dart';
 import 'package:bilimusic/features/lan_sync/services/device_identity.dart';
 import 'package:bilimusic/features/lan_sync/services/lan_sync_service.dart';
 import 'package:bilimusic/features/lan_sync/services/pairing_service.dart';
+import 'package:bilimusic/features/playlist_sync/services/playlist_sync_backend.dart';
+import 'package:bilimusic/features/playlist_sync/services/playlist_sync_service.dart';
 import 'package:bilimusic/features/home/logic/recommendation_manager.dart';
 import 'package:bilimusic/features/offline/services/offline_cache_service.dart';
 import 'package:bilimusic/app/tray_menu.dart';
@@ -470,12 +472,27 @@ final trayMenuProvider = Provider<TrayMenu>((ref) {
   return menu;
 });
 
+/// 私有同步歌单（op-based CRDT）编排服务。
+///
+/// 与 LanSyncService 解耦：LanSyncService 启动后通过 attachTransport 注入
+/// 在线私有会话的收发通道，避免两个长生命周期服务互相 watch 形成依赖环。
+final playlistSyncServiceProvider = Provider<PlaylistSyncService>((ref) {
+  final svc = PlaylistSyncService(
+    playlists: PlaylistServiceSyncBackend(ref.watch(playlistServiceProvider)),
+    identity: ref.watch(deviceIdentityProvider),
+  );
+  unawaited(svc.initialize());
+  ref.onDispose(svc.dispose);
+  return svc;
+});
+
 final lanSyncServiceProvider = Provider<LanSyncService>((ref) {
   final svc = LanSyncService(
     identity: ref.watch(deviceIdentityProvider),
     pairing: ref.watch(pairingServiceProvider),
     settings: ref.watch(settingsManagerProvider),
     coordinator: ref.watch(playerCoordinatorProvider),
+    playlistSync: ref.watch(playlistSyncServiceProvider),
   );
   svc.start();
   ref.onDispose(svc.stop);

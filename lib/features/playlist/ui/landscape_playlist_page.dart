@@ -24,6 +24,7 @@ class LandscapePlaylistPage extends StatelessWidget {
   final VoidCallback onExportEntries;
   final VoidCallback onImportEntries;
   final VoidCallback onOfflineCacheAll;
+  final VoidCallback? onLanSync;
   final bool canImportEntries;
 
   const LandscapePlaylistPage({
@@ -45,6 +46,7 @@ class LandscapePlaylistPage extends StatelessWidget {
     required this.onExportEntries,
     required this.onImportEntries,
     required this.onOfflineCacheAll,
+    this.onLanSync,
     this.canImportEntries = true,
   });
 
@@ -72,6 +74,7 @@ class LandscapePlaylistPage extends StatelessWidget {
         onExportEntries: onExportEntries,
         onImportEntries: onImportEntries,
         onOfflineCacheAll: onOfflineCacheAll,
+        onLanSync: onLanSync,
         canImportEntries: canImportEntries,
       ),
     );

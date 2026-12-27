@@ -36,7 +36,7 @@ flutter build windows                # build the platform you touched
   - `cd vela && npm run verify` (and `npm run build` after changing `manifest.json`; hot update does not replace installed declarations)
   - `node extension/scripts/verify.mjs`; run the asset generators first: `node extension/scripts/gen_daisyui_subset.mjs`, `gen_fontawesome_subset.mjs`, `gen_md3_tokens.mjs`
   - `cd kaios && npm run verify && npm run build` (`k25` output must pass Gecko 48 JS/CSS checks)
-- **OHOS builds always go through `.\tool\ohos_build.ps1`** (e.g. `-TargetPlatform ohos-arm64 -Release`), never bare `flutter build`. It sets `PUB_CACHE` on the project drive and guards `.dart_tool/package_config.json`. Override `FLUTTER_SDK` / `TOOL_HOME` if not at defaults.
+- **OHOS builds always go through `.\tool\ohos_build.ps1`** (e.g. `-TargetPlatform ohos-arm64 -Release`, `-Format app` for a `.app` bundle instead of the default `.hap`), never bare `flutter build`. It sets `PUB_CACHE` on the project drive and guards `.dart_tool/package_config.json`. Override `FLUTTER_SDK` / `TOOL_HOME` if not at defaults.
 - One-off tools: `dart run bin/bilimusic_tui.dart --probe|--smoke|--preview`, `dart run tool/network_smoke.dart`, `dart run tool/db_schema_check.dart [--downgrade]`.
 
 ## Environment
@@ -56,12 +56,13 @@ flutter build windows                # build the platform you touched
 4. **`AnimatedSwitcher.transitionBuilder` must be `switcherFadeTransition`** from `lib/shared/utils/animations.dart`; the default builder trips `Duplicate keys found` when the child key is fixed or null.
 5. **Outbound request headers have one assembly point: `NetworkConfig.headersFor(uri)`** (media CDN: `NetworkConfig.mediaHeaders(uri)`). Never hand-write a `Cookie` header or add a path that bypasses it. Only Bilibili/CDN domains are allowed outbound; telemetry or new destinations need explicit review.
 6. **Don't "simplify" database placement/migration in `lib/core/storage/`.** Invariants: `AppDatabase.database` is single-flight (`playlistService.initialize()` and `migrateFromPrefsOnce()` race), and a failed relocation must never return a DB-less location. Update `test/storage/` regression tests when touching it.
-7. **A version bump is a three-place edit**: `pubspec.yaml` (`version: x.y.z+build`), `assets/version.json` (`version` + new `changelog` entry), `lib/shared/utils/app_version.dart` (`appVersion`). Vela `manifest.json` versions and KaiOS `package.json` version are rewritten by release CI — don't hand-edit them.
+7. **A version bump is a three-place edit**: `pubspec.yaml` (`version: x.y.z+build`), `assets/version.json` (`version` + new `changelog` entry), `lib/shared/utils/app_version.dart` (`appVersion`); Chrome extension `manifest.json` and `extension/src/ui/player.html` version must also be bumped by hand. Vela `manifest.json` versions and KaiOS `package.json` version are rewritten by release CI — don't hand-edit them.
 8. **Never disable lint rules project-wide.** `analysis_options.yaml` keeps `flutter_lints`; use line-level `// ignore:` for rare exceptions.
 9. **AutoMix is an opt-in peer of crossfade** (`SettingsManager.setAutomixEnabled` / `setCrossfadeEnabled` serialize writes so they stay mutually exclusive). Every AutoMix failure (analysis, planning, segment render/player) falls back to fixed equal-power crossfade; AutoMix off must leave playback bit-identical to the non-AutoMix path. Runtime in `lib/core/audio/automix/` stays pure Dart; engine is `packages/dart_automix`.
 10. **OHOS platform support:** prefer federated `packages/*_ohos` packages (`implements:` + `platforms.ohos:`); vendor a whole package only when upstream has no platform interface, documented in `packages/*/VENDORED.md`. Branch in shared Dart with `Platform.operatingSystem == 'ohos'`, never `TargetPlatform.ohos` / `Platform.isOhos`.
 11. **KaiOS:** shared `kaios/src/ui` and `kaios/src/core` get platform capabilities only through `@platform`; no `moz*` / `b2g.*` / WebActivity calls there. `k25` targets Gecko 48: no CSS Grid, flex `gap`, `aspect-ratio`, `:is()` / `:where()`, `clamp()` / `min()` / `max()`, `backdrop-filter`, `inset:`; no `BigInt`. The build validates these.
 12. **Vela:** each page is a separate JS VM — cross-page state only via `@system.storage` (`bilimusic_play_state`), and concurrent writes update only their own fields. Background declarations must live in both `manifest.json` top-level `features` and `config.background.features` and actually be used in `app.ux`. Volume only through `@system.volume` (never persisted or written to `audio.volume`).
+13. **Private playlist sync is op-based CRDT over authorized private sessions only.** `PlaylistSyncService` talks to `LanSyncService` through the injected `attachTransport` callbacks (no provider cycle); routing must reject non-private / non-`syncing` sessions. The CRDT in `lib/features/playlist_sync/crdt/` stays pure Dart: LWW registers for metadata (Lamport, tie-break replicaId/seq), OR-Set tags for track membership, fractional-index order keys sorted by `(orderKey, trackKey)`. Ops persist in SharedPreferences key `playlist_sync_crdt_v1`, not the DB backup `kv` table. Playlist deletion is not an op — it leaves tracking, so peers see a tracking conflict. Unpairing records revoked peers and only a fresh PIN pairing clears them; pairing credentials are exchanged only after PIN confirmation.
 
 ### Gotchas
 
@@ -70,6 +71,7 @@ flutter build windows                # build the platform you touched
 - **Desktop DB must not follow `Directory.current`.** `sqflite_common_ffi` defaults to a cwd-relative `.dart_tool/sqflite_common_ffi/databases`, silently reading a different empty DB depending on launch method. Use injected `AppDatabase.directoryResolver`.
 - **Chrome extension has three contexts:** UI only reads `chrome.storage`, service worker is the only writer, offscreen document is the only audio host; CDN `Referer` is injected by `extension/rules.json` (DNR).
 - **Several dependencies are deliberately pinned to `NaivG` forks / path overrides** for platform crashes (`audio_service_win` SMTC, `bonsoir_windows` mDNS exit crash, `cnativeapi` tray menu, vendored forks); don't swap back to pub.dev casually.
+- **Custom lyrics are a separate layer from auto cache.** Uploaded `.lrc` or offset-adjusted lyrics (`LyricKind.custom`) live in the `lyrics:custom` index; `clearCache` / `clearAutoLyrics` only drop auto lyrics and candidates, and `LyricsPanelSheet` reads custom first.
 
 ## Conventions
 
@@ -83,7 +85,7 @@ flutter build windows                # build the platform you touched
 
 ## Testing
 
-- `test/` mirrors features/concerns (`network/`, `storage/`, `audio_stream/`, `player/`, `offline/`, `sync/`, `settings/`, `lyrics/`, `automix/`, …).
+- `test/` mirrors features/concerns (`network/`, `storage/`, `audio_stream/`, `player/`, `playlist/`, `playlist_sync/`, `roam/`, `offline/`, `sync/`, `settings/`, `lyrics/`, `automix/`, …).
 - **Network tests are pure Dart** — inject a fixed clock and in-memory loader/saver, never hit the real network.
 - **New pure logic needs a unit test** (parsing, sorting, encoding/decoding, state merging, settings serialization).
 - Widget tests override dependencies with `ProviderContainer(overrides: [...])`.
