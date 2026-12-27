@@ -219,14 +219,6 @@ class _PlaylistSyncSectionState extends ConsumerState<PlaylistSyncSection> {
             ],
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text(
-            '各端独立选择要同步的歌单（每个歌单页的「歌单同步」弹窗或下方开关）；'
-            '同步时交换追踪集合，两边追踪不一致的歌单会作为冲突让用户选择。',
-            style: type.caption.copyWith(color: colors.textTertiary),
-          ),
-        ),
         const SizedBox(height: BmTokens.s3),
         Card(
           margin: const EdgeInsets.symmetric(horizontal: 16),
