@@ -17,7 +17,7 @@ import 'package:bilimusic/shared/widgets/auto_appbar.dart';
 ///
 /// 应用图标、版本信息、开源入口、维护者与协作贡献者。
 /// 长按顶部应用图标会进入 Lucent Gallery 组件预览页。
-/// 
+///
 /// 布局参考了 Liliya2727/AZenith 的关于页设计。
 class AboutPage extends StatelessWidget {
   const AboutPage({super.key});
