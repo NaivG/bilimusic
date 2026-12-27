@@ -8,7 +8,8 @@ import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_typography.dart';
 
-/// 被动方收到对方 hello 时弹的"输入对端 PIN + 接受或拒绝"弹窗。
+/// 被动方收到对方 PinMessage 且本机 PIN 校验通过后弹的
+/// "输入对端 PIN + 接受或拒绝"弹窗。
 ///
 /// 流程：对方发来 PinMessage（携带其输入的"我端 PIN"），本端 [_handlePin] 已经
 /// 用 pairing.verifyPin 校验通过；这里再让用户输入"对方的 PIN"通过

@@ -64,6 +64,7 @@ class LanSyncService {
     required this.settings,
     required this.coordinator,
     this.playlistSync,
+    this.port = defaultPort,
   });
 
   final DeviceIdentity identity;
@@ -74,7 +75,8 @@ class LanSyncService {
   /// 私有同步歌单的 CRDT 编排；在线私有会话建立后由本服务注入收发通道。
   final PlaylistSyncService? playlistSync;
 
-  static const int _port = 47890;
+  static const int defaultPort = 47890;
+  final int port;
   static const Duration _stateBroadcastDebounce = Duration(milliseconds: 1000);
 
   final MdnsService _mdns = MdnsService();
@@ -244,7 +246,7 @@ class LanSyncService {
     if (mode.acceptsConnections) {
       await _startListening();
       if (!_started || mode != _mode) return;
-      await _mdns.start(identity: identity, mode: mode, port: _port);
+      await _mdns.start(identity: identity, mode: mode, port: port);
       return;
     }
 
@@ -262,7 +264,7 @@ class LanSyncService {
   Future<void> _startListening() async {
     if (_server != null) return;
     try {
-      final server = await ServerSocket.bind(InternetAddress.anyIPv4, _port);
+      final server = await ServerSocket.bind(InternetAddress.anyIPv4, port);
       if (!_started || !_mode.acceptsConnections) {
         await server.close();
         return;
@@ -418,16 +420,24 @@ class LanSyncService {
   }
 
   Future<void> _handleBye(LanSession session, ByeMessage m) async {
+    // 只信任已完成私有认证的会话发来的 unpair；未配对的连接不得借 bye
+    // 强制清除本机与第三方的配对信息。
     if (m.reason == ByeReason.unpair &&
+        session.isPrivate &&
         session.peerId.isNotEmpty &&
-        _sessions[session.peerId] == session) {
-      await pairing.forgetPeer(session.peerId);
-      final peer = _peers[session.peerId];
+        session.peerId != identity.id) {
+      final peerId = session.peerId;
+      await pairing.forgetPeer(peerId);
+      playlistSync?.handlePeerDisconnected(peerId);
+      // 若同一对端还有另一条会话，也一并断开，避免残留连接继续使用旧凭据。
+      final other = _sessions[peerId];
+      if (other != null && other != session) {
+        _sessions.remove(peerId);
+        unawaited(other.close());
+      }
+      final peer = _peers[peerId];
       if (peer != null) {
-        _peers[session.peerId] = peer.copyWith(
-          isPaired: false,
-          isConnected: false,
-        );
+        _peers[peerId] = peer.copyWith(isPaired: false, isConnected: false);
         _emitPeers();
       }
     }
@@ -543,14 +553,9 @@ class LanSyncService {
       session.send(
         const HelloAckMessage(ok: false, reason: 'need_pin', version: 2),
       );
-      // 仅被动方需要本地弹 PIN 框：发起方已在 pairWith 时预填了 PIN，
-      // 待收到对方的 hello-ack{need_pin} 时由 _handleHelloAck 自动发送。
-      if (!session.isInitiator) {
-        _pinRequestsController.add(
-          PinRequest(peerId: msg.id, peerName: msg.name),
-        );
-      }
-      // 等待 PIN；state 留在 helloSent
+      // 等待对端提交本机 PIN（PinMessage）。收到并校验通过后才由
+      // _handlePin 通知本机 UI 弹一次输入对端 PIN 的配对请求框。
+      // state 留在 helloSent
     } else {
       // 公共模式：直接接受只读；不传播私有拓扑，也不回带本机 token。
       session.send(
@@ -626,10 +631,11 @@ class LanSyncService {
     // 不会到达这里。落到这里的都是被动方（B 端）：
     // B 自己的 PIN 校验通过后还不能立即握手，还要等用户在
     // PairRequestDialog 里输入"A 的 PIN"由 [acceptPeerPairing] 回传。
-    if (session.state != LanSessionState.awaitingPin) {
+    final alreadyAwaitingPin = session.state == LanSessionState.awaitingPin;
+    if (!alreadyAwaitingPin) {
       session.transitionTo(LanSessionState.awaitingPin);
     }
-    if (!session.isInitiator) {
+    if (!session.isInitiator && !alreadyAwaitingPin) {
       _pinRequestsController.add(
         PinRequest(peerId: session.peerId, peerName: session.peerName),
       );
@@ -759,9 +765,16 @@ class LanSyncService {
     if (!session.isPrivate) return;
     await pairing.removeEdge(message.a, message.b);
     _refreshPeerPairingStates();
+    await _closeUntrustedSessions();
+    _emitPeers();
+  }
+
+  /// 关闭已不再持有有效配对 token 的私有会话（撤销配对后失去信任的成员）。
+  Future<void> _closeUntrustedSessions() async {
     final revoked = <String>[];
     for (final entry in _sessions.entries.toList()) {
       if (entry.key == identity.id) continue;
+      if (!entry.value.isPrivate && !entry.value.expectsPrivate) continue;
       if (pairing.expectedTokenFor(entry.key) == null) {
         revoked.add(entry.key);
         await entry.value.close(reason: ByeReason.unpair);
@@ -771,7 +784,6 @@ class LanSyncService {
       _sessions.remove(peerId);
       playlistSync?.handlePeerDisconnected(peerId);
     }
-    _emitPeers();
   }
 
   void _sendRoster(LanSession session) {
@@ -1136,6 +1148,7 @@ class LanSyncService {
     }
     await pairing.forgetPeer(peerId);
     await session?.close(reason: ByeReason.unpair);
+    await _closeUntrustedSessions();
     final peer = _peers[peerId];
     if (peer != null) {
       _peers[peerId] = peer.copyWith(isPaired: false, isConnected: false);
