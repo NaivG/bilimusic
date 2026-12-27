@@ -1,6 +1,7 @@
 import 'dart:ui';
 
 import 'package:bilimusic/features/lyrics/lyric_source.dart';
+import 'package:bilimusic/features/lyrics/widgets/lyrics_panel_sheet.dart';
 import 'package:bilimusic/shared/motion/motion_tokens.dart';
 import 'package:bilimusic/shared/motion/spring_curve.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
@@ -235,7 +236,7 @@ class LyricSection extends StatelessWidget {
     if (isLandscape) {
       return _buildLandscapeLayout(context, preset);
     }
-    return _buildPortraitLayout(preset);
+    return _buildPortraitLayout(context, preset);
   }
 
   Widget _buildLandscapeLayout(BuildContext context, LyricPreset preset) {
@@ -255,16 +256,20 @@ class LyricSection extends StatelessWidget {
               Expanded(child: _buildLyricContent(preset)),
             ],
           ),
-          if (!isLoadingLyrics && lyricSources.isNotEmpty)
-            Positioned(right: 0, bottom: 16, child: _buildLyricSourceButton()),
+          if (!isLoadingLyrics)
+            Positioned(
+              right: 0,
+              bottom: 16,
+              child: _buildLyricSourceButton(context),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildPortraitLayout(LyricPreset preset) {
+  Widget _buildPortraitLayout(BuildContext context, LyricPreset preset) {
     if (heroCover != null) {
-      return _buildPortraitHeroLayout(preset);
+      return _buildPortraitHeroLayout(context, preset);
     }
 
     return Padding(
@@ -284,15 +289,19 @@ class LyricSection extends StatelessWidget {
               ],
             ),
           ),
-          if (!isLoadingLyrics && lyricSources.isNotEmpty)
-            Positioned(right: 0, bottom: 24, child: _buildLyricSourceButton()),
+          if (!isLoadingLyrics)
+            Positioned(
+              right: 0,
+              bottom: 24,
+              child: _buildLyricSourceButton(context),
+            ),
         ],
       ),
     );
   }
 
   /// 竖屏播放页的歌词汇总页：小封面 + 曲名 / 歌手，歌词占满剩余高度。
-  Widget _buildPortraitHeroLayout(LyricPreset preset) {
+  Widget _buildPortraitHeroLayout(BuildContext context, LyricPreset preset) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: SafeArea(
@@ -301,7 +310,7 @@ class LyricSection extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             const SizedBox(height: 8),
-            _buildHeroHeader(),
+            _buildHeroHeader(context),
             const SizedBox(height: 18),
             Expanded(child: _buildLyricContent(preset)),
             const SizedBox(height: 8),
@@ -311,7 +320,7 @@ class LyricSection extends StatelessWidget {
     );
   }
 
-  Widget _buildHeroHeader() {
+  Widget _buildHeroHeader(BuildContext context) {
     return Row(
       children: [
         heroCover!,
@@ -348,9 +357,9 @@ class LyricSection extends StatelessWidget {
             ],
           ),
         ),
-        if (!isLoadingLyrics && lyricSources.isNotEmpty) ...[
+        if (!isLoadingLyrics) ...[
           const SizedBox(width: 10),
-          _buildLyricSourceButton(compact: true),
+          _buildLyricSourceButton(context, compact: true),
         ],
       ],
     );
@@ -465,63 +474,38 @@ class LyricSection extends StatelessWidget {
     );
   }
 
-  Widget _buildLyricSourceButton({bool compact = false}) {
+  Widget _buildLyricSourceButton(BuildContext context, {bool compact = false}) {
     final buttonPadding = compact ? 9.0 : 10.0;
     final iconSize = compact ? 20.0 : 22.0;
     final radius = compact ? 20.0 : 24.0;
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-        child: PopupMenuButton<String>(
-          initialValue: selectedLyricId,
-          color: Colors.grey[900]!.withValues(alpha: 0.95),
-          tooltip: '歌词来源',
-          onSelected: (id) => onLyricSourceChanged?.call(id),
-          itemBuilder: (context) {
-            return lyricSources.map((source) {
-              final selected = source.id == selectedLyricId;
-              return PopupMenuItem<String>(
-                value: source.id,
-                child: Row(
-                  children: [
-                    Icon(
-                      selected ? Icons.check : null,
-                      size: 18,
-                      color: Colors.white.withValues(alpha: 0.9),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        source.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.9),
-                          fontSize: 14,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }).toList();
-          },
-          child: Container(
-            padding: EdgeInsets.all(buttonPadding),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.1),
+    return Tooltip(
+      message: '歌词设置',
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
               borderRadius: BorderRadius.circular(radius),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.15),
-                width: 1,
+              onTap: () => showLyricsPanelSheet(context),
+              child: Container(
+                padding: EdgeInsets.all(buttonPadding),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(radius),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.15),
+                    width: 1,
+                  ),
+                ),
+                child: Icon(
+                  Icons.lyrics_outlined,
+                  color: Colors.white.withValues(alpha: 0.7),
+                  size: iconSize,
+                ),
               ),
-            ),
-            child: Icon(
-              Icons.lyrics_outlined,
-              color: Colors.white.withValues(alpha: 0.7),
-              size: iconSize,
             ),
           ),
         ),
