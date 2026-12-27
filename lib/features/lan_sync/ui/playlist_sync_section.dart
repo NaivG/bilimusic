@@ -289,7 +289,7 @@ class _PlaylistSyncSectionState extends ConsumerState<PlaylistSyncSection> {
               const SizedBox(height: BmTokens.s2),
               Text(
                 !privateMode
-                    ? '当前不在私有模式：请在上方「同步模式」切换为私有，并与对端完成配对。'
+                    ? '当前不在私有模式：请在「设置 → 局域网同步」切换为私有，并与对端完成配对。'
                     : peers.isEmpty
                     ? '暂无可用的已配对在线设备：请确认对端也处于私有模式、已配对且在线。'
                     : '交换追踪集合 → 拉取对端 op 并预演合并（追踪不对称与内容冲突逐项选择 合并 / 保留本机 / 丢弃本机）→ 发送 op 强制推送到对端（对端会合并并自动加入同步）。',
