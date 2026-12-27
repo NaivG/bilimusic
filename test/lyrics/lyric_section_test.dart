@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_lyric/flutter_lyric.dart';
+import 'package:flutter_lyric/src/rendering/lyric_viewport.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:bilimusic/features/lyrics/lyric_progress_source.dart';
@@ -147,6 +148,65 @@ void main() {
     );
 
     expect(tapped, const Duration(seconds: 4, milliseconds: 500));
+  });
+
+  testWidgets('切歌换文档后 LyricSection 立即重建 LyricView 并渲染新文档', (tester) async {
+    tester.view.physicalSize = const Size(393, 852);
+    tester.view.devicePixelRatio = 1;
+    final controller = LyricController()
+      ..loadDocument(
+        LyricDocument(
+          lines: [
+            LyricLine(
+              start: Duration.zero,
+              end: const Duration(seconds: 5),
+              text: '上一首歌词',
+            ),
+          ],
+        ),
+      );
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LyricSection(lyricController: controller, onLyricTap: (_) {}),
+        ),
+      ),
+    );
+    await tester.pump();
+    final firstViewState = tester.state(find.byType(LyricView));
+
+    controller.loadDocument(
+      LyricDocument(
+        lines: [
+          LyricLine(
+            start: Duration.zero,
+            end: const Duration(seconds: 5),
+            text: '下一首歌词',
+          ),
+        ],
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      identical(tester.state(find.byType(LyricView)), firstViewState),
+      isFalse,
+      reason: '文档换对象必须重建 LyricView 会话，不能依赖包内增量通知',
+    );
+    final viewport = tester.renderObject<RenderLyricViewport>(
+      find.byType(LyricViewport),
+    );
+    expect(
+      viewport.session.layout!.metrics.map((m) => m.line.text),
+      contains('下一首歌词'),
+    );
   });
 
   testWidgets('没有文档时显示空态而不是 LyricView', (tester) async {

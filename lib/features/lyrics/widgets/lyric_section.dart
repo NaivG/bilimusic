@@ -433,7 +433,7 @@ class LyricSection extends StatelessWidget {
 
     final tap = onLyricTap;
     return RepaintBoundary(
-      child: LyricView(
+      child: _DocumentSyncedLyricView(
         controller: controller,
         preset: preset,
         // 4.x 的 seekPosition 已经扣掉文档 offset 与用户校准偏移，直接拿去 seek。
@@ -510,6 +510,70 @@ class LyricSection extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 把 [LyricView] 绑定到 [LyricController.document] 的对象身份。
+///
+/// 这里只监听文档身份变化（不响应每帧的进度采样），文档换对象时用新
+/// key 重建 [LyricView]，强制新会话直接从当前文档建立布局，渲染不再
+/// 依赖包内的增量更新时序。
+class _DocumentSyncedLyricView extends StatefulWidget {
+  const _DocumentSyncedLyricView({
+    required this.controller,
+    required this.preset,
+    required this.onLineTap,
+  });
+
+  final LyricController controller;
+  final LyricPreset preset;
+  final ValueChanged<LyricLineDetails>? onLineTap;
+
+  @override
+  State<_DocumentSyncedLyricView> createState() =>
+      _DocumentSyncedLyricViewState();
+}
+
+class _DocumentSyncedLyricViewState extends State<_DocumentSyncedLyricView> {
+  LyricDocument? _document;
+
+  @override
+  void initState() {
+    super.initState();
+    _document = widget.controller.document;
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _DocumentSyncedLyricView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.controller != oldWidget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      _document = widget.controller.document;
+      widget.controller.addListener(_onControllerChanged);
+    }
+  }
+
+  void _onControllerChanged() {
+    final next = widget.controller.document;
+    if (identical(next, _document)) return;
+    setState(() => _document = next);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LyricView(
+      key: ObjectKey(_document),
+      controller: widget.controller,
+      preset: widget.preset,
+      onLineTap: widget.onLineTap,
     );
   }
 }
