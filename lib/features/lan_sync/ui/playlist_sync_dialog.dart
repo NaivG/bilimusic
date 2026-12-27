@@ -113,9 +113,7 @@ class _PlaylistSyncDialogState extends ConsumerState<PlaylistSyncDialog> {
           ),
           const SizedBox(height: BmTokens.s2),
           Text(
-            enabled
-                ? '已加入私有同步；可在「局域网同步」页发起同步。'
-                : '通过已配对的局域网私有连接与其他设备同步这个歌单。',
+            enabled ? '已加入私有同步；可在「局域网同步」页发起同步。' : '通过已配对的局域网私有连接与其他设备同步这个歌单。',
             style: type.caption.copyWith(color: colors.textTertiary),
           ),
         ],
