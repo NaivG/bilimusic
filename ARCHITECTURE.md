@@ -17,6 +17,7 @@
   - [退出（lib/app/app_lifecycle.dart）](#退出libappapp_lifecycledart)
 - [网络与登录态](#网络与登录态)
 - [本地存储与数据库落点](#本地存储与数据库落点)
+- [局域网同步与歌单同步](#局域网同步与歌单同步)
 - [AutoMix（Beta）过渡链路](#automixbeta过渡链路)
 - [平台差异](#平台差异)
 - [架构约束](#架构约束)
@@ -134,12 +135,13 @@ lib/
 │   ├── player/                 # PlayerCoordinator、DualAudioService、音效链、通知、PiP、正在播放页
 │   ├── playlist/               # 歌单 / 收藏 / 历史的单一数据源
 │   ├── roam/                   # 漫游：simhash 排序、种子多样性、相似 / 平衡 / 探索策略
-│   ├── lyrics/                 # 歌词检索、多源匹配与逐字渲染
-│   ├── lan_sync/               # mDNS 发现、二维码配对、远程控制
+│   ├── lyrics/                 # 歌词检索、多源匹配、逐字渲染与自定义歌词（上传 .lrc / 偏移 / 独立持久化）
+│   ├── lan_sync/               # mDNS 发现、二维码 / PIN 配对、私有会话与远程控制
+│   ├── playlist_sync/          # 私有歌单同步：op-based CRDT、合并预演、冲突与追踪集合
 │   ├── offline/                # 离线缓存：下载 / 删除 / 清理、断网取流回退
 │   ├── auth/ fav_sync/         # 登录态与收藏夹导入 / 同步
 │   ├── home/ search/ discover/ following/ artist/ taste/ profile/  # 首页、搜索、发现、关注、UP 主、口味画像、个人中心
-│   ├── settings/ update/       # 设置（含音效与均衡器、音频输出）、更新检查与应用内更新
+│   ├── settings/ update/       # 设置（含音效与均衡器、音频输出、关于 / 许可证 / 开源库）、更新检查与应用内更新
 │   ├── onboarding/             # 通用引导页：首启全量、升级弹窗、last_boot_version 门控
 │   ├── diagnostics/            # 音频后端诊断页（只读采集）
 │   └── storage/                # 数据库落点冲突的最小 shell（跑在 ProviderContainer 之前）
@@ -253,6 +255,7 @@ test/                           # 单元 / 组件测试，按关注面分目录
 
 - **SQLite**：数据库访问都经 `AppDatabase`（`core/storage/database.dart`），歌单、收藏、历史都在 `playlist.db`。设置走 `shared_preferences`，网络资源与歌词走缓存（`CacheManager`），歌曲可另存为离线缓存。
 - **缓存预算**：音乐与图片缓存是**按字节预算淘汰的 LRU**（`core/storage/size_lru_cache.dart` + `core/storage/cache_manager.dart` 的 `SizeBoundedCacheManager`），默认 512 MiB / 256 MiB，设置页「数据 → 音乐/图片缓存上限」可调（64 MiB ~ 8 GiB）。超过预算时按 `CacheObject.touched` 从最久未用往前删；`flutter_cache_manager` 自带的按条数、按时间淘汰都已关掉，淘汰只由大小决定。预算经组合根 `settingsManagerProvider` 写入 `CacheBudget`，改设置不需要重建缓存管理器；改完调 `LocalStorage.enforceCacheLimits()` 立即释放。歌词缓存仍是按条数的普通 `CacheManager`。
+- **自定义歌词**：`LyricsService` 里 `LyricKind.custom` 的上传 `.lrc` 或调整过偏移的歌词存在独立索引 `lyrics:custom` 中，不写入自动搜索缓存与候选来源；「清空歌词缓存」只清自动层，自定义歌词保留。
 - **音频分片缓冲**：`audio_stream/` 是独立于音乐缓存的目录，512 KiB 一个 `chunk_N.bin`，写到一半是 `.part`，覆盖位图由目录内容推导。全局默认 256 MiB，按 `.access` 做整首 LRU；完整任务转正进音乐缓存，离线下载直接写离线目录。
 - **桌面端落点不变量**：数据库必须落在应用数据目录，不能跟着 `Directory.current` 走。`sqflite_common_ffi` 的默认落点是相对 cwd 的 `.dart_tool/sqflite_common_ffi/databases`，换个启动方式就会静默读到另一个空库。
 - **盘上不止一份库时**：判据只有「数一数盘上有几份非空主库」，出口三个：
@@ -270,6 +273,18 @@ test/                           # 单元 / 组件测试，按关注面分目录
   - `AppDatabase.database` 必须单飞：`playlistService.initialize()` 与 `migrateFromPrefsOnce()` 会并发进来，要缓存「在飞的那次」，而不是只判 `_db != null`。
   - 搬迁失败后绝不返回一个没有库的落点：回滚后按「哪边真的有一份非空主库」决定这次开哪个目录，否则调用方会在空目录里就地建出一个空壳库。
 - **决策记录就是文件系统**：没有指纹、没有启动闸门。归档后盘上只剩一份，「上次选了哪份」由新进程重扫回答。
+
+---
+
+## 局域网同步与歌单同步
+
+局域网同步分两层：`LanSyncService` 负责设备发现、配对、会话与远程控制，`PlaylistSyncService` 在这之上做私有歌单同步。
+
+- **发现与连接**：mDNS 发现同一局域网设备，TCP 会话承载协议消息；设置页选择「公共 / 私有」模式，私有模式才参与配对、播放控制与歌单同步。
+- **配对信任**：6 位 PIN 确认后才交换 token；`PairingService` 持久化 self token、peer tokens、拓扑边与撤销记录。`unpair` 只信任已完成私有认证的会话，已解除配对的对端不会因第三方转发的 roster 复活，只能重新走 PIN 配对恢复；撤销或断开后同时关闭失去信任的私有会话并通知 `PlaylistSyncService` 清理对端状态。
+- **私有歌单同步**：`PlaylistSyncService` 通过 `LanSyncService` 注入的 `attachTransport` 收发协议消息（反向依赖在组合根装配，避免两个长生命周期服务互相 `ref.watch` 成环）；消息路由只放行 `isPrivate && state == syncing` 的会话。用户在局域网同步页把歌单「加入同步」后，发起同步会交换追踪集合与对端 op 日志并预演合并，冲突可逐项选择合并 / 保留本机 / 丢弃本机，确认后把结果以 `PlaylistForcePush` 推给对端并要求 Ack，对端收到后合并日志、加入追踪并物化。
+- **CRDT 语义**：每个歌单一个 op-based replica（`features/playlist_sync/crdt/playlist_crdt.dart`，纯 Dart）：元数据字段为 LWW Register（Lamport 大者胜，平局按 replicaId / seq）；曲目成员为 OR-Set（add 带唯一 tag，remove 只移除见过的 tag，并发 add / remove 新增优先）；曲目顺序由分数索引 orderKey 决定，按 `(orderKey, trackKey)` 排序。删除歌单不进入 CRDT，本机删除等于退出同步并清理 replica，对端下次同步会看到追踪不对称冲突。
+- **持久化**：CRDT op 日志与同步开关单独存 SharedPreferences 键 `playlist_sync_crdt_v1`（`PlaylistSyncStore`），不写入数据库 `kv` 表，避免体积大且带因果上下文的日志混进用户备份。
 
 ---
 
@@ -328,7 +343,7 @@ DualAudioService（executeAutomixSegment）
 | `mpv_audio_kit_ohos` | FFI 引导层 | 补 libmpv 定位与 `setlocale(LC_NUMERIC, "C")`，无平台接口层 |
 | `dart_automix` | 纯 Dart 引擎 | AutoMix 的分析 / 配对规划 / EQ 片段渲染，无 Flutter 依赖，可在 isolate 里跑 |
 
-> 整包 vendored 的改动原因与跟随上游方式见各包目录下的 `VENDORED.md`。OHOS 构建统一走 `tool/ohos_build.ps1`，不要用裸 `flutter pub get`（pub 缓存与工程不同盘会让 hvigor 报 `srcPath` 不是相对路径）。
+> 整包 vendored 的改动原因与跟随上游方式见各包目录下的 `VENDORED.md`。OHOS 构建统一走 `tool/ohos_build.ps1`（`-Format hap|app` 选择输出 `.hap` 或 `.app`），不要用裸 `flutter pub get`（pub 缓存与工程不同盘会让 hvigor 报 `srcPath` 不是相对路径）。
 
 ---
 
@@ -345,6 +360,7 @@ DualAudioService（executeAutomixSegment）
 7. Vela、Chrome 扩展与 Flutter 端不共享代码与包管理；改动分别走 `npm run verify` 与 `node extension/scripts/verify.mjs`。
 8. 平台实现优先用联邦化插件（`packages/<x>_ohos`），没有平台接口层才整包 vendored。
 9. KaiOS 适配版（`kaios/`）共享 UI/core，只从 `@platform` 取平台能力；`src/ui` 与 `src/core` 不得出现 `moz*` / `b2g.*` / Web Activity 调用，改动走 `cd kaios && npm run verify && npm run build`，`k25` 产物必须通过 Gecko 48 语法与 CSS 兼容性校验。
+10. 私有歌单同步消息只在已授权私有会话（`isPrivate` 且 `syncing`）上收发，公共会话不得参与；配对凭据只在 PIN 确认后交换，解配对 / 断开必须清理同步状态并阻止已撤销对端经 roster 复活。
 
 ---
 
