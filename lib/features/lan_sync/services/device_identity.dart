@@ -89,6 +89,7 @@ class DeviceIdentity {
       PlatformType.windows => 'windows',
       PlatformType.macos => 'macos',
       PlatformType.linux => 'linux',
+      PlatformType.ohos => 'ohos',
       PlatformType.unknown => 'unknown',
     };
   }

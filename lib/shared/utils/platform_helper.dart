@@ -17,6 +17,9 @@ enum PlatformType {
   /// macOS平台
   macos,
 
+  /// OpenHarmony / HarmonyOS 平台
+  ohos,
+
   /// 未知平台（兜底值）。
   unknown,
 }
@@ -30,6 +33,7 @@ class PlatformHelper {
     if (Platform.isWindows) return PlatformType.windows;
     if (Platform.isLinux) return PlatformType.linux;
     if (Platform.isMacOS) return PlatformType.macos;
+    if (isOhos) return PlatformType.ohos;
     return PlatformType.unknown; // 未识别平台的兜底
   }
 

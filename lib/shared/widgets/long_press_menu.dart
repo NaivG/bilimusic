@@ -304,6 +304,7 @@ IconData _platformIcon(String platform) {
   switch (platform) {
     case 'android':
     case 'ios':
+    case 'ohos':
       return Icons.smartphone;
     case 'windows':
     case 'macos':

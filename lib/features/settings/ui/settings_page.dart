@@ -574,6 +574,7 @@ class SettingsPage extends ConsumerWidget {
       PlatformType.windows => 'Windows',
       PlatformType.linux => 'Linux',
       PlatformType.macos => 'macOS',
+      PlatformType.ohos => 'HarmonyOS',
       PlatformType.unknown => '本机',
     };
   }
