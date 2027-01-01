@@ -72,6 +72,9 @@ class FavResource {
   bool get isPlayable =>
       (type == 2 || type == 12) && (attr == 0) && bvid.isNotEmpty;
 
+  /// 是否为多P视频（收藏夹接口的 `page` 为分P总数）。
+  bool get isMultiPart => page > 1;
+
   factory FavResource.fromJson(Map<String, dynamic> json) {
     final upper = json['upper'];
     return FavResource(

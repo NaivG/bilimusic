@@ -289,19 +289,20 @@ class FavSyncManager extends ChangeNotifier {
           failed++;
           continue;
         }
-        songs.add(
-          _resourceToMusic(
+        final folder = BiliFavFolder(
+          mediaId: link.id,
+          fid: 0,
+          mid: resource.upperMid,
+          title: title.isNotEmpty ? title : 'B 站导入',
+          upperName: resource.upperName,
+          folderType: BiliFavFolderType.collected,
+          type: BiliFavFolder.typeFolder,
+        );
+        songs.addAll(
+          await _resourceToMusics(
             resource,
             title.isNotEmpty ? title : 'B 站导入',
-            BiliFavFolder(
-              mediaId: link.id,
-              fid: 0,
-              mid: resource.upperMid,
-              title: title.isNotEmpty ? title : 'B 站导入',
-              upperName: resource.upperName,
-              folderType: BiliFavFolderType.collected,
-              type: BiliFavFolder.typeFolder,
-            ),
+            folder,
           ),
         );
       }
@@ -522,6 +523,7 @@ class FavSyncManager extends ChangeNotifier {
     int page = 1;
     int successCount = 0;
     int failedCount = 0;
+    int processedResources = 0;
     int totalEstimated = 0;
     final collected = <Music>[];
 
@@ -545,17 +547,23 @@ class FavSyncManager extends ChangeNotifier {
             : folder.mediaCount;
       }
 
-      // 转换资源为 Music 对象
+      // 转换资源为 Music 对象；多P视频按分P展开为多条曲目
       for (final resource in resourcePage.resources) {
+        processedResources++;
         if (resource.isPlayable) {
-          collected.add(_resourceToMusic(resource, playlistName, folder));
-          successCount++;
+          final musics = await _resourceToMusics(
+            resource,
+            playlistName,
+            folder,
+          );
+          collected.addAll(musics);
+          successCount += musics.length;
         } else {
           failedCount++;
         }
       }
 
-      onProgress?.call(successCount + failedCount, totalEstimated, failedCount);
+      onProgress?.call(processedResources, totalEstimated, failedCount);
 
       // 空页却声称还有下一页时立即停下，避免接口异常导致死循环。
       if (resourcePage.resources.isEmpty || !resourcePage.hasMore) break;
@@ -570,7 +578,67 @@ class FavSyncManager extends ChangeNotifier {
     return ImportResult(successCount: successCount, failedCount: failedCount);
   }
 
-  /// 将 FavResource 转换为 Music
+  /// 将 FavResource 转换为 Music 列表。
+  ///
+  /// 多P视频（收藏夹条目的 `page > 1`）会拉取 view 详情，按分P拆成多条
+  /// 带独立 `cid` / 标题 / 时长的曲目，保证歌单按顺序播放全部分P；详情获取
+  /// 失败时降级为原单条记录，避免整次同步失败。
+  Future<List<Music>> _resourceToMusics(
+    FavResource resource,
+    String albumName,
+    BiliFavFolder folder,
+  ) async {
+    final base = _resourceToMusic(resource, albumName, folder);
+    if (!resource.isMultiPart) return [base];
+
+    try {
+      final item = await _api.getBiliItemDetails(resource.bvid);
+      if (item == null || item.pages.isEmpty) return [base];
+      if (item.pages.length == 1) {
+        final page = item.pages.first;
+        return [
+          Music(
+            id: base.id,
+            cid: page.cid.isNotEmpty ? page.cid : base.cid,
+            title: base.title,
+            artist: base.artist,
+            album: base.album,
+            coverUrl: base.coverUrl,
+            duration: page.duration ?? base.duration,
+            audioUrl: base.audioUrl,
+            description: page.description.isNotEmpty
+                ? page.description
+                : base.description,
+            currentPageIndex: page.currentPageIndex,
+          ),
+        ];
+      }
+      return [
+        for (final page in item.pages)
+          Music(
+            id: base.id,
+            cid: page.cid,
+            title: page.title.isNotEmpty
+                ? page.title
+                : '${base.title} - P${page.currentPageIndex + 1}',
+            artist: base.artist,
+            album: base.album,
+            coverUrl: base.coverUrl,
+            duration: page.duration,
+            audioUrl: base.audioUrl,
+            description: page.description.isNotEmpty
+                ? page.description
+                : base.description,
+            currentPageIndex: page.currentPageIndex,
+          ),
+      ];
+    } catch (e) {
+      debugPrint('[FavSync] 多P详情获取失败 ${resource.bvid}: $e');
+      return [base];
+    }
+  }
+
+  /// 将 FavResource 转换为单条 Music
   Music _resourceToMusic(
     FavResource resource,
     String albumName,
