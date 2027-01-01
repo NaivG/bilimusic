@@ -12,6 +12,7 @@ import 'package:bilimusic/shared/motion/bm_pressable.dart';
 import 'package:bilimusic/shared/motion/motion_scope.dart';
 import 'package:bilimusic/shared/motion/motion_tokens.dart';
 import 'package:bilimusic/shared/ui/cards/bm_media_card.dart';
+import 'package:bilimusic/shared/ui/controls/bm_icon_button.dart';
 import 'package:bilimusic/shared/ui/menu/app_context_menu.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_select_menu.dart';
 import 'package:bilimusic/shared/ui/status/bm_empty.dart';
@@ -83,12 +84,18 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
 
   final Set<String> _selectedKeys = <String>{};
 
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
+  bool _searchOpen = false;
+  String _query = '';
+
   /// 默认按修改时间倒序（最新在前）：后端已按时间戳排序，直接沿用其原顺序。
   _SongSortField _sortField = _SongSortField.modifiedTime;
   bool _sortAscending = false;
 
-  List<Music> get _selectedSongs =>
-      _sortedSongs.where((music) => _selectedKeys.contains(music.key)).toList();
+  List<Music> get _selectedSongs => _visibleSongs
+      .where((music) => _selectedKeys.contains(music.key))
+      .toList();
 
   _TrackMetrics get _metrics => _TrackMetrics.of(widget.isLandscape);
 
@@ -97,6 +104,43 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
       _sortField == _SongSortField.modifiedTime && !_sortAscending;
 
   String get _sortLabel => '${_sortField.label}${_sortAscending ? '正序' : '倒序'}';
+
+  bool get _hasQuery => _query.trim().isNotEmpty;
+
+  List<String> get _queryTokens => _query
+      .trim()
+      .toLowerCase()
+      .split(RegExp(r'\s+'))
+      .where((token) => token.isNotEmpty)
+      .toList(growable: false);
+
+  /// 过滤 + 排序后的展示顺序；搜索只过滤展示，不改动传入的 [widget.songs]。
+  List<Music> get _visibleSongs {
+    final songs = _sortedSongs;
+    final tokens = _queryTokens;
+    if (tokens.isEmpty) return songs;
+    return <Music>[
+      for (final music in songs)
+        if (_matchesQuery(music, tokens)) music,
+    ];
+  }
+
+  static bool _matchesQuery(Music music, List<String> tokens) {
+    final haystack = <String>[
+      music.title,
+      music.artist.displayName,
+      music.artist.name,
+      music.album,
+      music.id,
+    ].join('\n').toLowerCase();
+    return tokens.every(haystack.contains);
+  }
+
+  bool get _allVisibleSelected {
+    final visible = _visibleSongs;
+    return visible.isNotEmpty &&
+        visible.every((music) => _selectedKeys.contains(music.key));
+  }
 
   /// 按当前排序设置整理后的曲目列表；不改动 [PlaylistSongList.songs]。
   List<Music> get _sortedSongs {
@@ -132,6 +176,7 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
       widget.isEditable &&
       widget.onReorder != null &&
       !_selectionMode &&
+      !_hasQuery &&
       // 排序改变显示顺序后拖拽下标与原始列表不再对应，只在原顺序下允许拖拽。
       _isOriginalOrder;
 
@@ -142,16 +187,55 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
       widget.onRemoveMany != null || widget.onCacheMany != null;
 
   @override
+  void dispose() {
+    _searchController.dispose();
+    _searchFocusNode.dispose();
+    super.dispose();
+  }
+
+  @override
   void didUpdateWidget(covariant PlaylistSongList oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_selectionMode) return;
 
-    final validKeys = widget.songs.map((music) => music.key).toSet();
+    final validKeys = _visibleSongs.map((music) => music.key).toSet();
     _selectedKeys.removeWhere((key) => !validKeys.contains(key));
     if (widget.songs.isEmpty) {
       _selectionMode = false;
       _selectedKeys.clear();
     }
+  }
+
+  void _toggleSearch() {
+    if (_searchOpen) {
+      _closeSearch();
+    } else {
+      setState(() => _searchOpen = true);
+    }
+  }
+
+  void _closeSearch() {
+    _searchController.clear();
+    setState(() {
+      _searchOpen = false;
+      _query = '';
+    });
+  }
+
+  void _clearQuery() {
+    _searchController.clear();
+    _onQueryChanged('');
+    _searchFocusNode.requestFocus();
+  }
+
+  void _onQueryChanged(String value) {
+    setState(() {
+      _query = value;
+      if (_selectedKeys.isNotEmpty) {
+        final visibleKeys = _visibleSongs.map((music) => music.key).toSet();
+        _selectedKeys.removeWhere((key) => !visibleKeys.contains(key));
+      }
+    });
   }
 
   void _enterSelectionMode() {
@@ -178,10 +262,11 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
 
   void _toggleSelectAll() {
     setState(() {
-      if (_selectedSongs.length == widget.songs.length) {
-        _selectedKeys.clear();
+      final visible = _visibleSongs;
+      if (_allVisibleSelected) {
+        _selectedKeys.removeAll(visible.map((music) => music.key));
       } else {
-        _selectedKeys.addAll(widget.songs.map((music) => music.key));
+        _selectedKeys.addAll(visible.map((music) => music.key));
       }
     });
   }
@@ -246,7 +331,7 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
     }
 
     // 全量曲目直接进滚动容器：行由 sliver 按视口懒构建，不做行数截断。
-    final songs = _sortedSongs;
+    final songs = _visibleSongs;
     // 「已缓存」标记只在多选态用得上：普通浏览时不订阅离线表。
     final cacheIndex = _selectionMode
         ? ref.watch(offlineCacheIndexProvider)
@@ -274,8 +359,12 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
         ),
         sliver: SliverMainAxisGroup(
           slivers: [
-            SliverToBoxAdapter(child: _buildHeader(context)),
-            if (_isReorderable)
+            SliverToBoxAdapter(child: _buildHeader(context, songs)),
+            if (_searchOpen)
+              SliverToBoxAdapter(child: _buildSearchRow(context)),
+            if (songs.isEmpty)
+              SliverToBoxAdapter(child: _buildNoResults(context))
+            else if (_isReorderable)
               _buildReorderableList(context, songs, cacheIndex)
             else
               _buildSliverList(context, songs, cacheIndex),
@@ -285,7 +374,7 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
     );
   }
 
-  Widget _buildHeader(BuildContext context) {
+  Widget _buildHeader(BuildContext context, List<Music> songs) {
     final colors = context.bmColors;
     return Container(
       height: BmTokens.rowCompact,
@@ -300,18 +389,21 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
       ),
       child: _selectionMode
           ? _buildSelectionHeader(context)
-          : _buildColumnHeader(context),
+          : _buildColumnHeader(context, songs),
     );
   }
 
-  Widget _buildColumnHeader(BuildContext context) {
+  Widget _buildColumnHeader(BuildContext context, List<Music> songs) {
     final colors = context.bmColors;
     final type = context.bmType;
-    final totalSeconds = widget.songs.fold<int>(
+    final totalSeconds = songs.fold<int>(
       0,
       (sum, music) => sum + _secondsOf(music),
     );
     final total = formatDuration(Duration(seconds: totalSeconds));
+    final countLabel = _hasQuery
+        ? '${songs.length} / ${widget.songs.length} 首 · $total'
+        : '${widget.songs.length} 首 · $total';
 
     return Row(
       children: [
@@ -323,12 +415,12 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
           ),
         ),
         // 统计文本吃掉中间全部空间：窄屏 / 大字号下宁可省略，
-        // 也不把「排序 / 多选」入口挤出可视区。
+        // 也不把「搜索 / 排序 / 多选」入口挤出可视区。
         Expanded(
           child: Align(
             alignment: Alignment.centerRight,
             child: Text(
-              '${widget.songs.length} 首 · $total',
+              countLabel,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: BmTypography.numeric(
@@ -336,6 +428,13 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
               ),
             ),
           ),
+        ),
+        const SizedBox(width: BmTokens.s1),
+        _SelectionIconAction(
+          icon: Icons.search_rounded,
+          label: _searchOpen ? '关闭搜索' : '搜索歌曲',
+          color: _searchOpen ? colors.accent : colors.textSecondary,
+          onTap: _toggleSearch,
         ),
         const SizedBox(width: BmTokens.s1),
         _SortMenuButton(
@@ -352,6 +451,101 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
           ),
         ],
       ],
+    );
+  }
+
+  /// 表头下的即时搜索行。
+  Widget _buildSearchRow(BuildContext context) {
+    final colors = context.bmColors;
+    final type = context.bmType;
+    final hasText = _query.isNotEmpty;
+
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+        _metrics.inset,
+        BmTokens.s2,
+        _metrics.inset,
+        BmTokens.s2,
+      ),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: colors.hairline,
+            width: BmTokens.hairlineWidth,
+          ),
+        ),
+      ),
+      child: SizedBox(
+        height: BmTokens.controlMd,
+        child: TextField(
+          key: const ValueKey('playlist-song-search-field'),
+          controller: _searchController,
+          focusNode: _searchFocusNode,
+          autofocus: true,
+          textInputAction: TextInputAction.search,
+          style: type.caption.copyWith(color: colors.textPrimary),
+          onChanged: _onQueryChanged,
+          decoration: InputDecoration(
+            isDense: true,
+            filled: true,
+            fillColor: colors.surfaceSunken,
+            hintText: '搜索歌曲、歌手或 BV 号',
+            hintStyle: type.caption.copyWith(color: colors.textTertiary),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: BmTokens.s2,
+              vertical: BmTokens.s1,
+            ),
+            prefixIcon: Icon(
+              Icons.search_rounded,
+              size: BmTokens.iconMenu,
+              color: colors.textSecondary,
+            ),
+            prefixIconConstraints: const BoxConstraints(
+              minWidth: BmTokens.controlMd,
+              minHeight: BmTokens.controlMd,
+            ),
+            suffixIcon: hasText
+                ? BmIconButton(
+                    icon: Icons.close_rounded,
+                    tooltip: '清空搜索',
+                    size: BmIconButtonSize.sm,
+                    hitSize: BmTokens.controlMd,
+                    onPressed: _clearQuery,
+                  )
+                : null,
+            suffixIconConstraints: const BoxConstraints(
+              minWidth: BmTokens.controlMd,
+              minHeight: BmTokens.controlMd,
+            ),
+            border: const OutlineInputBorder(
+              borderRadius: BmTokens.r9All,
+              borderSide: BorderSide.none,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNoResults(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: _metrics.inset),
+      child: BmEmptyState(
+        compact: true,
+        icon: Icons.search_off_rounded,
+        title: '没有找到匹配的歌曲',
+        message: '换个关键词试试，或清空搜索查看全部曲目',
+        action: TextButton(
+          onPressed: _clearQuery,
+          style: TextButton.styleFrom(
+            minimumSize: const Size(0, BmTokens.controlSm),
+            padding: const EdgeInsets.symmetric(horizontal: BmTokens.s3),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.compact,
+          ),
+          child: const Text('清空搜索'),
+        ),
+      ),
     );
   }
 
@@ -379,7 +573,7 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
     final colors = context.bmColors;
     final type = context.bmType;
     final count = _selectedSongs.length;
-    final allSelected = count == widget.songs.length;
+    final allSelected = _allVisibleSelected;
 
     return Row(
       children: [
@@ -482,7 +676,7 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
     final colors = context.bmColors;
     final type = context.bmType;
     final count = _selectedSongs.length;
-    final allSelected = count == widget.songs.length;
+    final allSelected = _allVisibleSelected;
 
     return Row(
       children: [
