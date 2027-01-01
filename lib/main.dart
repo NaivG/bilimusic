@@ -60,7 +60,7 @@ Future<void> _setupMainWindow() async {
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // 渐进模糊着色器预热。
+  // 详情页封面渐进模糊着色器预热。
   unawaited(precacheStageCoverBlur());
 
   // 全局图片缓存上限。

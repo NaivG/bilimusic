@@ -299,7 +299,6 @@ npm run build     # dist/k25/bilimusic-2.5.zip 与 dist/k3x/bilimusic-3.x.zip
 | [sqflite](https://pub.dev/packages/sqflite)（含 ffi 实现） | 本地 SQLite 数据存储 |
 | [flutter_lyric](https://pub.dev/packages/flutter_lyric) · [lyrics_now](https://github.com/NaivG/lyrics_now) | 歌词渲染与多平台歌词源检索 |
 | [desktop_lyrics](https://github.com/NaivG/desktop_lyrics) | 桌面歌词原生渲染 |
-| [progressive_blur](https://github.com/kekland/progressive_blur) | 播放详情页渐进模糊背景 |
 | [home_widget](https://pub.dev/packages/home_widget) | Android 桌面播放器小组件数据桥 |
 | [gt3_flutter_plugin](https://pub.dev/packages/gt3_flutter_plugin) | 登录极验验证码 |
 | [window_manager](https://pub.dev/packages/window_manager) | 桌面窗口管理 |
