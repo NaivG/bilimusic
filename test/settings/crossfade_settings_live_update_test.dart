@@ -102,4 +102,20 @@ void main() {
     expect(container.read(settingsManagerProvider).lanSyncMode, 'private');
     expect(container.read(settingsProvider).lanSyncMode, 'private');
   });
+
+  test('本地 RPC 默认关闭，开关委托 manager 实时生效', () async {
+    final container = await bootContainer({});
+    addTearDown(container.dispose);
+
+    expect(container.read(settingsManagerProvider).localRpcEnabled, isFalse);
+    expect(container.read(settingsProvider).localRpcEnabled, isFalse);
+
+    await container.read(settingsProvider.notifier).setLocalRpcEnabled(true);
+    expect(container.read(settingsManagerProvider).localRpcEnabled, isTrue);
+    expect(container.read(settingsProvider).localRpcEnabled, isTrue);
+
+    await container.read(settingsProvider.notifier).setLocalRpcEnabled(false);
+    expect(container.read(settingsManagerProvider).localRpcEnabled, isFalse);
+    expect(container.read(settingsProvider).localRpcEnabled, isFalse);
+  });
 }

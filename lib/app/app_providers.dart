@@ -33,6 +33,7 @@ import 'package:bilimusic/features/player/logic/player_coordinator.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
 import 'package:bilimusic/features/player/pip/pip_service.dart';
 import 'package:bilimusic/features/roam/roaming_service.dart';
+import 'package:bilimusic/features/rpc/services/rpc_server_service.dart';
 import 'package:bilimusic/features/taste/services/taste_profile_service.dart';
 import 'package:bilimusic/features/taste/services/taste_worker.dart';
 import 'package:bilimusic/features/lan_sync/services/device_identity.dart';
@@ -506,5 +507,25 @@ final lanSyncServiceProvider = Provider<LanSyncService>((ref) {
   );
   svc.start();
   ref.onDispose(svc.stop);
+  return svc;
+});
+
+// ==================== 本机 JSON-RPC ====================
+
+/// 本机 JSON-RPC 2.0 over WebSocket 服务器（仅桌面端，默认关闭）。
+///
+/// 只绑定 `127.0.0.1`，用一次性 token 鉴权；端点和 token 写进应用数据目录
+/// 的 `rpc.json` 供本机客户端发现。
+final rpcServerProvider = Provider<RpcServerService?>((ref) {
+  if (!PlatformHelper.isDesktop) return null;
+  final svc = RpcServerService(
+    coordinator: ref.watch(playerCoordinatorProvider),
+    audio: ref.watch(dualAudioServiceProvider),
+    playlists: ref.watch(playlistServiceProvider),
+    api: ref.watch(apiServiceProvider),
+    settings: ref.watch(settingsManagerProvider),
+  );
+  unawaited(svc.start());
+  ref.onDispose(svc.dispose);
   return svc;
 });

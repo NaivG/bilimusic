@@ -221,6 +221,9 @@ Future<void> _bootstrapApp() async {
   // 初始化通知服务(音频处理器)
   container.read(notificationServiceProvider).initialize(audioHandler);
 
+  // 本机 JSON-RPC over WebSocket，绑定端口并写端点发现文件（rpc.json）。
+  container.read(rpcServerProvider);
+
   // Android 桌面播放器小组件：数据桥只在本平台启用，初始化失败不影响启动。
   if (PlatformHelper.isAndroid) {
     unawaited(container.read(homeWidgetServiceProvider).initialize());

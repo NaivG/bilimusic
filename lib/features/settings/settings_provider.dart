@@ -42,6 +42,9 @@ class SettingsState {
   final String lanSyncDeviceName;
   final String closeBehavior;
 
+  /// 本地 RPC（本机 JSON-RPC over WebSocket）开关，默认关闭。
+  final bool localRpcEnabled;
+
   /// 标题过滤开关与用户自定义规则（正则源码）。
   final bool titleMetaFilterEnabled;
   final List<String> titleFilterRules;
@@ -82,6 +85,7 @@ class SettingsState {
     this.lanSyncMode = 'off',
     this.lanSyncDeviceName = '',
     this.closeBehavior = 'prompt',
+    this.localRpcEnabled = false,
     this.titleMetaFilterEnabled = false,
     this.titleFilterRules = const [],
     this.musicCacheLimitMb = 512,
@@ -113,6 +117,7 @@ class SettingsState {
     String? lanSyncMode,
     String? lanSyncDeviceName,
     String? closeBehavior,
+    bool? localRpcEnabled,
     bool? titleMetaFilterEnabled,
     List<String>? titleFilterRules,
     int? musicCacheLimitMb,
@@ -146,6 +151,7 @@ class SettingsState {
       lanSyncMode: lanSyncMode ?? this.lanSyncMode,
       lanSyncDeviceName: lanSyncDeviceName ?? this.lanSyncDeviceName,
       closeBehavior: closeBehavior ?? this.closeBehavior,
+      localRpcEnabled: localRpcEnabled ?? this.localRpcEnabled,
       titleMetaFilterEnabled:
           titleMetaFilterEnabled ?? this.titleMetaFilterEnabled,
       titleFilterRules: titleFilterRules ?? this.titleFilterRules,
@@ -183,6 +189,7 @@ class SettingsState {
       lanSyncMode: s.lanSyncMode,
       lanSyncDeviceName: s.lanSyncDeviceName,
       closeBehavior: s.closeBehavior,
+      localRpcEnabled: s.localRpcEnabled,
       titleMetaFilterEnabled: s.titleMetaFilterEnabled,
       titleFilterRules: [for (final rule in s.titleFilterRules) rule.source],
       musicCacheLimitMb: s.musicCacheLimitMb,
@@ -321,6 +328,12 @@ class SettingsNotifier extends Notifier<SettingsState> {
   Future<void> setCloseBehavior(String? value) async {
     if (value == null) return;
     await ref.read(_settingsManagerProvider).setCloseBehavior(value);
+  }
+
+  /// 委托给 SettingsManager：RpcServerService 监听 manager 通知在运行时
+  /// 启停本地 RPC 服务。
+  Future<void> setLocalRpcEnabled(bool value) async {
+    await ref.read(_settingsManagerProvider).setLocalRpcEnabled(value);
   }
 
   /// 委托给 SettingsManager：除了落盘还要同步 TitleMetaFilter 静态开关

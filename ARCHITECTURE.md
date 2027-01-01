@@ -18,6 +18,7 @@
 - [网络与登录态](#网络与登录态)
 - [本地存储与数据库落点](#本地存储与数据库落点)
 - [局域网同步与歌单同步](#局域网同步与歌单同步)
+- [本机 JSON-RPC（WebSocket）](#本机-json-rpcwebsocket)
 - [AutoMix（Beta）过渡链路](#automixbeta过渡链路)
 - [平台差异](#平台差异)
 - [架构约束](#架构约束)
@@ -129,6 +130,7 @@ lib/
 │   ├── network/                # BiliClient、ApiService、CookieJar、WBI/WebTicket、Passport、异常体系
 │   ├── audio/                  # AutoMix 运行时（automix/：libmpv ao=pcm 解码、分析 isolate、EQ 过渡片段流水线）
 │   │                           # 与在线分段音频流（stream/：分片缓存、LocalAudioServer）
+│   ├── rpc/                    # 本机 JSON-RPC 2.0：方法注册表、WebSocket 服务器、会话推送、发现文件
 │   └── storage/                # AppDatabase(SQLite)、缓存、落点扫描 / 探查 / 搬迁
 ├── domain/                     # 纯共享模型：Music、Playlist、BiliItem、PeerDevice、Artist…
 ├── features/<feature>/         # 功能模块，内部按 ui|widgets|logic|services|models 分层
@@ -140,6 +142,7 @@ lib/
 │   ├── playlist_sync/          # 私有歌单同步：op-based CRDT、合并预演、冲突与追踪集合
 │   ├── offline/                # 离线缓存：下载 / 删除 / 清理、断网取流回退
 │   ├── auth/ fav_sync/         # 登录态与收藏夹导入 / 同步
+│   ├── rpc/                    # 本机 JSON-RPC 业务方法注册与服务器生命周期封装
 │   ├── home/ search/ discover/ following/ artist/ taste/ profile/  # 首页、搜索、发现、关注、UP 主、口味画像、个人中心
 │   ├── settings/ update/       # 设置（含音效与均衡器、音频输出、关于 / 许可证 / 开源库）、更新检查与应用内更新
 │   ├── onboarding/             # 通用引导页：首启全量、升级弹窗、last_boot_version 门控
@@ -287,6 +290,15 @@ test/                           # 单元 / 组件测试，按关注面分目录
 - **持久化**：CRDT op 日志与同步开关单独存 SharedPreferences 键 `playlist_sync_crdt_v1`（`PlaylistSyncStore`），不写入数据库 `kv` 表，避免体积大且带因果上下文的日志混进用户备份。
 
 ---
+
+## 本机 JSON-RPC（WebSocket）
+
+桌面端在组合根创建 `rpcServerProvider`（`features/rpc/services/rpc_server_service.dart`），默认关闭；开启后只绑定 `127.0.0.1` 的 WebSocket 服务器对外提供 JSON-RPC 2.0：
+
+- **协议核心**在 `core/rpc/`（纯 Dart）：`RpcMethodRegistry` 负责 JSON-RPC 2.0 单个 / 批量 / 通知分发与错误码，`RpcWebSocketServer` 负责升级、鉴权、并发帧处理与服务端推送，`RpcSession` 是处理器面向连接的投影（`notify` / 事件订阅）。
+- **鉴权与发现**：每次开启生成 256-bit 随机 token，写入应用数据目录的 `rpc.json`（`{protocol, transport, url, host, port, path, token, pid}`）；客户端在 WebSocket 升级时带 `Authorization: Bearer <token>` 或 `?token=<token>`。日志不打印 token，关闭开关或退出时关闭服务器并删除发现文件。
+- **方法**在 `features/rpc/rpc_methods.dart` 注册，只做参数校验与模型转换，业务委托给 `PlayerCoordinator` / `PlaylistService` / `ApiService` 等：`system.*`、`player.*`、`queue.*`、`playlist.*`、`favorites.toggle`、`search.*`、`roam.*`、`settings.get`。`system.methods` 可自省名称与描述。
+- **并发与推送**：一个 WebSocket 文本帧是一条请求或批次；不同帧各自异步处理。服务端推送是 JSON-RPC 通知：`{"jsonrpc":"2.0","method":"event","params":{"topic":"...","data":...}}`；客户端先用内置 `rpc.subscribe` / `rpc.unsubscribe` 订阅主题，宿主服务通过 `RpcServerService.emit(topic, data)` 推送。处理器内也可用 `RpcCall.session?.notify(method, params)` 回推请求级进度。长任务（如离线下载）返回任务 id，再用事件回传进度 / 完成状态。
 
 ## AutoMix（Beta）过渡链路
 

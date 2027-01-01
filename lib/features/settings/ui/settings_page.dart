@@ -23,7 +23,7 @@ import 'package:bilimusic/shared/utils/responsive.dart';
 
 /// 设置页：页头 + 分组白卡，共九组。
 ///
-/// 分区顺序固定为通知 → 播放 → 音频 → 外观 → 背景 → 歌词 →
+/// 分区顺序固定为通用 → 播放 → 音频 → 外观 → 背景 → 歌词 →
 /// 设备与同步 → 数据 → 关于；横屏壳直接复用本页（[showAppBar] 传 false）。
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
@@ -141,7 +141,8 @@ class SettingsPage extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _buildNotificationGroup(
+          _buildGeneralGroup(
+            context,
             settings,
             ref.read(settingsProvider.notifier),
           ),
@@ -162,12 +163,13 @@ class SettingsPage extends ConsumerWidget {
     );
   }
 
-  Widget _buildNotificationGroup(
+  Widget _buildGeneralGroup(
+    BuildContext context,
     SettingsState settings,
     SettingsNotifier notifier,
   ) {
     return BmSettingsGroup(
-      title: '通知',
+      title: '通用',
       children: [
         BmSettingsSwitchRow(
           title: '推送媒体通知',
@@ -176,6 +178,44 @@ class SettingsPage extends ConsumerWidget {
           value: settings.notificationsEnabled,
           onChanged: notifier.setNotificationsEnabled,
         ),
+        BmSettingsSwitchRow(
+          title: '标题元数据过滤',
+          subtitle: '新拉取的标题按规则清理元信息，关闭时原样保留',
+          icon: Icons.auto_fix_high_outlined,
+          value: settings.titleMetaFilterEnabled,
+          onChanged: notifier.setTitleMetaFilterEnabled,
+        ),
+        if (settings.titleMetaFilterEnabled)
+          BmSettingsRow(
+            title: '标题过滤规则',
+            subtitle: '正则表达式过滤 · 内置多种规则',
+            icon: Icons.filter_alt_outlined,
+            onTap: () =>
+                ShellPageManager.instance.push(ShellPage.titleFilterRules),
+            trailing: Text(
+              '${settings.titleFilterRules.length} 条自定义',
+              style: BmTypography.numeric(
+                context.bmType.caption.copyWith(
+                  color: context.bmColors.textSecondary,
+                ),
+              ),
+            ),
+          ),
+        BmSettingsSwitchRow(
+          title: '始终显示迷你播放器（竖屏）',
+          subtitle: '在其他页面也显示；向下滚动时自动隐藏',
+          icon: Icons.smart_display_outlined,
+          value: settings.alwaysShowMiniPlayer,
+          onChanged: notifier.setAlwaysShowMiniPlayer,
+        ),
+        if (PlatformHelper.isDesktop)
+          BmSettingsSwitchRow(
+            title: '本地 RPC',
+            subtitle: '开启本机 JSON-RPC WebSocket 服务，供外部客户端控制',
+            icon: Icons.api_outlined,
+            value: settings.localRpcEnabled,
+            onChanged: notifier.setLocalRpcEnabled,
+          ),
       ],
     );
   }
@@ -259,29 +299,6 @@ class SettingsPage extends ConsumerWidget {
             onChanged: (value) => notifier.setPreloadSeconds(value.toInt()),
           ),
         ],
-        BmSettingsSwitchRow(
-          title: '标题元数据过滤',
-          subtitle: '新拉取的标题按规则清理元信息，关闭时原样保留',
-          icon: Icons.auto_fix_high_outlined,
-          value: settings.titleMetaFilterEnabled,
-          onChanged: notifier.setTitleMetaFilterEnabled,
-        ),
-        if (settings.titleMetaFilterEnabled)
-          BmSettingsRow(
-            title: '标题过滤规则',
-            subtitle: '正则表达式过滤 · 内置多种规则',
-            icon: Icons.filter_alt_outlined,
-            onTap: () =>
-                ShellPageManager.instance.push(ShellPage.titleFilterRules),
-            trailing: Text(
-              '${settings.titleFilterRules.length} 条自定义',
-              style: BmTypography.numeric(
-                context.bmType.caption.copyWith(
-                  color: context.bmColors.textSecondary,
-                ),
-              ),
-            ),
-          ),
       ],
     );
   }
@@ -399,13 +416,6 @@ class SettingsPage extends ConsumerWidget {
           icon: Icons.blur_on_outlined,
           value: settings.blurEffect,
           onChanged: notifier.setBlurEffect,
-        ),
-        BmSettingsSwitchRow(
-          title: '始终显示迷你播放器（竖屏）',
-          subtitle: '在其他页面也显示；向下滚动时自动隐藏',
-          icon: Icons.smart_display_outlined,
-          value: settings.alwaysShowMiniPlayer,
-          onChanged: notifier.setAlwaysShowMiniPlayer,
         ),
         if (PlatformHelper.isDesktop)
           BmSettingsSelectRow<String>(

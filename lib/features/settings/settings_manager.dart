@@ -65,6 +65,9 @@ class SettingsManager extends ChangeNotifier {
   // 窗口行为设置键名
   static const String KEY_CLOSE_BEHAVIOR = 'close_behavior';
 
+  // 本地 RPC（本机 JSON-RPC over WebSocket）开关
+  static const String KEY_LOCAL_RPC_ENABLED = 'local_rpc_enabled';
+
   // 标题过滤规则设置键名
   static const String KEY_TITLE_META_FILTER = 'title_meta_filter';
   static const String KEY_TITLE_FILTER_RULES = 'title_filter_rules';
@@ -126,6 +129,9 @@ class SettingsManager extends ChangeNotifier {
 
   // 窗口行为默认值：关闭时弹窗询问
   static const String DEFAULT_CLOSE_BEHAVIOR = CLOSE_BEHAVIOR_PROMPT;
+
+  // 本地 RPC 默认关闭：opt-in，开启后才绑定 loopback 并写发现文件。
+  static const bool DEFAULT_LOCAL_RPC_ENABLED = false;
 
   // 标题过滤规则默认值：opt-in，规则默认全空（只有内置规则）
   static const bool DEFAULT_TITLE_META_FILTER = false;
@@ -300,6 +306,10 @@ class SettingsManager extends ChangeNotifier {
     // 加载窗口行为设置
     _cache[KEY_CLOSE_BEHAVIOR] =
         prefs.getString(KEY_CLOSE_BEHAVIOR) ?? DEFAULT_CLOSE_BEHAVIOR;
+
+    // 加载本地 RPC 开关
+    _cache[KEY_LOCAL_RPC_ENABLED] =
+        prefs.getBool(KEY_LOCAL_RPC_ENABLED) ?? DEFAULT_LOCAL_RPC_ENABLED;
 
     // 加载标题过滤开关与自定义规则，并同步静态入口：
     // API 解析在 domain 层（fromArchiveJson / fromViewApi 等），
@@ -646,6 +656,20 @@ class SettingsManager extends ChangeNotifier {
       default:
         return '弹出提示';
     }
+  }
+
+  // ============ 本地 RPC 相关设置 ============
+
+  /// 是否开启本地 RPC（默认关闭）。
+  bool get localRpcEnabled =>
+      _cache[KEY_LOCAL_RPC_ENABLED] ?? DEFAULT_LOCAL_RPC_ENABLED;
+
+  /// 设置本地 RPC 开关。
+  ///
+  /// RpcServerService 监听 manager 的 notifyListeners 在运行时启停服务；
+  /// 开启时才绑定 loopback 并写发现文件，关闭时关闭连接并清理文件。
+  Future<void> setLocalRpcEnabled(bool value) async {
+    await _saveSetting(KEY_LOCAL_RPC_ENABLED, value);
   }
 
   // ============ 标题过滤规则 ============
