@@ -91,4 +91,33 @@ void main() {
         .findForPlayback(bvid: 'BV1abc', cid: '9988');
     expect(hit?.qualityId, '30232');
   });
+
+  test('已知目标分P cid 时不回退到同视频其他分P的缓存', () async {
+    final files = [
+      await entry('BV1abc_1111_q30280'),
+      await entry('BV1abc_2222_q30280'),
+    ];
+    final hit = await LocalMediaIndex(listEntries: () async => files)
+        .findForPlayback(bvid: 'BV1abc', cid: '3333', preferredQualityId: '30280');
+    expect(hit, isNull, reason: 'P3 未缓存时不能拿 P1/P2 的音频冒充');
+  });
+
+  test('目标分P cid 未缓存时仍可回退到无 cid 缓存', () async {
+    final files = [
+      await entry('BV1abc_1111_q30280'),
+      await entry('BV1abc_nocid_q30232'),
+    ];
+    final hit = await LocalMediaIndex(listEntries: () async => files)
+        .findForPlayback(bvid: 'BV1abc', cid: '3333', preferredQualityId: '30280');
+    expect(hit?.cid, isNull);
+    expect(hit?.qualityId, '30232');
+  });
+
+  test('目标 cid 缺失时仍可命中该视频已有分P缓存', () async {
+    final files = [await entry('BV1abc_2222_q30280')];
+    final hit = await LocalMediaIndex(listEntries: () async => files)
+        .findForPlayback(bvid: 'BV1abc', cid: '', preferredQualityId: '30280');
+    expect(hit?.cid, '2222');
+    expect(hit?.qualityId, '30280');
+  });
 }

@@ -132,6 +132,9 @@ class LocalMediaIndex {
       }
 
       final tier = _matchTier(requestedCid: cid, cachedCid: parsed.cid);
+      // 已知目标分P时不允许命中同视频其它分P：否则未缓存的新分P会复用
+      // 最早缓存的旧分P音频，表现为整段合集都在重复播放同一P。
+      if (tier < 0) continue;
       final candidate = _ScoredCandidate(
         parsed: parsed,
         path: file.path,
@@ -182,16 +185,17 @@ class LocalMediaIndex {
   static const int _tierExactCid = 3;
   static const int _tierNoCid = 2;
   static const int _tierOtherCidWhenRequestedEmpty = 1;
-  static const int _tierOtherCidFallback = 0;
+  static const int _tierOtherCidMismatch = -1;
 
   int _matchTier({required String requestedCid, required String? cachedCid}) {
     final cached = cachedCid ?? '';
-    if (requestedCid.isNotEmpty && cached == requestedCid) {
-      return _tierExactCid;
+    if (requestedCid.isNotEmpty) {
+      if (cached == requestedCid) return _tierExactCid;
+      if (cached.isEmpty) return _tierNoCid;
+      return _tierOtherCidMismatch;
     }
     if (cached.isEmpty) return _tierNoCid;
-    if (requestedCid.isEmpty) return _tierOtherCidWhenRequestedEmpty;
-    return _tierOtherCidFallback;
+    return _tierOtherCidWhenRequestedEmpty;
   }
 }
 
