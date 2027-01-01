@@ -40,12 +40,14 @@ class BmSelectOption<T> {
   final String? sectionTitle;
 }
 
-/// iOS 风味锚定单选浮层。
+/// iOS 风味锚定选项浮层。
 ///
 /// 从 [anchorContext] 所在控件的下方弹出（下方空间不足时翻到上方），
 /// 面板右缘与锚点右缘对齐；默认宽 [BmTokens.selectMenuWidth]，最大高
-/// [BmTokens.selectMenuMaxHeight]，超出后内部滚动。选中项只在行尾画
-/// accent 对勾，不铺整行选中底；[selected] 为 null 时都不画，选项可用
+/// [BmTokens.selectMenuMaxHeight]，超出后内部滚动。
+///
+/// 每项只在行尾画 accent 选中勾，不铺整行选中底；[selected] 支持单个值、
+/// 值列表、[BmSelectOption] 或选项列表，传 null 时都不选中；选项可用
 /// [BmSelectOption.sectionTitle] 分组。
 ///
 /// 动画走 Lucent 菜单入场：120ms scale 0.96→1 + fade
@@ -54,7 +56,7 @@ class BmSelectOption<T> {
 Future<T?> showBmSelectMenu<T>({
   required BuildContext anchorContext,
   required List<BmSelectOption<T>> options,
-  required T? selected,
+  required Object? selected,
   double? width,
   double maxHeightFactor = 0.66,
   bool isDismissible = true,
@@ -102,13 +104,15 @@ class BmSelectMenu<T> extends StatelessWidget {
 
   final List<BmSelectOption<T>> options;
 
-  /// 当前值；为 null 时没有任何行画对勾。
-  final T? selected;
+  /// 当前高亮项：可传单个值、值列表、[BmSelectOption] 或选项列表；
+  /// 为 null 时没有任何行选中。
+  final Object? selected;
 
   final ValueChanged<T> onSelected;
 
   @override
   Widget build(BuildContext context) {
+    final selectedValues = _selectedValueSet<T>(selected);
     return BmMenuSurface(
       child: SingleChildScrollView(
         primary: false,
@@ -121,7 +125,7 @@ class BmSelectMenu<T> extends StatelessWidget {
                 _BmSelectSectionHeader(title: option.sectionTitle!),
               _BmSelectMenuRow<T>(
                 option: option,
-                selected: option.value == selected,
+                selected: selectedValues.contains(option.value),
                 onTap: option.enabled ? () => onSelected(option.value) : null,
               ),
             ],
@@ -130,6 +134,22 @@ class BmSelectMenu<T> extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 把 [selected] 归一化成需要高亮的值集合。
+///
+/// 兼容既有单选值，以及单个 [BmSelectOption]、选项列表和值列表。
+Set<T> _selectedValueSet<T>(Object? selected) {
+  if (selected == null) return <T>{};
+  if (selected is BmSelectOption<T>) return <T>{selected.value};
+  if (selected is T) return <T>{selected as T};
+  if (selected is Iterable) {
+    return <T>{
+      for (final item in selected)
+        if (item is BmSelectOption<T>) item.value else if (item is T) item,
+    };
+  }
+  return <T>{};
 }
 
 /// 紧凑的下拉触发按钮（音频输出页这类自定义卡片用）。
@@ -151,8 +171,9 @@ class BmSelectTrigger<T> extends StatelessWidget {
   final String label;
   final List<BmSelectOption<T>> options;
 
-  /// 当前值；为 null / 不在 [options] 里时浮层不画对勾。
-  final T? selected;
+  /// 当前高亮项：可传单个值、值列表、[BmSelectOption] 或选项列表；
+  /// 为 null / 不在 [options] 里时浮层不画对勾。
+  final Object? selected;
 
   final ValueChanged<T> onSelected;
   final bool enabled;
@@ -177,7 +198,10 @@ class BmSelectTrigger<T> extends StatelessWidget {
                     selected: selected,
                     width: menuWidth,
                   );
-                  if (value == null || value == selected) return;
+                  if (value == null ||
+                      _selectedValueSet<T>(selected).contains(value)) {
+                    return;
+                  }
                   onSelected(value);
                 }
               : null,

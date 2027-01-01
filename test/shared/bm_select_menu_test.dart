@@ -208,6 +208,94 @@ void main() {
     expect(find.byIcon(Icons.check_rounded), findsNothing);
   });
 
+  testWidgets('selected 支持单个 BmSelectOption 高亮', (tester) async {
+    await _pumpHost(
+      tester,
+      anchorRect: const Rect.fromLTWH(300, 200, 240, 48),
+      options: options,
+      selected: const BmSelectOption<String>(value: 'c', label: '深色'),
+    );
+    await tester.tap(find.byKey(_anchorKey));
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    final singleRow = find.ancestor(
+      of: find.text('深色'),
+      matching: find.byType(BmPressable),
+    );
+    expect(
+      find.descendant(
+        of: singleRow.first,
+        matching: find.byIcon(Icons.check_rounded),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('selected 支持 BmSelectOption 列表多项同时高亮', (tester) async {
+    await _pumpHost(
+      tester,
+      anchorRect: const Rect.fromLTWH(300, 200, 240, 48),
+      options: options,
+      selected: <BmSelectOption<String>>[options[0], options[2]],
+    );
+    await tester.tap(find.byKey(_anchorKey));
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.check_rounded), findsNWidgets(2));
+    final firstRow = find.ancestor(
+      of: find.text('跟随系统'),
+      matching: find.byType(BmPressable),
+    );
+    final middleRow = find.ancestor(
+      of: find.text('浅色'),
+      matching: find.byType(BmPressable),
+    );
+    final lastRow = find.ancestor(
+      of: find.text('深色'),
+      matching: find.byType(BmPressable),
+    );
+    expect(
+      find.descendant(
+        of: firstRow.first,
+        matching: find.byIcon(Icons.check_rounded),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: middleRow.first,
+        matching: find.byIcon(Icons.check_rounded),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: lastRow.first,
+        matching: find.byIcon(Icons.check_rounded),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('selected 支持值列表多项高亮，选择仍单项返回', (tester) async {
+    String? result;
+    await _pumpHost(
+      tester,
+      anchorRect: const Rect.fromLTWH(300, 200, 240, 48),
+      options: options,
+      selected: const <String>['a', 'c'],
+      onResult: (value) => result = value,
+    );
+    await tester.tap(find.byKey(_anchorKey));
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.check_rounded), findsNWidgets(2));
+    await tester.tap(find.text('浅色'));
+    await tester.pumpAndSettle();
+    expect(result, 'b');
+  });
+
   testWidgets('分组标题：按组渲染小标题，不参与选择也不关闭浮层', (tester) async {
     const grouped = <BmSelectOption<String>>[
       BmSelectOption(value: 'a', label: '跟随系统', sectionTitle: '通用'),
@@ -315,7 +403,7 @@ Future<_Host> _pumpHost(
   WidgetTester tester, {
   required Rect anchorRect,
   required List<BmSelectOption<String>> options,
-  String? selected = 'b',
+  Object? selected = 'b',
   bool reduceMotion = false,
   ValueChanged<String?>? onResult,
 }) async {
