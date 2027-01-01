@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart' show debugPrint;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
+import 'package:bilimusic/core/media/local_media_index.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
 import 'package:bilimusic/core/network/bili_exception.dart';
 import 'package:bilimusic/core/network/network_config.dart';
@@ -34,15 +35,34 @@ class ApiService {
     BiliClient? client,
     CacheManager? musicCache,
     OfflineResolver? offlineResolver,
+    LocalMediaIndex? localMediaIndex,
   }) : _client = client ?? BiliClient(),
        _musicCache = musicCache ?? musicCacheManager,
-       _offlineResolver = offlineResolver;
+       _offlineResolver = offlineResolver,
+       _localMediaIndex =
+           localMediaIndex ??
+           ((musicCache ?? musicCacheManager) is SizeBoundedCacheManager
+               ? LocalMediaIndex(
+                   listEntries:
+                       ((musicCache ?? musicCacheManager)
+                               as SizeBoundedCacheManager)
+                           .listCachedFiles,
+                   removeStale: (key) async {
+                     try {
+                       await (musicCache ?? musicCacheManager).removeFile(key);
+                     } on Object {
+                       // 失效 key 清理失败不影响播放。
+                     }
+                   },
+                 )
+               : null);
   final BiliClient _client;
 
   /// 音频临时缓存。抽成字段便于测试注入，行为与全局 `musicCacheManager` 一致。
   final CacheManager _musicCache;
 
   final OfflineResolver? _offlineResolver;
+  final LocalMediaIndex? _localMediaIndex;
 
   // ====================================================================
   //  视频详情
@@ -236,15 +256,16 @@ class ApiService {
         );
       }
 
-      final cached = await _musicCache.getFileFromCache(
-        _cacheKey(music.id, cid, qualityId),
-      );
-      if (cached != null) {
-        // 缓存 key 按请求音质区分，命中即视为该音质。
+      final cached = await _findCachedLocal(music, qualityId);
+      if (cached != null && cached.path.isNotEmpty) {
+        debugPrint(
+          '[ApiService] resolveStream(${music.id}): 本地缓存命中 '
+          '${cached.path} (${cached.qualityId ?? qualityId})',
+        );
         return AudioStreamResolution.local(
-          path: cached.file.path,
-          qualityId: qualityId,
-          cid: cid,
+          path: cached.path,
+          qualityId: cached.qualityId ?? qualityId,
+          cid: cached.cid ?? cid,
         );
       }
 
@@ -365,9 +386,13 @@ class ApiService {
     }
 
     try {
-      // 缓存 key 与 resolveStream 的查找一致：cid 在补详情之前是什么就用
-      // 什么，避免同一首曲目因为 cid 回填而换 key、丢掉已有缓存。
-      final cacheKey = _cacheKey(music.id, _initialCid(music), qualityId);
+      // 写入 key 使用实际命中的音质（可能已从请求档位回退），避免与
+      // resolveStream 的本地检索错配。
+      final cacheKey = LocalMediaKeys.cacheKeyFor(
+        music.id,
+        _initialCid(music),
+        resolved.qualityId,
+      );
       final file = await _musicCache.downloadFile(
         resolved.url,
         key: cacheKey,
@@ -392,8 +417,59 @@ class ApiService {
     return '';
   }
 
-  String _cacheKey(String bvid, String cid, String qualityId) =>
-      cid.isNotEmpty ? '${bvid}_${cid}_q$qualityId' : '${bvid}_q$qualityId';
+  Future<LocalMediaHandle?> _findCachedLocal(
+    Music music,
+    String qualityId,
+  ) async {
+    final cid = _initialCid(music);
+    final index = _localMediaIndex;
+    if (index != null) {
+      final hit = await index.findForPlayback(
+        bvid: music.id,
+        cid: cid,
+        preferredQualityId: qualityId,
+      );
+      if (hit != null) return hit;
+      return null;
+    }
+
+    // 自定义 CacheManager（测试替身）没有扫描接口：按已知组合探测，
+    // 再交给同一套匹配逻辑选择。
+    final entries =
+        <({String key, String path, int bytes, DateTime updatedAt})>[];
+    final cids = <String>{
+      if (cid.isNotEmpty) cid,
+      for (final page in music.pages)
+        if (page.cid.isNotEmpty) page.cid,
+      '',
+    };
+    final qualities = <String>{qualityId, ...LocalMediaKeys.qualityRank.keys};
+    for (final candidateCid in cids) {
+      for (final quality in qualities) {
+        final keys = <String>{
+          LocalMediaKeys.cacheKeyFor(music.id, candidateCid, quality),
+          '${music.id}_q$quality',
+        };
+        for (final key in keys) {
+          final cached = await _musicCache.getFileFromCache(key);
+          if (cached == null) continue;
+          entries.add((
+            key: key,
+            path: cached.file.path,
+            bytes: 0,
+            updatedAt: DateTime.fromMillisecondsSinceEpoch(0),
+          ));
+        }
+      }
+    }
+    if (entries.isEmpty) return null;
+    final probeIndex = LocalMediaIndex(listEntries: () async => entries);
+    return probeIndex.findForPlayback(
+      bvid: music.id,
+      cid: cid,
+      preferredQualityId: qualityId,
+    );
+  }
 
   /// `dash.audio[].size` 是该流的总字节数；缺失或非法时按未知处理。
   int _sizeOf(Map<String, dynamic> stream) {

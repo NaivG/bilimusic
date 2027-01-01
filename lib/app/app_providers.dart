@@ -87,7 +87,7 @@ final apiServiceProvider = Provider<ApiService>((ref) {
     // 这里**不注入落盘钩子**：播放只借用可回收的临时缓存，只有"下载到离线缓存"
     // 才写永久目录（由 OfflineTracksNotifier.download 显式落盘）。
     offlineResolver: (music, qualityId) =>
-        offline.resolveLocal(music, qualityId: qualityId),
+        offline.resolveLocalForPlayback(music),
   );
 });
 

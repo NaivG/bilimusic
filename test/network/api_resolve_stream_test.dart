@@ -90,6 +90,45 @@ void main() {
     expect(cache.downloadCount, 0);
   });
 
+  test('请求高音质时命中已缓存的实际回退音质，返回真实音质且不请求 playurl', () async {
+    final file = File('${cacheDir.path}/cached_132k.m4s');
+    await file.writeAsString('cached');
+    cache.hitKey = 'BV1resolve_9988_q30232';
+    cache.hitFile = plocal.LocalFileSystem().file(file.path);
+
+    final client = _FakeBiliClient(const {});
+    final resolved = await buildApi(client)
+        .resolveStream(music, qualityId: '30280');
+
+    expect(resolved.isLocal, isTrue);
+    expect(resolved.path, file.path);
+    expect(resolved.qualityId, '30232');
+    expect(client.calls, isEmpty);
+  });
+
+  test('cid 缺失时命中 nocid 与旧版无 cid 缓存 key', () async {
+    final file = File('${cacheDir.path}/cached_nocid.m4s');
+    await file.writeAsString('cached');
+    final noCidMusic = music.copyWith(cid: '');
+    cache.hitKey = 'BV1resolve_nocid_q30216';
+    cache.hitFile = plocal.LocalFileSystem().file(file.path);
+
+    final client = _FakeBiliClient(const {});
+    final resolved = await buildApi(client)
+        .resolveStream(noCidMusic, qualityId: '30280');
+
+    expect(resolved.isLocal, isTrue);
+    expect(resolved.qualityId, '30216');
+    expect(client.calls, isEmpty);
+
+    cache.hitKey = 'BV1resolve_q30280';
+    final legacy = await buildApi(client)
+        .resolveStream(noCidMusic, qualityId: '30280');
+    expect(legacy.isLocal, isTrue);
+    expect(legacy.qualityId, '30280');
+    expect(client.calls, isEmpty);
+  });
+
   test('没有 DASH 的普通响应返回 empty，不触发下载', () async {
     final client = _FakeBiliClient({
       'durl': [

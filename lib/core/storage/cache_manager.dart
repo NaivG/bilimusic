@@ -37,6 +37,35 @@ class SizeBoundedCacheManager extends CacheManager {
   /// 最多记住多少个「刚写过」的路径用于淘汰保护（见 [_noteWrite]）。
   static const int _maxProtectedPaths = 1024;
 
+  /// 列出当前缓存中的实际文件（存在且可读），供本地媒体索引按 key 匹配。
+  Future<List<({String key, String path, int bytes, DateTime updatedAt})>>
+  listCachedFiles() async {
+    await store.getCacheSize();
+    final objects = await config.repo.getAllObjects();
+    final result =
+        <({String key, String path, int bytes, DateTime updatedAt})>[];
+    for (final object in objects) {
+      final key = object.key;
+      if (object.id == null) continue;
+      try {
+        final file = await config.fileSystem.createFile(object.relativePath);
+        if (!await file.exists()) continue;
+        var bytes = object.length ?? 0;
+        if (bytes <= 0) bytes = await file.length();
+        if (bytes <= 0) continue;
+        result.add((
+          key: key,
+          path: file.path,
+          bytes: bytes,
+          updatedAt: object.touched ?? DateTime.fromMillisecondsSinceEpoch(0),
+        ));
+      } on Object {
+        // 单个损坏条目不影响其他缓存命中。
+      }
+    }
+    return result;
+  }
+
   /// 立即按预算淘汰一次（改小上限、清空缓存后调用，用户不必等下一次写入）。
   Future<void> trimToBudget() {
     _knownBytes = null;
