@@ -15,6 +15,7 @@ import 'package:bilimusic/features/player/long_audio_providers.dart';
 import 'package:bilimusic/features/player/widgets/long_audio_bookmark_manager.dart';
 import 'package:bilimusic/features/player/widgets/long_audio_bookmark_sheet.dart';
 import 'package:bilimusic/domain/bili_image.dart';
+import 'package:bilimusic/domain/detail_background_style.dart';
 import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/domain/music.dart' as model;
 import 'package:bilimusic/features/player/playback_providers.dart';
@@ -164,8 +165,11 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
 
   @override
   Widget build(BuildContext context) {
-    final fluid = ref.watch(
-      settingsProvider.select((settings) => settings.fluidBackground),
+    final backgroundStyle = ref.watch(
+      settingsProvider.select(
+        (settings) =>
+            DetailBackgroundStyle.fromString(settings.detailBackgroundStyle),
+      ),
     );
 
     return Scaffold(
@@ -174,7 +178,7 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
       appBar: _buildAppBar(context),
       body: Stack(
         children: [
-          Positioned.fill(child: _buildBackground(context, fluid)),
+          Positioned.fill(child: _buildBackground(context, backgroundStyle)),
           Positioned.fill(
             child: NowPlayingPlaylistSwitcher(
               showPlaylist: widget.showPlaylist,
@@ -243,12 +247,12 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
     );
   }
 
-  Widget _buildBackground(BuildContext context, bool fluid) {
+  Widget _buildBackground(BuildContext context, DetailBackgroundStyle style) {
     return BmStageBackdrop(
       coverUrl: widget.music.coverUrl,
       dominantColor: widget.dominantColor,
       fallbackColor: Theme.of(context).colorScheme.primary,
-      fluid: fluid,
+      style: style,
       cacheManager: imageCacheManager,
     );
   }

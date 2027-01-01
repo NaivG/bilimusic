@@ -93,6 +93,26 @@ void main() {
   });
 
   group('导入', () {
+    test('旧 fluid_background 开关导入为新的详情页背景样式', () async {
+      final helper = DataMigrationHelper(
+        playlistService: _FakePlaylistService({}),
+      );
+
+      await helper.restore(<String, dynamic>{
+        'settings': <String, dynamic>{'fluid_background': true},
+      });
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('detail_background_style'), 'blur');
+      expect(prefs.containsKey('fluid_background'), isFalse);
+
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      await helper.restore(<String, dynamic>{
+        'settings': <String, dynamic>{'fluid_background': false},
+      });
+      final resetPrefs = await SharedPreferences.getInstance();
+      expect(resetPrefs.getString('detail_background_style'), 'solid');
+    });
+
     test('旧键名映射到当前设置，并拒绝未知键', () async {
       final fake = _FakePlaylistService({});
       final helper = DataMigrationHelper(playlistService: fake);

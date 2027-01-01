@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'package:bilimusic/core/storage/cache_manager.dart';
+import 'package:bilimusic/domain/detail_background_style.dart';
 import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/features/player/models/player_state.dart';
 import 'package:bilimusic/features/player/now_playing/color_extractor.dart';
@@ -58,8 +59,11 @@ class PipOverlay extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final music = ref.watch(currentMusicProvider);
     final playerState = ref.watch(playerStateProvider);
-    final fluid = ref.watch(
-      settingsProvider.select((settings) => settings.fluidBackground),
+    final backgroundStyle = ref.watch(
+      settingsProvider.select(
+        (settings) =>
+            DetailBackgroundStyle.fromString(settings.detailBackgroundStyle),
+      ),
     );
 
     // 小窗背景透明：圆角靠 ClipRRect 裁，角上露出的桌面由窗口透明度负责，
@@ -73,7 +77,7 @@ class PipOverlay extends ConsumerWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              _PipStageBackdrop(music: music, fluid: fluid),
+              _PipStageBackdrop(music: music, style: backgroundStyle),
               const _PipStageScrim(),
               // 拖动层垫在内容下面：Text / Image 的 RenderObject 会吸收命中，
               // 所以下面把封面、文字这些非交互子树包进 IgnorePointer，
@@ -123,15 +127,15 @@ class PipOverlay extends ConsumerWidget {
   }
 }
 
-/// Stage 打底：封面虚化 / 主色纯色，跟随设置里的「流体背景效果」。
+/// Stage 打底：跟随设置「详情页背景样式」。
 ///
 /// 封面主色优先命中 [ColorExtractor] 的缓存；没取过色时先留旧色，
 /// 等异步结果回来再让 [BmStageBackdrop] 做颜色过渡。
 class _PipStageBackdrop extends StatefulWidget {
-  const _PipStageBackdrop({required this.music, required this.fluid});
+  const _PipStageBackdrop({required this.music, required this.style});
 
   final Music? music;
-  final bool fluid;
+  final DetailBackgroundStyle style;
 
   @override
   State<_PipStageBackdrop> createState() => _PipStageBackdropState();
@@ -183,7 +187,7 @@ class _PipStageBackdropState extends State<_PipStageBackdrop> {
       coverUrl: _coverUrl,
       dominantColor: _dominantColor,
       fallbackColor: Theme.of(context).colorScheme.primary,
-      fluid: widget.fluid,
+      style: widget.style,
       cacheManager: imageCacheManager,
     );
   }

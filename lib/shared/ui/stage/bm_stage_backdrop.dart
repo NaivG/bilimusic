@@ -3,49 +3,51 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
+import 'package:bilimusic/domain/detail_background_style.dart';
 import 'package:bilimusic/shared/motion/motion_scope.dart';
 import 'package:bilimusic/shared/motion/motion_tokens.dart';
 import 'package:bilimusic/shared/ui/stage/bm_stage_cover_blur.dart';
+import 'package:bilimusic/shared/ui/stage/bm_stage_fluid.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
 
 export 'package:bilimusic/shared/ui/stage/bm_stage_cover_blur.dart'
     show precacheStageCoverBlur;
+export 'package:bilimusic/shared/ui/stage/bm_stage_fluid.dart'
+    show precacheStageFluidShader;
 
-/// 详情页 Stage 背景：不透明纯黑底 + 封面虚化主层（或主色纯色底）。
+/// 详情页 Stage 背景：不透明纯黑底 + 按样式区分的封面层。
 ///
 /// 作为全屏背景层使用（放在 `Positioned.fill` 或紧约束里）。底座是不透明
 /// 纯黑。
-/// 有封面时以 [BmAlpha.stageCover] 不透明度的封面虚化层负责 AM 式亮度，
-/// 没有封面时才退回主色流体层。关闭 [fluid] 后退回封面主色纯色底 + 黑色
-/// 渐变遮罩。色彩过渡只在 [dominantColor] 变化时做一次
-/// [BmMotion.backdrop]。
-///
-/// 封面虚化由 [precacheStageCoverBlur] 预载的渐进模糊着色器预烘焙成贴图并
-/// 缓存，未就绪 / 加载失败 / 烘焙失败时退回原来的整层高斯模糊
-/// （`ImageFilter.blur`）。
+/// [DetailBackgroundStyle.solid] 铺封面主色压暗后的纯色底；
+/// [DetailBackgroundStyle.blur] 以 [BmAlpha.stageCover] 不透明度叠预烘焙的
+/// 渐进高斯模糊封面；
+/// [DetailBackgroundStyle.fluid] 叠实时渲染的动态流体封面。
+/// 没有封面时 blur / fluid 都退回主色色雾层。
+/// 色彩过渡只在 [dominantColor] 变化时做一次 [BmMotion.backdrop]。
 class BmStageBackdrop extends StatefulWidget {
   const BmStageBackdrop({
     super.key,
     this.coverUrl = '',
     this.dominantColor,
     this.fallbackColor = const Color(0xFF6D7CFF),
-    this.fluid = true,
+    this.style = DetailBackgroundStyle.fluid,
     this.cacheManager,
   });
 
   /// 封面地址；为空时只显示流体色层。
   final String coverUrl;
 
-  /// 封面主色：流体层用它的同色相加深版；关闭流体时直接铺成纯色底。
+  /// 封面主色：色雾层用它的同色相加深版；纯色样式直接铺成纯色底。
   ///
-  /// 为空时流体层用 [fallbackColor]，纯色底保持纯黑。
+  /// 为空时色雾层用 [fallbackColor]，纯色底保持纯黑。
   final Color? dominantColor;
 
   /// 主导色缺失 / 无彩色时的品牌色兜底。
   final Color fallbackColor;
 
-  /// 关闭后铺封面主色纯色底 + 黑色渐变遮罩（设置里的「流体背景效果」）。
-  final bool fluid;
+  /// 详情页背景样式（设置里的「详情页背景样式」）。
+  final DetailBackgroundStyle style;
 
   /// 封面纹理使用的磁盘缓存；不传则用 [CachedNetworkImage] 的默认缓存。
   final BaseCacheManager? cacheManager;
@@ -81,8 +83,12 @@ class _BmStageBackdropState extends State<BmStageBackdrop>
         widget.dominantColor,
         fallback: widget.fallbackColor,
       );
-      if (widget.coverUrl.isNotEmpty) {
-        // 有封面时流体层不参与绘制，直接落色，避免空跑 400ms ticker。
+      final usesBlobFallback =
+          widget.style != DetailBackgroundStyle.solid &&
+          widget.coverUrl.isEmpty;
+      if (!usesBlobFallback) {
+        // 有封面（或纯色样式）时色雾层不参与绘制，直接落色，避免空跑
+        // 400ms ticker。
         _from = target;
         _to = target;
         _controller.value = 1;
@@ -128,9 +134,24 @@ class _BmStageBackdropState extends State<BmStageBackdrop>
             key: ValueKey<String>('bm-stage-base'),
             color: Colors.black,
           ),
-          if (widget.fluid) ...[
+          if (widget.style == DetailBackgroundStyle.solid) ...[
+            // 纯色：封面主色纯色底，切歌时做一次颜色过渡。
+            AnimatedContainer(
+              key: const ValueKey<String>('bm-stage-solid'),
+              duration: motionDuration(context, BmMotion.backdrop),
+              curve: BmMotion.standard,
+              color: _stageSolidColor(widget.dominantColor),
+            ),
+            const _StageVignette(),
+          ] else ...[
             if (widget.coverUrl.isNotEmpty)
-              RepaintBoundary(child: _buildCoverTexture())
+              RepaintBoundary(
+                child: switch (widget.style) {
+                  DetailBackgroundStyle.blur => _buildCoverTexture(),
+                  DetailBackgroundStyle.fluid => _buildFluidTexture(),
+                  DetailBackgroundStyle.solid => const SizedBox.shrink(),
+                },
+              )
             else
               RepaintBoundary(
                 child: AnimatedBuilder(
@@ -141,15 +162,6 @@ class _BmStageBackdropState extends State<BmStageBackdrop>
                   ),
                 ),
               ),
-            const _StageVignette(),
-          ] else ...[
-            // 关闭流体：封面主色纯色底，切歌时做一次颜色过渡。
-            AnimatedContainer(
-              key: const ValueKey<String>('bm-stage-solid'),
-              duration: motionDuration(context, BmMotion.backdrop),
-              curve: BmMotion.standard,
-              color: _stageSolidColor(widget.dominantColor),
-            ),
             const _StageVignette(),
           ],
         ],
@@ -166,9 +178,19 @@ class _BmStageBackdropState extends State<BmStageBackdrop>
       ),
     );
   }
+
+  Widget _buildFluidTexture() {
+    return Opacity(
+      opacity: BmAlpha.stageCover,
+      child: BmStageFluid(
+        coverUrl: widget.coverUrl,
+        cacheManager: widget.cacheManager,
+      ),
+    );
+  }
 }
 
-/// 关闭流体时的纯色底：把封面主色压到暗色区间。
+/// 纯色样式的底：把封面主色压到暗色区间。
 ///
 /// 太亮会顶掉白色文字，太暗又看不见色相；无主色时保持纯黑底座。
 Color _stageSolidColor(Color? source) {
@@ -180,7 +202,8 @@ Color _stageSolidColor(Color? source) {
       .toColor();
 }
 
-/// 无封面时的兜底流体层：几个大尺寸的径向色团叠在纯黑上，形成色雾。
+/// 无封面时 blur / fluid 的兜底色雾层：几个大尺寸的径向色团叠在纯黑上，
+/// 形成色雾。
 class _StageFluidPainter extends CustomPainter {
   const _StageFluidPainter(this.palette);
 

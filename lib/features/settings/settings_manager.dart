@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:bilimusic/domain/audio_quality.dart';
+import 'package:bilimusic/domain/detail_background_style.dart';
 import 'package:bilimusic/features/roam/models/roam_style.dart';
 import 'package:bilimusic/features/settings/logic/audio_output_options.dart';
 import 'package:bilimusic/shared/utils/title_meta_filter.dart';
@@ -25,7 +26,7 @@ class SettingsManager extends ChangeNotifier {
   static const String KEY_DESKTOP_LYRICS_X = 'desktop_lyrics_x';
   static const String KEY_DESKTOP_LYRICS_Y = 'desktop_lyrics_y';
   static const String KEY_DESKTOP_LYRICS_MONITOR = 'desktop_lyrics_monitor';
-  static const String KEY_FLUID_BACKGROUND = 'fluid_background';
+  static const String KEY_DETAIL_BACKGROUND_STYLE = 'detail_background_style';
   static const String KEY_BLUR_EFFECT = 'blur_effect'; // 新增毛玻璃取色效果设置项
   static const String KEY_AUDIO_QUALITY = 'audio_quality'; // 播放音质设置项
   static const String KEY_VERSION_CODE = 'version_code';
@@ -84,8 +85,8 @@ class SettingsManager extends ChangeNotifier {
   static const bool DEFAULT_SHOW_LYRICS = true;
   // 锁定（点击穿透）默认开启，避免覆盖层挡住桌面点击。
   static const bool DEFAULT_DESKTOP_LYRICS_CLICK_THROUGH = true;
-  // 这两个效果是内存大户，默认切回关闭
-  static const bool DEFAULT_FLUID_BACKGROUND = false;
+  // 详情页背景样式：纯色 / 高斯模糊 / 动态流体。
+  static const String DEFAULT_DETAIL_BACKGROUND_STYLE = 'fluid';
   static const bool DEFAULT_BLUR_EFFECT = false;
   static const String DEFAULT_AUDIO_QUALITY = '30280'; // 默认 192K 高品
   static const int DEFAULT_VERSION_CODE = 80;
@@ -192,8 +193,22 @@ class SettingsManager extends ChangeNotifier {
       }
       await prefs.remove(legacyTheme);
     }
+    // 旧的「流体背景效果」开关迁移。
+    const legacyFluidBackground = 'fluid_background';
+    if (!prefs.containsKey(KEY_DETAIL_BACKGROUND_STYLE) &&
+        prefs.containsKey(legacyFluidBackground)) {
+      final enabled = prefs.getBool(legacyFluidBackground) ?? false;
+      await prefs.setString(
+        KEY_DETAIL_BACKGROUND_STYLE,
+        enabled
+            ? DetailBackgroundStyle.blur.name
+            : DetailBackgroundStyle.solid.name,
+      );
+      await prefs.remove(legacyFluidBackground);
+      migrated = true;
+    }
     if (migrated) {
-      debugPrint('SettingsManager: migrated legacy theme keys');
+      debugPrint('SettingsManager: migrated legacy keys');
     }
   }
 
@@ -222,8 +237,9 @@ class SettingsManager extends ChangeNotifier {
     _cache[KEY_DESKTOP_LYRICS_Y] = prefs.getInt(KEY_DESKTOP_LYRICS_Y);
     _cache[KEY_DESKTOP_LYRICS_MONITOR] =
         prefs.getString(KEY_DESKTOP_LYRICS_MONITOR) ?? '';
-    _cache[KEY_FLUID_BACKGROUND] =
-        prefs.getBool(KEY_FLUID_BACKGROUND) ?? DEFAULT_FLUID_BACKGROUND;
+    _cache[KEY_DETAIL_BACKGROUND_STYLE] = DetailBackgroundStyle.fromString(
+      prefs.getString(KEY_DETAIL_BACKGROUND_STYLE),
+    ).name;
     _cache[KEY_BLUR_EFFECT] =
         prefs.getBool(KEY_BLUR_EFFECT) ?? DEFAULT_BLUR_EFFECT; // 新增加载
     _cache[KEY_AUDIO_QUALITY] =
@@ -402,14 +418,15 @@ class SettingsManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 获取流体背景设置
-  bool get fluidBackground =>
-      _cache[KEY_FLUID_BACKGROUND] ?? DEFAULT_FLUID_BACKGROUND;
+  /// 获取详情页背景样式（`solid` / `blur` / `fluid`）。
+  String get detailBackgroundStyle =>
+      _cache[KEY_DETAIL_BACKGROUND_STYLE] ?? DEFAULT_DETAIL_BACKGROUND_STYLE;
 
-  /// 设置流体背景
-  Future<void> setFluidBackground(bool value) async {
-    await _saveSetting(KEY_FLUID_BACKGROUND, value);
-    _cache[KEY_FLUID_BACKGROUND] = value;
+  /// 设置详情页背景样式。
+  Future<void> setDetailBackgroundStyle(String value) async {
+    final normalized = DetailBackgroundStyle.fromString(value).name;
+    await _saveSetting(KEY_DETAIL_BACKGROUND_STYLE, normalized);
+    _cache[KEY_DETAIL_BACKGROUND_STYLE] = normalized;
   }
 
   /// 获取毛玻璃取色效果设置

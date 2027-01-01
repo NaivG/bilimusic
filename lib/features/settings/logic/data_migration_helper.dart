@@ -59,8 +59,8 @@ class DataMigrationHelper {
     SettingsManager.KEY_ALWAYS_SHOW_MINI_PLAYER:
         SettingsManager.DEFAULT_ALWAYS_SHOW_MINI_PLAYER,
     SettingsManager.KEY_SHOW_LYRICS: SettingsManager.DEFAULT_SHOW_LYRICS,
-    SettingsManager.KEY_FLUID_BACKGROUND:
-        SettingsManager.DEFAULT_FLUID_BACKGROUND,
+    SettingsManager.KEY_DETAIL_BACKGROUND_STYLE:
+        SettingsManager.DEFAULT_DETAIL_BACKGROUND_STYLE,
     SettingsManager.KEY_BLUR_EFFECT: SettingsManager.DEFAULT_BLUR_EFFECT,
     SettingsManager.KEY_AUDIO_QUALITY: SettingsManager.DEFAULT_AUDIO_QUALITY,
     SettingsManager.KEY_VERSION_CODE: SettingsManager.DEFAULT_VERSION_CODE,
@@ -178,6 +178,15 @@ class DataMigrationHelper {
     Object? rawSettings,
   ) async {
     if (rawSettings is! Map) return;
+    // 旧备份里的「流体背景效果」 → 新的三档详情页背景样式。
+    final legacyFluid = rawSettings['fluid_background'];
+    if (legacyFluid is bool &&
+        !rawSettings.containsKey(SettingsManager.KEY_DETAIL_BACKGROUND_STYLE)) {
+      await prefs.setString(
+        SettingsManager.KEY_DETAIL_BACKGROUND_STYLE,
+        legacyFluid ? 'blur' : 'solid',
+      );
+    }
     for (final entry in rawSettings.entries) {
       final rawKey = entry.key;
       if (rawKey is! String) continue;

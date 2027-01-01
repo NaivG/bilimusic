@@ -7,6 +7,7 @@ import 'package:bilimusic/shared/widgets/auto_appbar.dart';
 import 'package:bilimusic/features/lyrics/widgets/lyric_section.dart';
 import 'package:bilimusic/features/lyrics/lyric_source.dart';
 import 'package:bilimusic/domain/bili_image.dart';
+import 'package:bilimusic/domain/detail_background_style.dart';
 import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/domain/music.dart' as model;
 import 'package:bilimusic/features/player/long_audio_providers.dart';
@@ -97,8 +98,11 @@ class SquareDetailPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final fluid = ref.watch(
-      settingsProvider.select((settings) => settings.fluidBackground),
+    final backgroundStyle = ref.watch(
+      settingsProvider.select(
+        (settings) =>
+            DetailBackgroundStyle.fromString(settings.detailBackgroundStyle),
+      ),
     );
     final longAudio = isLongAudioDuration(duration ?? music.duration);
     final lyricsOnly = showLyrics && !longAudio;
@@ -111,7 +115,7 @@ class SquareDetailPage extends ConsumerWidget {
       appBar: _buildAppBar(context, ref),
       body: Stack(
         children: [
-          Positioned.fill(child: _buildBackground(context, fluid)),
+          Positioned.fill(child: _buildBackground(context, backgroundStyle)),
           Positioned.fill(
             child: NowPlayingPlaylistSwitcher(
               showPlaylist: showPlaylist,
@@ -305,12 +309,12 @@ class SquareDetailPage extends ConsumerWidget {
     );
   }
 
-  Widget _buildBackground(BuildContext context, bool fluid) {
+  Widget _buildBackground(BuildContext context, DetailBackgroundStyle style) {
     return BmStageBackdrop(
       coverUrl: music.coverUrl,
       dominantColor: dominantColor,
       fallbackColor: Theme.of(context).colorScheme.primary,
-      fluid: fluid,
+      style: style,
       cacheManager: imageCacheManager,
     );
   }

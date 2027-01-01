@@ -1,4 +1,4 @@
-﻿import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:bilimusic/app/app_providers.dart';
@@ -20,7 +20,9 @@ class SettingsState {
 
   /// 桌面歌词是否点击穿透（锁定）。关闭后可以拖动。
   final bool desktopLyricsClickThrough;
-  final bool fluidBackground;
+
+  /// 详情页背景样式：`solid` / `blur` / `fluid`。
+  final String detailBackgroundStyle;
   final bool blurEffect;
   final String audioQuality;
 
@@ -65,7 +67,7 @@ class SettingsState {
     this.alwaysShowMiniPlayer = true,
     this.showLyrics = true,
     this.desktopLyricsClickThrough = true,
-    this.fluidBackground = false,
+    this.detailBackgroundStyle = 'fluid',
     this.blurEffect = false,
     this.audioQuality = '30280',
     this.automixEnabled = false,
@@ -95,7 +97,7 @@ class SettingsState {
     bool? alwaysShowMiniPlayer,
     bool? showLyrics,
     bool? desktopLyricsClickThrough,
-    bool? fluidBackground,
+    String? detailBackgroundStyle,
     bool? blurEffect,
     String? audioQuality,
     bool? automixEnabled,
@@ -125,7 +127,8 @@ class SettingsState {
       showLyrics: showLyrics ?? this.showLyrics,
       desktopLyricsClickThrough:
           desktopLyricsClickThrough ?? this.desktopLyricsClickThrough,
-      fluidBackground: fluidBackground ?? this.fluidBackground,
+      detailBackgroundStyle:
+          detailBackgroundStyle ?? this.detailBackgroundStyle,
       blurEffect: blurEffect ?? this.blurEffect,
       audioQuality: audioQuality ?? this.audioQuality,
       automixEnabled: automixEnabled ?? this.automixEnabled,
@@ -161,7 +164,7 @@ class SettingsState {
       alwaysShowMiniPlayer: s.alwaysShowMiniPlayer,
       showLyrics: s.showLyrics,
       desktopLyricsClickThrough: s.desktopLyricsClickThrough,
-      fluidBackground: s.fluidBackground,
+      detailBackgroundStyle: s.detailBackgroundStyle,
       blurEffect: s.blurEffect,
       audioQuality: s.audioQuality,
       automixEnabled: s.automixEnabled,
@@ -241,8 +244,9 @@ class SettingsNotifier extends Notifier<SettingsState> {
         .setDesktopLyricsClickThrough(value);
   }
 
-  Future<void> setFluidBackground(bool value) async {
-    await ref.read(_settingsManagerProvider).setFluidBackground(value);
+  Future<void> setDetailBackgroundStyle(String? value) async {
+    if (value == null) return;
+    await ref.read(_settingsManagerProvider).setDetailBackgroundStyle(value);
   }
 
   Future<void> setBlurEffect(bool value) async {

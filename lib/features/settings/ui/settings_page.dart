@@ -61,6 +61,13 @@ class SettingsPage extends ConsumerWidget {
         BmSelectOption(value: 'public', label: '公共', subtitle: '仅暴露正在播放'),
       ];
 
+  static const List<BmSelectOption<String>> _detailBackgroundOptions =
+      <BmSelectOption<String>>[
+        BmSelectOption(value: 'solid', label: '纯色', subtitle: '封面主色压暗'),
+        BmSelectOption(value: 'blur', label: '高斯模糊', subtitle: '封面渐进虚化'),
+        BmSelectOption(value: 'fluid', label: '动态流体', subtitle: 'Apple Music样式的动态流体背景'),
+      ];
+
   /// 缓存上限可选档位（MB）。实际字节预算与淘汰在 core 的 CacheBudget 里，
   /// 这里只负责把用户选的档位传给 SettingsManager。
   static const List<int> _cacheLimitMbOptions = <int>[
@@ -366,12 +373,14 @@ class SettingsPage extends ConsumerWidget {
           onChanged: notifier.setTheme,
           menuWidth: 300,
         ),
-        BmSettingsSwitchRow(
-          title: '流体背景效果',
-          subtitle: '为播放详情页启用模糊背景',
-          icon: Icons.auto_awesome_outlined,
-          value: settings.fluidBackground,
-          onChanged: notifier.setFluidBackground,
+        BmSettingsSelectRow<String>(
+          title: '详情页背景样式',
+          subtitle: '播放详情页使用的封面背景效果',
+          icon: Icons.wallpaper_outlined,
+          options: _detailBackgroundOptions,
+          selected: settings.detailBackgroundStyle,
+          onChanged: notifier.setDetailBackgroundStyle,
+          menuWidth: 280,
         ),
         BmSettingsSwitchRow(
           title: '毛玻璃效果',

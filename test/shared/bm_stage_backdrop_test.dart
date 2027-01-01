@@ -1,19 +1,23 @@
+import 'package:bilimusic/domain/detail_background_style.dart';
 import 'package:bilimusic/shared/ui/stage/bm_stage_backdrop.dart';
+import 'package:bilimusic/shared/ui/stage/bm_stage_fluid.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// BmStageBackdrop：纯黑底座、流体开关、关闭流体时的主色纯色底与切歌颜色过渡。
+/// BmStageBackdrop：纯黑底座、三档详情页背景样式（纯色 / 高斯模糊 / 动态流体）
+/// 与切歌颜色过渡。
 void main() {
   const blue = Color(0xFF3B6EA5);
   const red = Color(0xFFB53B4A);
   const solidKey = ValueKey<String>('bm-stage-solid');
+  const fluidKey = ValueKey<String>('bm-stage-fluid');
 
   Future<void> pumpBackdrop(
     WidgetTester tester, {
     Color? color = blue,
-    bool fluid = true,
+    DetailBackgroundStyle style = DetailBackgroundStyle.blur,
     bool reduceMotion = false,
     String coverUrl = '',
   }) async {
@@ -25,7 +29,7 @@ void main() {
             body: BmStageBackdrop(
               coverUrl: coverUrl,
               dominantColor: color,
-              fluid: fluid,
+              style: style,
             ),
           ),
         ),
@@ -33,9 +37,7 @@ void main() {
     );
   }
 
-  final fluidKey = const ValueKey<String>('bm-stage-fluid');
-
-  /// 流体 / 色雾层（与渐隐层的 CustomPaint 区分开）。
+  /// 色雾层（与渐隐层的 CustomPaint 区分开）。
   CustomPaint fluidLayer(WidgetTester tester) {
     return tester.widget<CustomPaint>(find.byKey(fluidKey));
   }
@@ -60,7 +62,7 @@ void main() {
   }
 
   testWidgets('底座是不透明纯黑', (tester) async {
-    await pumpBackdrop(tester);
+    await pumpBackdrop(tester, style: DetailBackgroundStyle.fluid);
 
     final base = tester.widget<ColoredBox>(
       find.byKey(const ValueKey<String>('bm-stage-base')),
@@ -69,16 +71,17 @@ void main() {
     expect(base.color.a, 1.0);
   });
 
-  testWidgets('关闭流体后铺封面主色纯色层，不再画封面虚化层', (tester) async {
+  testWidgets('纯色样式铺封面主色纯色层，不画封面虚化 / 流体层', (tester) async {
     await pumpBackdrop(
       tester,
-      fluid: false,
+      style: DetailBackgroundStyle.solid,
       coverUrl: 'https://example.com/a.jpg',
     );
 
     expect(find.byKey(solidKey), findsOneWidget);
     expect(solidColor(tester), isNot(Colors.black));
     expect(find.byKey(fluidKey), findsNothing);
+    expect(find.byType(BmStageFluid), findsNothing);
     expect(
       find.descendant(
         of: find.byType(BmStageBackdrop),
@@ -92,16 +95,21 @@ void main() {
     );
   });
 
-  testWidgets('开启流体且有封面时走预烘焙渐进模糊，不再走整层高斯', (tester) async {
+  testWidgets('高斯模糊样式有封面时走预烘焙渐进模糊，不再走整层高斯', (tester) async {
     final ready = await tester.runAsync(precacheStageCoverBlur);
     expect(ready, isTrue);
 
-    await pumpBackdrop(tester, coverUrl: 'https://example.com/a.jpg');
+    await pumpBackdrop(
+      tester,
+      style: DetailBackgroundStyle.blur,
+      coverUrl: 'https://example.com/a.jpg',
+    );
 
     expect(
       find.byKey(const ValueKey<String>('bm-stage-cover-blur')),
       findsOneWidget,
     );
+    expect(find.byType(BmStageFluid), findsNothing);
     expect(BmTokens.stageCoverBlurSigma, 64);
     expect(
       find.descendant(
@@ -112,8 +120,36 @@ void main() {
     );
   });
 
-  testWidgets('有封面时封面虚化层单层按 token 不透明度叠加', (tester) async {
-    await pumpBackdrop(tester, coverUrl: 'https://example.com/a.jpg');
+  testWidgets('动态流体样式有封面时挂 BmStageFluid 着色器层', (tester) async {
+    final ready = await tester.runAsync(precacheStageFluidShader);
+    expect(ready, isTrue);
+
+    await pumpBackdrop(
+      tester,
+      style: DetailBackgroundStyle.fluid,
+      coverUrl: 'https://example.com/a.jpg',
+    );
+
+    expect(find.byType(BmStageFluid), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('bm-stage-cover-blur')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(BmStageBackdrop),
+        matching: find.byType(ImageFiltered),
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('有封面时封面层按 token 不透明度叠加', (tester) async {
+    await pumpBackdrop(
+      tester,
+      style: DetailBackgroundStyle.fluid,
+      coverUrl: 'https://example.com/a.jpg',
+    );
 
     final opacity = tester.widget<Opacity>(
       find
@@ -126,17 +162,24 @@ void main() {
     expect(opacity.opacity, closeTo(BmAlpha.stageCover, 1e-6));
   });
 
-  testWidgets('没有封面时流体层不套封面虚化层', (tester) async {
-    await pumpBackdrop(tester);
+  testWidgets('没有封面时 blur / fluid 都走色雾层，不套封面虚化 / 流体层', (tester) async {
+    for (final style in <DetailBackgroundStyle>[
+      DetailBackgroundStyle.blur,
+      DetailBackgroundStyle.fluid,
+    ]) {
+      await pumpBackdrop(tester, style: style);
 
-    expect(
-      find.byKey(const ValueKey<String>('bm-stage-cover-blur')),
-      findsNothing,
-    );
+      expect(find.byKey(fluidKey), findsOneWidget);
+      expect(find.byType(BmStageFluid), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('bm-stage-cover-blur')),
+        findsNothing,
+      );
+    }
   });
 
   testWidgets('主色压到 Stage 暗色区间，色相保持不变', (tester) async {
-    await pumpBackdrop(tester, fluid: false);
+    await pumpBackdrop(tester, style: DetailBackgroundStyle.solid);
     await tester.pumpAndSettle();
 
     final solid = HSLColor.fromColor(solidColor(tester)!);
@@ -147,20 +190,14 @@ void main() {
   });
 
   testWidgets('没有主色时纯色层保持纯黑', (tester) async {
-    await pumpBackdrop(tester, fluid: false, color: null);
+    await pumpBackdrop(tester, style: DetailBackgroundStyle.solid, color: null);
 
     expect(find.byKey(solidKey), findsOneWidget);
     expect(solidColor(tester), Colors.black);
   });
 
-  testWidgets('流体开启时包含色层', (tester) async {
-    await pumpBackdrop(tester);
-
-    expect(find.byKey(fluidKey), findsOneWidget);
-  });
-
   testWidgets('静态层各自包 RepaintBoundary，位置 tick 不重绘背景', (tester) async {
-    await pumpBackdrop(tester);
+    await pumpBackdrop(tester, style: DetailBackgroundStyle.fluid);
     expect(
       find.descendant(
         of: find.byType(BmStageBackdrop),
@@ -169,7 +206,7 @@ void main() {
       findsNWidgets(2),
     );
 
-    await pumpBackdrop(tester, fluid: false);
+    await pumpBackdrop(tester, style: DetailBackgroundStyle.solid);
     expect(
       find.descendant(
         of: find.byType(BmStageBackdrop),
@@ -179,12 +216,12 @@ void main() {
     );
   });
 
-  testWidgets('关闭流体后切歌会做颜色过渡', (tester) async {
-    await pumpBackdrop(tester, fluid: false);
+  testWidgets('纯色样式切歌会做颜色过渡', (tester) async {
+    await pumpBackdrop(tester, style: DetailBackgroundStyle.solid);
     await tester.pumpAndSettle();
     final before = solidColor(tester);
 
-    await pumpBackdrop(tester, fluid: false, color: red);
+    await pumpBackdrop(tester, style: DetailBackgroundStyle.solid, color: red);
     final target = targetSolidColor(tester);
 
     await tester.pump(const Duration(milliseconds: 120));
@@ -196,11 +233,20 @@ void main() {
     expect(solidColor(tester), target);
   });
 
-  testWidgets('reduce motion 下切歌直接落到目标色', (tester) async {
-    await pumpBackdrop(tester, fluid: false, reduceMotion: true);
+  testWidgets('reduce motion 下纯色切歌直接落到目标色', (tester) async {
+    await pumpBackdrop(
+      tester,
+      style: DetailBackgroundStyle.solid,
+      reduceMotion: true,
+    );
     await tester.pumpAndSettle();
 
-    await pumpBackdrop(tester, fluid: false, color: red, reduceMotion: true);
+    await pumpBackdrop(
+      tester,
+      style: DetailBackgroundStyle.solid,
+      color: red,
+      reduceMotion: true,
+    );
     final target = targetSolidColor(tester);
     await tester.pump();
 
@@ -208,22 +254,31 @@ void main() {
     expect(tester.binding.transientCallbackCount, 0);
   });
 
-  testWidgets('切歌时流体层色彩过渡会重绘', (tester) async {
-    await pumpBackdrop(tester);
+  testWidgets('切歌时色雾层色彩过渡会重绘', (tester) async {
+    await pumpBackdrop(tester, style: DetailBackgroundStyle.fluid);
     final before = fluidLayer(tester).painter;
 
-    await pumpBackdrop(tester, color: red);
+    await pumpBackdrop(tester, style: DetailBackgroundStyle.fluid, color: red);
     await tester.pump(const Duration(milliseconds: 120));
 
     expect(identical(before, fluidLayer(tester).painter), isFalse);
     await tester.pumpAndSettle();
   });
 
-  testWidgets('reduce motion 下切歌流体层直接落到目标色', (tester) async {
-    await pumpBackdrop(tester, reduceMotion: true);
+  testWidgets('reduce motion 下切歌色雾层直接落到目标色', (tester) async {
+    await pumpBackdrop(
+      tester,
+      style: DetailBackgroundStyle.fluid,
+      reduceMotion: true,
+    );
     final before = fluidLayer(tester).painter;
 
-    await pumpBackdrop(tester, color: red, reduceMotion: true);
+    await pumpBackdrop(
+      tester,
+      style: DetailBackgroundStyle.fluid,
+      color: red,
+      reduceMotion: true,
+    );
     expect(tester.binding.transientCallbackCount, 0);
     expect(identical(before, fluidLayer(tester).painter), isFalse);
   });

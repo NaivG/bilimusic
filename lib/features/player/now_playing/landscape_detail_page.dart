@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_lyric/flutter_lyric.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:bilimusic/domain/detail_background_style.dart';
 import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/features/player/now_playing/album_section.dart';
 import 'package:bilimusic/features/player/now_playing/long_audio_landscape_column.dart';
@@ -81,8 +82,11 @@ class LandscapeDetailPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final leftRatio = LandscapeBreakpoints.getLeftSectionRatio(context);
-    final fluid = ref.watch(
-      settingsProvider.select((settings) => settings.fluidBackground),
+    final backgroundStyle = ref.watch(
+      settingsProvider.select(
+        (settings) =>
+            DetailBackgroundStyle.fromString(settings.detailBackgroundStyle),
+      ),
     );
     final longAudio = isLongAudioDuration(duration ?? music.duration);
 
@@ -96,7 +100,7 @@ class LandscapeDetailPage extends ConsumerWidget {
               coverUrl: music.coverUrl,
               dominantColor: dominantColor,
               fallbackColor: Theme.of(context).colorScheme.primary,
-              fluid: fluid,
+              style: backgroundStyle,
               cacheManager: imageCacheManager,
             ),
           ),
