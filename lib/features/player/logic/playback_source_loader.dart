@@ -85,7 +85,11 @@ class PlaybackSourceLoader {
   ///
   /// [intent] 是协调器为本次请求分配的播放意图世代。返回 null 表示本次
   /// 请求已被新的播放意图取代（调用方直接放弃即可）。
-  Future<LoadedPlaybackSource?> load(Music music, {required int intent}) async {
+  Future<LoadedPlaybackSource?> load(
+    Music music, {
+    required int intent,
+    Duration startAt = Duration.zero,
+  }) async {
     final source = await _resolve(music, intent);
     if (source.cancelled) {
       debugPrint('[PlaybackSourceLoader] 取流完成时已切歌，丢弃 ${music.title}');
@@ -100,13 +104,20 @@ class PlaybackSourceLoader {
       throw Exception('Failed to get audio URL');
     }
 
-    final audio = await _playResolved(source, music, intent);
+    final audio = await _playResolved(source, music, intent, startAt);
     if (!_isCurrentIntent(intent)) {
       _detachActiveStreamSession();
       debugPrint('[PlaybackSourceLoader] 播放请求已被新切歌取代 ${music.title}');
       return null;
     }
     return audio;
+  }
+
+  Future<void> _playActiveFrom(String path, Duration startAt) {
+    // 起播点先写进播放器，真正 play 前的加载阶段由它消费；零位置等同
+    // 显式清空，保持普通切歌从 0 起播。
+    _audioService.setPendingStartPosition(startAt);
+    return _audioService.playActive(path);
   }
 
   /// 解析本次播放的源。
@@ -171,6 +182,7 @@ class PlaybackSourceLoader {
     _PlaybackSource source,
     Music music,
     int intent,
+    Duration startAt,
   ) async {
     _activeRemoteMusic = source.isRemote ? music : null;
 
@@ -184,11 +196,11 @@ class PlaybackSourceLoader {
         if (path == null) {
           throw StateError('音频整份缓存失败');
         }
-        await _audioService.playActive(path);
+        await _playActiveFrom(path, startAt);
         return LoadedPlaybackSource(path: path, qualityId: source.qualityId);
       }
 
-      await _audioService.playActive(source.path);
+      await _playActiveFrom(source.path, startAt);
       return LoadedPlaybackSource(
         path: source.path,
         qualityId: source.qualityId,
@@ -209,7 +221,7 @@ class PlaybackSourceLoader {
       if (!_isCurrentIntent(intent)) rethrow;
 
       _activeRemoteMusic = music;
-      await _audioService.playActive(path);
+      await _playActiveFrom(path, startAt);
       debugPrint('[PlaybackSourceLoader] 已回退整份缓存 $path');
       return LoadedPlaybackSource(path: path, qualityId: source.qualityId);
     }

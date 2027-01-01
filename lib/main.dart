@@ -165,6 +165,10 @@ Future<void> _bootstrapApp() async {
 
   // 读取 playerCoordinator（首次读取会触发依赖图所有服务初始化）
   final coordinator = container.read(playerCoordinatorProvider);
+  // 退出停播前落盘播放位置
+  AppLifecycleManager.instance.attachBeforeQuit(
+    coordinator.savePlaybackPosition,
+  );
 
   // 音频焦点补偿：由 audio_session 在启动期补齐引擎侧焦点管理
   //（configure + 打断/拔耳机监听）。Provider 是惰性的，
@@ -300,7 +304,14 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {}
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 移动端退到后台 / 进程被回收前没有 orderly quit：在 paused / detached
+    // 时落盘一次播放位置，避免下次启动丢失进度。
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(ref.read(playerCoordinatorProvider).savePlaybackPosition());
+    }
+  }
 
   ThemeMode _parseAppearance(String mode) {
     switch (mode) {

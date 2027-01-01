@@ -119,6 +119,14 @@ class DualAudioService {
   // 已经卸掉）时必须一起归零，否则会被下一首的预载继承。
   Duration _standbyStart = Duration.zero;
 
+  /// 本次 `playActive` 起播前要跳到的位置（启动恢复上次进度时由
+  /// PlayerCoordinator 预先写入；其它播放路径保持 null，从 0 起播）。
+  Duration? _pendingStartPosition;
+
+  /// 启动恢复的占位时间线：当前还没有装载音源，但 UI 需要看到上次的
+  /// 曲目进度与暂停态（按播放键时再从该位置真正装载）。
+  bool _restoredTimeline = false;
+
   // 音量：相对音量模型
   // 实际输出 = _numericalValue（用户设定，持久化） × _relativeVolume（fade 内部比率 0..1）
   static const String KEY_VOLUME = 'player_volume';
@@ -633,12 +641,14 @@ class DualAudioService {
   }
 
   /// 获取当前播放位置(同步)
-  Duration get currentPosition =>
-      _hasPlayer ? _activePlayer.player.state.position : _position.value;
+  Duration get currentPosition => _restoredTimeline
+      ? _position.value
+      : (_hasPlayer ? _activePlayer.player.state.position : _position.value);
 
   /// 获取当前音频时长(同步)
-  Duration get currentDuration =>
-      _hasPlayer ? _activePlayer.player.state.duration : _duration.value;
+  Duration get currentDuration => _restoredTimeline
+      ? _duration.value
+      : (_hasPlayer ? _activePlayer.player.state.duration : _duration.value);
 
   /// 当前活跃曲目的播放源（本地文件路径或网络 URL），尚未装载时为空。
   ///
@@ -659,7 +669,7 @@ class DualAudioService {
   /// bufferedPosition < updatePosition；未装载时两者都是零，天然退化为
   /// 旧行为。
   Duration get currentBufferedPosition {
-    if (!_hasPlayer) return _position.value;
+    if (_restoredTimeline || !_hasPlayer) return _position.value;
     final state = _activePlayer.player.state;
     final position = state.position;
     final buffer = state.buffer;
@@ -668,11 +678,45 @@ class DualAudioService {
 
   /// 获取播放进度百分比
   double get progressPercentage {
+    if (_restoredTimeline) {
+      final total = _duration.value.inMilliseconds;
+      return total == 0 ? 0.0 : _position.value.inMilliseconds / total;
+    }
     final state = _activePlayer.player.state;
     if (state.duration.inMilliseconds == 0) {
       return 0.0;
     }
     return state.position.inMilliseconds / state.duration.inMilliseconds;
+  }
+
+  /// 展示启动恢复的占位时间线：未装载音源前先让 UI 看到上次的曲目进度，
+  /// 并把状态置为暂停（按播放键时由协调器按该位置装载）。
+  void showRestoredTimeline({
+    required Duration position,
+    required Duration duration,
+  }) {
+    _restoredTimeline = true;
+    _position.value = position < Duration.zero ? Duration.zero : position;
+    _duration.value = duration < Duration.zero ? Duration.zero : duration;
+    _playerState.value = PlayerPaused();
+  }
+
+  /// 更新占位时间线的播放位置（恢复态下拖动进度条）。
+  void updateRestoredTimelinePosition(Duration position) {
+    if (!_restoredTimeline) return;
+    _position.value = position < Duration.zero ? Duration.zero : position;
+  }
+
+  /// 结束占位时间线，后续从真实播放器读数。
+  void clearRestoredTimeline() {
+    _restoredTimeline = false;
+  }
+
+  /// 设置下一次 [playActive] 装载完成后的起播位置。
+  ///
+  /// 只在真正开始装载时消费；位置为零等同不设置。
+  void setPendingStartPosition(Duration position) {
+    _pendingStartPosition = position > Duration.zero ? position : null;
   }
 
   /// 是否处于淡入淡出中（替代旧 isCrossfading + crossfadeState）
@@ -949,6 +993,17 @@ class DualAudioService {
   Future<void> _playActive(String url) async {
     // 新的播放请求优先于在途 crossfade / AutoMix 片段，让事务停在原处。
     final epoch = ++_playEpoch;
+    final pendingStart = _pendingStartPosition;
+    _pendingStartPosition = null;
+    _restoredTimeline = false;
+    if (pendingStart != null) {
+      // 恢复起播：先保持占位时间线显示的位置，避免切到 0 再跳回。
+      _position.value = pendingStart;
+    } else {
+      // 新曲装载：清掉上一首残留的进度，别让 UI / 退出落盘读到旧值。
+      _position.value = Duration.zero;
+      _duration.value = Duration.zero;
+    }
     _abortCrossfade();
     await _abortAutomixTransition();
     // 装载准备期间可能已被暂停 / 停止 / 定时关闭接管，直接放弃。
@@ -979,7 +1034,18 @@ class DualAudioService {
       _activePlayer.volume = v;
       _activePlayer.currentUrl = url;
       _activePlayer.isReady = true;
+      var startApplied = true;
+      if (pendingStart != null) {
+        startApplied = await _seekBeforePlay(pendingStart, epoch);
+        if (epoch != _playEpoch) {
+          debugPrint('[DualAudioService] 播放请求已过期（恢复进度阶段），放弃 $url');
+          return;
+        }
+      }
       await _activePlayer.player.play();
+      if (pendingStart != null && !startApplied) {
+        unawaited(_seekAfterPlaybackReady(pendingStart, epoch));
+      }
       // 注意：不立即设置_playerState为playing，让播放器状态监听器来更新状态
       debugPrint('[DualAudioService] 播放命令已发送');
     } catch (e) {
@@ -990,6 +1056,61 @@ class DualAudioService {
       debugPrint('[DualAudioService] 播放失败 $e');
       _playerState.value = PlayerIdle();
       rethrow;
+    }
+  }
+
+  /// 在真正 play 之前等到文件解析出时长，再跳到上次退出时的位置。
+  ///
+  /// `open()` 只等 loadfile 命令回复，文件尚未就绪时 seek 会被 mpv 拒绝
+  /// （MpvException code=-12）。等待时长出现即视为可 seek；短超时后仍未
+  /// 就绪则先正常起播，由 [_seekAfterPlaybackReady] 在后台补跳，避免
+  /// 恢复进度把出音拖慢好几秒。
+  Future<bool> _seekBeforePlay(Duration position, int epoch) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 2));
+    while (epoch == _playEpoch && !_disposed) {
+      final state = _activePlayer.player.state;
+      if (state.duration > Duration.zero) break;
+      if (state.completed || _playerState.value is PlayerIdle) return false;
+      if (DateTime.now().isAfter(deadline)) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    if (epoch != _playEpoch || _disposed) return false;
+    return _seekToPendingStart(position, epoch);
+  }
+
+  /// 预等待超时后的后台补跳：播放已展开，等时长可用后再落到恢复位置。
+  Future<void> _seekAfterPlaybackReady(Duration position, int epoch) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 8));
+    while (epoch == _playEpoch && !_disposed) {
+      final state = _activePlayer.player.state;
+      if (state.duration > Duration.zero) break;
+      if (state.completed || _playerState.value is PlayerIdle) return;
+      if (DateTime.now().isAfter(deadline)) {
+        debugPrint('[DualAudioService] 等待音频就绪超时，跳过恢复到 $position');
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (epoch != _playEpoch || _disposed) return;
+    await _seekToPendingStart(position, epoch);
+  }
+
+  Future<bool> _seekToPendingStart(Duration position, int epoch) async {
+    final duration = _activePlayer.player.state.duration;
+    if (duration <= Duration.zero) return false;
+    var target = position;
+    if (target >= duration) {
+      target = duration - const Duration(milliseconds: 500);
+    }
+    if (target <= Duration.zero) return true;
+    try {
+      await _activePlayer.player.seek(target);
+      if (epoch != _playEpoch || _disposed) return true;
+      debugPrint('[DualAudioService] 已恢复到 $target');
+      return true;
+    } catch (error) {
+      debugPrint('[DualAudioService] 恢复到 $target 失败: $error');
+      return false;
     }
   }
 
@@ -2489,6 +2610,8 @@ class DualAudioService {
     _abortCrossfade();
     await _abortAutomixTransition();
     _playEpoch++;
+    _pendingStartPosition = null;
+    _restoredTimeline = false;
     await _activePlayer.player.stop();
     await _standbyPlayer.player.stop();
     // mpv 的 stop 会卸载文件并归零播放头，不需要（也不能）再 seek(0)：
@@ -2551,6 +2674,8 @@ class DualAudioService {
     _abortCrossfade();
     await _abortAutomixTransition();
     _playEpoch++;
+    _pendingStartPosition = null;
+    _restoredTimeline = false;
     debugPrint('[DualAudioService] 开始释放资源');
 
     // 取消所有订阅：先摘出快照再清空列表，避免「cancel 期间又有 add」导致

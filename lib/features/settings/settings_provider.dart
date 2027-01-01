@@ -14,6 +14,9 @@ class SettingsState {
   final String theme;
   final bool autoPlayNext;
 
+  /// 退出时是否记忆当前曲目与播放位置，并在启动时恢复。
+  final bool rememberPlaybackPosition;
+
   /// 竖屏下是否在详情页之外的其他页面也显示迷你播放器。
   final bool alwaysShowMiniPlayer;
   final bool showLyrics;
@@ -64,6 +67,7 @@ class SettingsState {
     this.appearance = 'system',
     this.theme = 'lucent',
     this.autoPlayNext = true,
+    this.rememberPlaybackPosition = false,
     this.alwaysShowMiniPlayer = true,
     this.showLyrics = true,
     this.desktopLyricsClickThrough = true,
@@ -94,6 +98,7 @@ class SettingsState {
     String? appearance,
     String? theme,
     bool? autoPlayNext,
+    bool? rememberPlaybackPosition,
     bool? alwaysShowMiniPlayer,
     bool? showLyrics,
     bool? desktopLyricsClickThrough,
@@ -123,6 +128,8 @@ class SettingsState {
       appearance: appearance ?? this.appearance,
       theme: theme ?? this.theme,
       autoPlayNext: autoPlayNext ?? this.autoPlayNext,
+      rememberPlaybackPosition:
+          rememberPlaybackPosition ?? this.rememberPlaybackPosition,
       alwaysShowMiniPlayer: alwaysShowMiniPlayer ?? this.alwaysShowMiniPlayer,
       showLyrics: showLyrics ?? this.showLyrics,
       desktopLyricsClickThrough:
@@ -161,6 +168,7 @@ class SettingsState {
       appearance: s.appearance,
       theme: s.theme,
       autoPlayNext: s.autoPlayNext,
+      rememberPlaybackPosition: s.rememberPlaybackPosition,
       alwaysShowMiniPlayer: s.alwaysShowMiniPlayer,
       showLyrics: s.showLyrics,
       desktopLyricsClickThrough: s.desktopLyricsClickThrough,
@@ -228,6 +236,10 @@ class SettingsNotifier extends Notifier<SettingsState> {
   /// [_onManagerChanged] 会把新状态带回来。
   Future<void> setAutoPlayNext(bool value) async {
     await ref.read(_settingsManagerProvider).setAutoPlayNext(value);
+  }
+
+  Future<void> setRememberPlaybackPosition(bool value) async {
+    await ref.read(_settingsManagerProvider).setRememberPlaybackPosition(value);
   }
 
   Future<void> setAlwaysShowMiniPlayer(bool value) async {

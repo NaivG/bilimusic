@@ -28,6 +28,7 @@ import 'package:bilimusic/features/lyrics/lyric_progress_source.dart';
 import 'package:bilimusic/features/lyrics/lyrics_service.dart';
 import 'package:bilimusic/features/lyrics/services/super_lyric_service.dart';
 import 'package:bilimusic/features/player/logic/notification_service.dart';
+import 'package:bilimusic/features/player/logic/playback_position_store.dart';
 import 'package:bilimusic/features/player/logic/player_coordinator.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
 import 'package:bilimusic/features/player/pip/pip_service.dart';
@@ -173,6 +174,14 @@ final audioEffectsServiceProvider = Provider<AudioEffectsService>((ref) {
   svc.initialize();
   ref.onDispose(svc.dispose);
   return svc;
+});
+
+// ==================== 播放位置记忆 ====================
+
+/// 退出时保存 / 启动时恢复的播放位置快照（落在 AppDatabase 的 kv 表）。
+final playbackPositionStoreProvider = Provider<PlaybackPositionStore>((ref) {
+  final db = ref.watch(databaseServiceProvider);
+  return PlaybackPositionStore(kvGet: db.kvGet, kvSet: db.kvSet);
 });
 
 // ==================== 长音频位置数据 ====================
@@ -324,6 +333,7 @@ final playerCoordinatorProvider = Provider<PlayerCoordinator>((ref) {
     audioStreamManager: ref.watch(audioStreamManagerProvider),
     // 自动规划过渡点；服务内部算不出来时 PlayerCoordinator 回退固定 crossfade。
     automix: ref.watch(automixServiceProvider),
+    playbackPositionStore: ref.watch(playbackPositionStoreProvider),
   );
   pc.initialize();
   ref.onDispose(pc.dispose);

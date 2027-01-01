@@ -28,6 +28,9 @@ class AppLifecycleManager {
   /// `AudioService.init()` 返回的 handler；退出前要 `stop()` 一次。
   BaseAudioHandler? _audioHandler;
 
+  /// 退出流程开始、停播之前要执行的落盘回调（记忆播放位置）。
+  Future<void> Function()? _beforeQuit;
+
   /// 退出流程是否已经开始。
   ///
   /// [quit] 自己就会触发一次窗口 close 回调（退出路上 `isReady` 已是 false，
@@ -45,6 +48,11 @@ class AppLifecycleManager {
     _audioHandler = handler;
   }
 
+  /// 登记退出前的落盘回调（`main.dart` 创建协调器后调用）。
+  void attachBeforeQuit(Future<void> Function() callback) {
+    _beforeQuit = callback;
+  }
+
   /// 退出应用：摘托盘 → 收音频 → 释放容器 → 关窗口。可重入，重复调用直接返回。
   ///
   /// 顺序要点：
@@ -60,6 +68,8 @@ class AppLifecycleManager {
     debugPrint('[AppLifecycle] 收到退出信号，开始执行退出流程');
     _quitting = true;
 
+    // 0. 在停播前落盘播放位置：stop() 之后播放器位置已不可读
+    await _persistPlaybackState();
     // 1. 摘掉托盘图标与菜单句柄：留着会在任务栏留下幽灵图标
     await _releaseTray();
     // 2. 停播并释放系统媒体会话（SMTC）：必须在容器释放之前
@@ -69,6 +79,16 @@ class AppLifecycleManager {
     // 4. 解除关闭拦截，5. 关窗口（走正常关闭序列，不用 destroy()）
     await _allowClose();
     await _closeWindow();
+  }
+
+  Future<void> _persistPlaybackState() async {
+    final callback = _beforeQuit;
+    if (callback == null) return;
+    try {
+      await callback().timeout(const Duration(seconds: 2));
+    } catch (error) {
+      debugPrint('[AppLifecycle] 保存播放位置失败：$error');
+    }
   }
 
   Future<void> _releaseTray() async {

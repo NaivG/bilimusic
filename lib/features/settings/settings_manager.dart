@@ -17,6 +17,8 @@ class SettingsManager extends ChangeNotifier {
   static const String KEY_APPEARANCE = 'appearance';
   static const String KEY_THEME = 'theme';
   static const String KEY_AUTO_PLAY_NEXT = 'auto_play_next';
+  static const String KEY_REMEMBER_PLAYBACK_POSITION =
+      'remember_playback_position';
   static const String KEY_ALWAYS_SHOW_MINI_PLAYER = 'always_show_mini_player';
   static const String KEY_SHOW_LYRICS = 'show_lyrics';
   // 桌面歌词（Windows/Linux/macOS 原生悬浮窗）。
@@ -81,6 +83,7 @@ class SettingsManager extends ChangeNotifier {
   static const String DEFAULT_APPEARANCE = 'system';
   static const String DEFAULT_THEME = 'lucent';
   static const bool DEFAULT_AUTO_PLAY_NEXT = true;
+  static const bool DEFAULT_REMEMBER_PLAYBACK_POSITION = false;
   static const bool DEFAULT_ALWAYS_SHOW_MINI_PLAYER = false;
   static const bool DEFAULT_SHOW_LYRICS = true;
   // 锁定（点击穿透）默认开启，避免覆盖层挡住桌面点击。
@@ -225,6 +228,9 @@ class SettingsManager extends ChangeNotifier {
 
     _cache[KEY_AUTO_PLAY_NEXT] =
         prefs.getBool(KEY_AUTO_PLAY_NEXT) ?? DEFAULT_AUTO_PLAY_NEXT;
+    _cache[KEY_REMEMBER_PLAYBACK_POSITION] =
+        prefs.getBool(KEY_REMEMBER_PLAYBACK_POSITION) ??
+        DEFAULT_REMEMBER_PLAYBACK_POSITION;
     _cache[KEY_ALWAYS_SHOW_MINI_PLAYER] =
         prefs.getBool(KEY_ALWAYS_SHOW_MINI_PLAYER) ??
         DEFAULT_ALWAYS_SHOW_MINI_PLAYER;
@@ -352,6 +358,17 @@ class SettingsManager extends ChangeNotifier {
   Future<void> setAutoPlayNext(bool value) async {
     await _saveSetting(KEY_AUTO_PLAY_NEXT, value);
     _cache[KEY_AUTO_PLAY_NEXT] = value;
+  }
+
+  /// 是否在退出时记忆播放位置并在启动时恢复。
+  bool get rememberPlaybackPosition =>
+      _cache[KEY_REMEMBER_PLAYBACK_POSITION] ??
+      DEFAULT_REMEMBER_PLAYBACK_POSITION;
+
+  /// 设置是否记忆播放位置。
+  Future<void> setRememberPlaybackPosition(bool value) async {
+    await _saveSetting(KEY_REMEMBER_PLAYBACK_POSITION, value);
+    _cache[KEY_REMEMBER_PLAYBACK_POSITION] = value;
   }
 
   /// 竖屏下是否在详情页之外的其他页面也显示迷你播放器

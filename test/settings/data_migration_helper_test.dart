@@ -40,6 +40,7 @@ void main() {
         'audio_quality': '30251',
         'crossfade_enabled': true,
         'crossfade_duration': 5000,
+        'remember_playback_position': false,
         'roam_style': 'explore',
         'title_meta_filter': true,
         'cookies': '{"SESSDATA":"sess"}',
@@ -66,6 +67,7 @@ void main() {
       expect(settings['audio_quality'], '30251');
       expect(settings['crossfade_enabled'], true);
       expect(settings['crossfade_duration'], 5000);
+      expect(settings['remember_playback_position'], false);
       expect(settings['roam_style'], 'explore');
       expect(settings['title_meta_filter'], true);
 
@@ -88,6 +90,7 @@ void main() {
       expect(settings.values, isNot(contains(null)));
       expect(settings['appearance'], 'system');
       expect(settings['audio_quality'], '30280');
+      expect(settings['remember_playback_position'], true);
       expect(settings['always_show_mini_player'], false);
     });
   });
@@ -122,6 +125,7 @@ void main() {
           'theme_mode': 'dark',
           'theme_color': 'nord',
           'notifications_enabled': false,
+          'remember_playback_position': false,
           'always_show_mini_player': false,
           'crossfade_duration': 4000.0,
           'audio_exclusive': true,
@@ -139,6 +143,7 @@ void main() {
       expect(prefs.getString('appearance'), 'dark');
       expect(prefs.getString('theme'), 'nord');
       expect(prefs.getBool('notifications_enabled'), false);
+      expect(prefs.getBool('remember_playback_position'), false);
       expect(prefs.getBool('always_show_mini_player'), false);
       expect(prefs.getInt('crossfade_duration'), 4000);
       expect(prefs.getBool('audio_exclusive'), true);

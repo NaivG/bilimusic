@@ -200,6 +200,13 @@ class SettingsPage extends ConsumerWidget {
           onChanged: notifier.setAutoPlayNext,
         ),
         BmSettingsSwitchRow(
+          title: '播放位置记忆',
+          subtitle: '退出时记住当前曲目与播放进度，启动时恢复',
+          icon: Icons.history_outlined,
+          value: settings.rememberPlaybackPosition,
+          onChanged: notifier.setRememberPlaybackPosition,
+        ),
+        BmSettingsSwitchRow(
           title: 'AutoMix（Beta）',
           subtitle: '自动选小节过渡点，用分频段 EQ 片段完成过渡（与交叉淡入淡出互斥）',
           icon: Icons.multitrack_audio_outlined,

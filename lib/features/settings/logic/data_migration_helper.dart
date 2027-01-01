@@ -56,6 +56,8 @@ class DataMigrationHelper {
     SettingsManager.KEY_APPEARANCE: SettingsManager.DEFAULT_APPEARANCE,
     SettingsManager.KEY_THEME: SettingsManager.DEFAULT_THEME,
     SettingsManager.KEY_AUTO_PLAY_NEXT: SettingsManager.DEFAULT_AUTO_PLAY_NEXT,
+    SettingsManager.KEY_REMEMBER_PLAYBACK_POSITION:
+        SettingsManager.DEFAULT_REMEMBER_PLAYBACK_POSITION,
     SettingsManager.KEY_ALWAYS_SHOW_MINI_PLAYER:
         SettingsManager.DEFAULT_ALWAYS_SHOW_MINI_PLAYER,
     SettingsManager.KEY_SHOW_LYRICS: SettingsManager.DEFAULT_SHOW_LYRICS,

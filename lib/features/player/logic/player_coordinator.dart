@@ -10,6 +10,7 @@ import 'package:bilimusic/features/player/models/player_state.dart';
 import 'package:bilimusic/features/player/logic/audio_effects_service.dart';
 import 'package:bilimusic/features/player/logic/crossfade_auto.dart';
 import 'package:bilimusic/features/player/logic/dual_audio_service.dart';
+import 'package:bilimusic/features/player/logic/playback_position_store.dart';
 import 'package:bilimusic/features/player/logic/playback_source_loader.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
 import 'package:bilimusic/features/player/logic/notification_service.dart';
@@ -43,6 +44,19 @@ class PlayerCoordinator {
   // 公开字段 + `this.automix` 形参：与上面几个 required 依赖不同，它是可选的，
   // 现有测试不传它也照常工作。
   final AutomixService? automix;
+
+  /// 播放位置快照存储（退出时写入、启动时读取）。
+  final PlaybackPositionStore _playbackStore;
+
+  /// 启动恢复出来、尚未真正装载音源的播放位置。
+  /// 非 null 表示当前处于「已恢复等待播放」的占位态。
+  Duration? _restoredPosition;
+
+  /// 初始化恢复流程是否已经完成。
+  bool _playbackMemoryReady = false;
+
+  /// 上一次观察到的「播放位置记忆」开关值，用于关开关时清掉旧快照。
+  bool _rememberPlaybackLast = true;
 
   final Random _random = Random();
   bool _isHandlingCompletion = false;
@@ -117,12 +131,14 @@ class PlayerCoordinator {
     required RoamingService roamingService,
     AudioStreamManager? audioStreamManager,
     this.automix,
+    PlaybackPositionStore? playbackPositionStore,
   }) : _audioService = audioService,
        _audioEffectsService = audioEffectsService,
        _settingsManager = settingsManager,
        _playlistService = playlistService,
        _notificationService = notificationService,
-       _apiService = apiService {
+       _apiService = apiService,
+       _playbackStore = playbackPositionStore ?? PlaybackPositionStore() {
     _sourceLoader = PlaybackSourceLoader(
       audioService: _audioService,
       apiService: _apiService,
@@ -161,6 +177,7 @@ class PlayerCoordinator {
     // 监听收藏变化：收藏/取消收藏后刷新通知栏的收藏按钮状态
     //（收藏操作已收敛到 PlaylistCommands 直连 Service，副作用由本监听统一承担）
     _playlistService.favorites.addListener(_onFavoritesChanged);
+    _settingsManager.addListener(_onSettingsChanged);
   }
 
   /// 初始化协调器
@@ -168,6 +185,9 @@ class PlayerCoordinator {
     await _playlistService.initialize();
     await _settingsManager.init();
     _audioService.initialize();
+    // 播放列表 / 设置 / 播放器就绪后立刻恢复上次的曲目与进度，让首屏
+    // 尽快顶掉「Not Playing」，不必等音效和输出配置重放完。
+    await restorePlaybackPosition();
     // 音频效果链路的启动恢复：读盘（幂等）→ 首次整包下发。从这一笔起
     // typed bundle 接管两个播放器的 mpv af 链（首笔写入即使全默认也会
     // 覆盖 mpv.conf 可能残留的 af，包内 _afChainWritten 语义）。
@@ -177,6 +197,147 @@ class PlayerCoordinator {
     // loadfile，AO 尚未打开，属性写入会在首次开 AO 时生效，不会断音。
     await _replayAudioOutputSettings();
     debugPrint('[PlayerCoordinator] 初始化完成');
+  }
+
+  /// 读取上次退出时的播放位置并恢复当前曲目与进度占位态。
+  ///
+  /// 只恢复 UI 状态（当前曲目、进度、暂停态），不自动取流播放。
+  Future<void> restorePlaybackPosition() async {
+    _rememberPlaybackLast = _settingsManager.rememberPlaybackPosition;
+    try {
+      if (!_settingsManager.rememberPlaybackPosition) {
+        await _playbackStore.clear();
+        return;
+      }
+      final snapshot = await _playbackStore.load();
+      if (snapshot == null) return;
+
+      final playlist = _playlistService.currentPlaylist.value;
+      if (playlist.isEmpty) {
+        await _playbackStore.clear();
+        return;
+      }
+
+      var index = snapshot.index;
+      if (index < 0 ||
+          index >= playlist.length ||
+          !_snapshotMatches(playlist[index], snapshot)) {
+        index = playlist.indexWhere(
+          (music) => _snapshotMatches(music, snapshot),
+        );
+      }
+      if (index < 0 || index >= playlist.length) {
+        await _playbackStore.clear();
+        return;
+      }
+
+      final music = playlist[index];
+      final savedDurationMs = snapshot.duration.inMilliseconds;
+      final musicDurationMs = music.duration?.inMilliseconds ?? 0;
+      final durationMs = savedDurationMs > 0
+          ? savedDurationMs
+          : musicDurationMs;
+      var positionMs = snapshot.position.inMilliseconds;
+      if (positionMs < 0) positionMs = 0;
+      if (durationMs > 0 && positionMs >= durationMs - 1000) {
+        positionMs = 0;
+      } else if (durationMs > 0 && positionMs > durationMs) {
+        positionMs = durationMs;
+      }
+      final position = Duration(milliseconds: positionMs);
+      final duration = durationMs > 0
+          ? Duration(milliseconds: durationMs)
+          : (music.duration ?? Duration.zero);
+
+      _restoredPosition = position;
+      _audioService.showRestoredTimeline(
+        position: position,
+        duration: duration,
+      );
+      _playlistService.setCurrentIndex(index);
+      debugPrint('[PlayerCoordinator] 已恢复播放位置: ${music.title} @ $position');
+    } catch (error) {
+      debugPrint('[PlayerCoordinator] 恢复播放位置失败: $error');
+    } finally {
+      _playbackMemoryReady = true;
+    }
+  }
+
+  /// 把当前曲目与播放位置落盘，供下次启动恢复。
+  Future<void> savePlaybackPosition() async {
+    if (!_playbackMemoryReady) return;
+    if (!_settingsManager.rememberPlaybackPosition) return;
+    try {
+      final music = _playlistService.currentMusic;
+      final index = _playlistService.currentIndexSync;
+      if (music == null || index == null) {
+        await _playbackStore.clear();
+        return;
+      }
+      final duration = _effectiveDuration(music);
+      var position = _effectivePosition();
+      if (position < Duration.zero) position = Duration.zero;
+      if (duration > Duration.zero) {
+        if (position >= duration - const Duration(seconds: 1)) {
+          position = Duration.zero;
+        } else if (position > duration) {
+          position = duration;
+        }
+      }
+      await _playbackStore.save(
+        PlaybackPositionSnapshot(
+          musicId: music.id,
+          cid: music.cid,
+          index: index,
+          position: position,
+          duration: duration,
+        ),
+      );
+    } catch (error) {
+      debugPrint('[PlayerCoordinator] 保存播放位置失败: $error');
+    }
+  }
+
+  bool _snapshotMatches(Music music, PlaybackPositionSnapshot snapshot) =>
+      snapshot.matchesMusicIdAndCid(music.id, music.cid);
+
+  Duration _effectivePosition() {
+    final restored = _restoredPosition;
+    if (restored != null) return restored;
+    final live = _audioService.currentPosition;
+    final ticked = _audioService.position.value;
+    return live > ticked ? live : ticked;
+  }
+
+  Duration _effectiveDuration(Music music) {
+    if (_restoredPosition != null) {
+      final restored = _audioService.duration.value;
+      if (restored > Duration.zero) return restored;
+      return music.duration ?? Duration.zero;
+    }
+    final live = _audioService.currentDuration;
+    final ticked = _audioService.duration.value;
+    final duration = live > ticked ? live : ticked;
+    return duration > Duration.zero
+        ? duration
+        : (music.duration ?? Duration.zero);
+  }
+
+  void _onSettingsChanged() {
+    final enabled = _settingsManager.rememberPlaybackPosition;
+    if (enabled == _rememberPlaybackLast) return;
+    _rememberPlaybackLast = enabled;
+    if (!enabled && _playbackMemoryReady) {
+      unawaited(_clearPersistedPlaybackPosition());
+    }
+  }
+
+  Future<void> _clearPersistedPlaybackPosition() async {
+    try {
+      await _playbackStore.clear();
+    } catch (error) {
+      debugPrint('[PlayerCoordinator] 清除播放位置记录失败: $error');
+    }
   }
 
   /// 把 SettingsManager 里的四项输出配置推给 A/B 两路播放器。
@@ -402,7 +563,11 @@ class PlayerCoordinator {
   /// 播放当前曲目。
   ///
   /// [autoAdvance] 表示这是自然播完后的自动续播（而非用户切歌）。
-  Future<void> _playCurrentTrack({bool autoAdvance = false}) async {
+  /// [startAt] 是装载完成后的起播位置（启动恢复时使用）。
+  Future<void> _playCurrentTrack({
+    bool autoAdvance = false,
+    Duration? startAt,
+  }) async {
     final intent = _beginPlayIntent();
     _autoAdvanceEpoch = autoAdvance ? intent : null;
     // 明确的切歌动作优先于还在防抖窗口里的「下一首」。
@@ -411,6 +576,10 @@ class PlayerCoordinator {
     // 任何一次实际切歌（手动/漫游等）都视为用户接管，
     // 清除定时关闭的「播完暂停」等待。
     pauseAfterCurrentTrack.value = false;
+
+    // 一旦真正开始装载，启动恢复的占位态即被本次播放请求取代。
+    _restoredPosition = null;
+    _audioService.clearRestoredTimeline();
 
     // 预加载记录只对上一首的「下一首」有效，新切歌一开始就作废。
     _clearPreloadState();
@@ -447,7 +616,11 @@ class PlayerCoordinator {
       _notificationService.updateMediaInfo(detailedMusic);
 
       // 解析并装载播放源；在线流装载失败时由装载器回退整份缓存。
-      final audio = await _sourceLoader.load(detailedMusic, intent: intent);
+      final audio = await _sourceLoader.load(
+        detailedMusic,
+        intent: intent,
+        startAt: startAt ?? Duration.zero,
+      );
       if (audio == null) return;
 
       // 播放已开始，后续记账不再阻塞完成事件 / 预加载。
@@ -502,12 +675,20 @@ class PlayerCoordinator {
   Future<void> pause() async {
     await _audioService.pause();
     _updateNotificationControls();
+    unawaited(savePlaybackPosition());
   }
 
   /// 恢复播放
   Future<void> resume() async {
     // 手动恢复播放视为用户接管，清除定时关闭的「播完暂停」等待。
     pauseAfterCurrentTrack.value = false;
+    if (_pendingPlayIntent != null) return;
+    final restored = _restoredPosition;
+    if (restored != null) {
+      // 启动恢复的占位态还没有装载音源：按恢复的位置真正起播。
+      await _playCurrentTrack(startAt: restored);
+      return;
+    }
     await _audioService.resume();
     _updateNotificationControls();
   }
@@ -538,6 +719,7 @@ class PlayerCoordinator {
     _audioService.invalidatePendingPlay();
     await _audioService.pause();
     _updateNotificationControls();
+    unawaited(savePlaybackPosition());
   }
 
   /// 定时关闭：等待当前歌曲播完后暂停（不打断正在播放的这首歌）。
@@ -557,6 +739,8 @@ class PlayerCoordinator {
     _cancelDebouncedSwitch();
     // 用户停播即接管：结束可能还挂着的「播完暂停」等待。
     pauseAfterCurrentTrack.value = false;
+    _restoredPosition = null;
+    _audioService.clearRestoredTimeline();
     // 先卸载播放器再取消流任务：反过来的话，loopback body 被掐断可能先触发
     // mpv 的 EOF/完成事件，把「用户停止」误当成自然播完而自动切下一首。
     await _audioService.stop();
@@ -567,6 +751,16 @@ class PlayerCoordinator {
 
   /// 跳转到指定位置
   Future<void> seek(Duration position) async {
+    final restored = _restoredPosition;
+    if (restored != null) {
+      // 仍未装载音源：只更新恢复态的位置，按播放时从这里起播。
+      var target = position < Duration.zero ? Duration.zero : position;
+      final duration = _audioService.duration.value;
+      if (duration > Duration.zero && target > duration) target = duration;
+      _restoredPosition = target;
+      _audioService.updateRestoredTimelinePosition(target);
+      return;
+    }
     await _audioService.seek(position);
   }
 
@@ -643,7 +837,14 @@ class PlayerCoordinator {
     _debounceTimer = Timer(const Duration(milliseconds: 100), () async {
       _debounceTimer = null;
       // 如果当前歌曲播放超过3秒,则重新播放当前歌曲
-      if (_audioService.currentPosition > const Duration(seconds: 3)) {
+      final restored = _restoredPosition;
+      if (restored != null) {
+        if (restored > const Duration(seconds: 3)) {
+          _restoredPosition = Duration.zero;
+          _audioService.updateRestoredTimelinePosition(Duration.zero);
+          return;
+        }
+      } else if (_audioService.currentPosition > const Duration(seconds: 3)) {
         await _audioService.seek(Duration.zero);
         return;
       }
@@ -736,11 +937,16 @@ class PlayerCoordinator {
     _cancelDebouncedSwitch();
     // 队列清空后当前等待中的「播完暂停」也失去意义。
     pauseAfterCurrentTrack.value = false;
+    _restoredPosition = null;
+    _audioService.clearRestoredTimeline();
     // 同 stop()：先卸载播放器，再取消流任务，避免 body 中断被误判为播完。
     await _playlistService.clearPlaylist();
     await _audioService.stop();
     _sourceLoader.clearActiveSource();
     _clearPreloadState();
+    if (_playbackMemoryReady && _settingsManager.rememberPlaybackPosition) {
+      await _clearPersistedPlaybackPosition();
+    }
   }
 
   // ============ Crossfade相关方法 ============
@@ -1628,6 +1834,11 @@ class PlayerCoordinator {
 
   /// 播放列表变化处理
   void _onPlaylistChanged() {
+    // 队列被清空 / 当前曲目被移出时，恢复占位态一并失效。
+    if (_playlistService.currentMusic == null && _restoredPosition != null) {
+      _restoredPosition = null;
+      _audioService.clearRestoredTimeline();
+    }
     _updateNotificationControls();
   }
 
@@ -1749,6 +1960,7 @@ class PlayerCoordinator {
     _playlistService.currentPlaylist.removeListener(_onPlaylistChanged);
     _playlistService.currentIndex.removeListener(_onCurrentIndexChanged);
     _playlistService.favorites.removeListener(_onFavoritesChanged);
+    _settingsManager.removeListener(_onSettingsChanged);
 
     _cancelDebouncedSwitch();
     _countdownTimer?.cancel();
