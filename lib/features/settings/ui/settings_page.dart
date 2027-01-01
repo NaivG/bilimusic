@@ -65,7 +65,11 @@ class SettingsPage extends ConsumerWidget {
       <BmSelectOption<String>>[
         BmSelectOption(value: 'solid', label: '纯色', subtitle: '封面主色压暗'),
         BmSelectOption(value: 'blur', label: '高斯模糊', subtitle: '封面渐进虚化'),
-        BmSelectOption(value: 'fluid', label: '动态流体', subtitle: 'Apple Music样式的动态流体背景'),
+        BmSelectOption(
+          value: 'fluid',
+          label: '动态流体',
+          subtitle: 'Apple Music样式的动态流体背景',
+        ),
       ];
 
   /// 缓存上限可选档位（MB）。实际字节预算与淘汰在 core 的 CacheBudget 里，

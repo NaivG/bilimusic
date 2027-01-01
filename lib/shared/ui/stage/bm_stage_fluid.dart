@@ -58,7 +58,7 @@ Future<bool> precacheStageFluidShader() {
 }
 
 /// 详情页动态流体背景。
-/// 
+///
 /// 把封面预处理成小尺寸模糊纹理，再用着色器实时绘制
 /// 四层旋转 / 公转 / 扭曲的封面副本，呈现接近 Apple Music 的流动背景。
 ///
@@ -508,7 +508,7 @@ Future<ui.Image> _decodeStageFluidPixels(
 /// 复刻 AMLL MeshGradientRenderer 的封面预处理链：
 /// contrast 0.4 → saturate 3.0 → contrast 1.7，
 /// 再用 radius=2 的盒式模糊做 4 遍近似高斯模糊。
-/// 
+///
 /// 这里不处理 brightness，亮度由图案层统一压暗。
 void _gradeAndBlurStageCover(Uint8List pixels, int width, int height) {
   for (var i = 0; i + 3 < pixels.length; i += 4) {
