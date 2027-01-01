@@ -244,6 +244,35 @@ void main() {
     expect(reloaded?.document.lines.single.text, '自定义一句');
   });
 
+  test('已有 custom 且无 auto 载荷时，重复 prefetch 不应反复 notify（防重建死循环）', () async {
+    final music = sampleMusic();
+    final service = LyricsService(cache: cache, finder: finder);
+    addTearDown(service.dispose);
+    await service.importLocalLyrics(
+      music,
+      lrc: '[00:01.00]自定义\n',
+      fileName: 'loop.lrc',
+    );
+
+    var notified = 0;
+    service.addListener(() => notified++);
+
+    // 第一次兜底会初始化来源表，最多通知一次。
+    final first = await service.prefetch(music);
+    expect(first?.selectedPayload?.kind, LyricKind.custom);
+    final afterFirst = notified;
+
+    for (var i = 0; i < 3; i++) {
+      final result = await service.prefetch(music);
+      expect(result?.selectedPayload?.kind, LyricKind.custom);
+    }
+    expect(
+      notified,
+      afterFirst,
+      reason: '状态没变化时不能 notify，否则当前歌词 provider 会无限重建卡死主 isolate',
+    );
+  });
+
   test('清当前歌曲 auto 保留 custom；没有 custom 时本次播放不立刻重搜', () async {
     final music = sampleMusic();
     final service = LyricsService(cache: cache, finder: finder);

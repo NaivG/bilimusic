@@ -445,11 +445,14 @@ class LyricsService extends ChangeNotifier {
       // 已有自定义歌词且 auto 被清空 / 未缓存：直接用自定义歌词，
       // 不再联网重搜 auto 把它覆盖掉，也不用等网络才出词。
       if (_customMem.containsKey(songKey)) {
+        final hadSources = _sourcesMem.containsKey(songKey);
         _sourcesMem[songKey] ??= [
           LyricSource(id: localLyricSourceId, name: music.title),
         ];
         final result = _resultFor(songKey, autoPayload: null);
-        notifyListeners();
+        // 只在来源表首次初始化时通知一次。自定义歌词不写 _payloadMem，
+        // 避免重复触发 prefetch 形成无限重建循环。
+        if (!hadSources) notifyListeners();
         return result;
       }
 
