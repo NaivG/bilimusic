@@ -19,6 +19,8 @@ import 'package:bilimusic/features/playlist/playlist_service.dart';
 class _FakeApi implements ApiService {
   final Map<int, List<FavResource>> resourcesByFolder = {};
   final Map<int, List<FavResource>> resourcesBySeason = {};
+  final Map<int, Map<int, FavResourcePage>> strictPagesByFolder = {};
+  final Set<int> strictThrowsOnPage = {};
   final List<int> folderCalls = [];
   final List<int> seasonCalls = [];
 
@@ -35,6 +37,22 @@ class _FakeApi implements ApiService {
       hasMore: false,
       mediaCount: all.length,
     );
+  }
+
+  @override
+  Future<FavResourcePage> fetchFolderResourcesStrict(
+    int mediaId, {
+    int page = 1,
+    int pageSize = 20,
+  }) async {
+    if (strictThrowsOnPage.contains(page)) {
+      throw StateError('模拟第 $page 页拉取失败');
+    }
+    final pages = strictPagesByFolder[mediaId];
+    if (pages == null) {
+      return fetchFolderResources(mediaId, page: page, pageSize: pageSize);
+    }
+    return pages[page] ?? const FavResourcePage.empty();
   }
 
   @override
@@ -125,6 +143,62 @@ void main() {
     await AppDatabase.instance.close();
     Directory.current = previousCwd.path;
     if (root.existsSync()) await root.delete(recursive: true);
+  });
+
+  test('链接导入严格翻页并全量去重、按原顺序写入歌单', () async {
+    api.strictPagesByFolder[1248143569] = {
+      1: FavResourcePage(
+        resources: [resource('BV1'), resource('BV2')],
+        hasMore: true,
+        title: '我的收藏夹',
+        mediaCount: 4,
+      ),
+      2: FavResourcePage(
+        resources: [resource('BV3'), resource('BV1')],
+        hasMore: false,
+        title: '我的收藏夹',
+        mediaCount: 4,
+      ),
+    };
+
+    final result = await manager.importLinkAsNewPlaylist(
+      'https://www.bilibili.com/list/ml1248143569',
+    );
+
+    expect(result.successCount, 3);
+    expect(result.failedCount, 1);
+    expect(importedPlaylists(), hasLength(1));
+    expect(importedPlaylists().single.name, '我的收藏夹');
+    expect(manager.records, hasLength(1));
+    expect(manager.records.single.folderMediaId, 1248143569);
+    expect(manager.records.single.importedCount, 3);
+
+    final songs = await playlistService.loadPlaylistSongs(
+      importedPlaylists().single.id,
+    );
+    expect(songs.map((m) => m.id).toList(), ['BV1', 'BV2', 'BV3']);
+  });
+
+  test('链接导入中途失败不创建空歌单、不留下半截记录', () async {
+    api.strictPagesByFolder[1248143569] = {
+      1: FavResourcePage(
+        resources: [resource('BV1')],
+        hasMore: true,
+        title: '我的收藏夹',
+        mediaCount: 2,
+      ),
+    };
+    api.strictThrowsOnPage.add(2);
+
+    await expectLater(
+      manager.importLinkAsNewPlaylist(
+        'https://www.bilibili.com/list/ml1248143569',
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    expect(importedPlaylists(), isEmpty);
+    expect(manager.records, isEmpty);
   });
 
   test('首次导入创建一个歌单和一条记录', () async {

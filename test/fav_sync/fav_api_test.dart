@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 
 import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
+import 'package:bilimusic/core/network/bili_exception.dart';
 import 'package:bilimusic/core/network/cookie_jar.dart';
 import 'package:bilimusic/domain/bili_fav_folder.dart';
 
@@ -123,6 +124,27 @@ void main() {
     expect(requests.map((u) => u.queryParameters['pn']).toList(), ['1', '2']);
     expect(requests.first.queryParameters['platform'], 'web');
     expect(requests.first.queryParameters['up_mid'], '293793435');
+  });
+
+  test('严格分页遇到业务错误会抛出，宽松接口保持返回空页', () async {
+    final client = BiliClient(
+      cookieJar: CookieJar(),
+      httpClient: MockClient((request) async {
+        return http.Response.bytes(
+          utf8.encode(jsonEncode(_ok(null, code: -404))),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+
+    final api = _api(client);
+    final lenient = await api.fetchFolderResources(1248143569);
+    expect(lenient.resources, isEmpty);
+    await expectLater(
+      api.fetchFolderResourcesStrict(1248143569),
+      throwsA(isA<BiliException>()),
+    );
   });
 
   test('fetchSeasonResources 调合集接口并映射分页与条目', () async {

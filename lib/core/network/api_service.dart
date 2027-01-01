@@ -814,6 +814,38 @@ class ApiService {
     required int mid,
     int page = 1,
     int pageSize = 20,
+  }) {
+    return _fetchSeasonResources(
+      seasonId,
+      mid: mid,
+      page: page,
+      pageSize: pageSize,
+      throwOnError: false,
+    );
+  }
+
+  /// 严格版合集分页接口：任何网络/业务/解析错误都抛出，不会伪装成空页。
+  Future<FavResourcePage> fetchSeasonResourcesStrict(
+    int seasonId, {
+    required int mid,
+    int page = 1,
+    int pageSize = 20,
+  }) {
+    return _fetchSeasonResources(
+      seasonId,
+      mid: mid,
+      page: page,
+      pageSize: pageSize,
+      throwOnError: true,
+    );
+  }
+
+  Future<FavResourcePage> _fetchSeasonResources(
+    int seasonId, {
+    required int mid,
+    required int page,
+    required int pageSize,
+    required bool throwOnError,
   }) async {
     try {
       final raw = await _client.getJson(
@@ -826,7 +858,12 @@ class ApiService {
         },
       );
       final data = raw['data'];
-      if (data is! Map) return FavResourcePage.empty();
+      if (data is! Map) {
+        if (throwOnError) {
+          throw const BiliParseException('合集视频列表响应缺少 data');
+        }
+        return FavResourcePage.empty();
+      }
       final meta = data['meta'] is Map ? data['meta'] as Map : const {};
       final pageInfo = data['page'] is Map ? data['page'] as Map : const {};
       final archives = data['archives'] is List
@@ -865,15 +902,49 @@ class ApiService {
       );
     } on BiliException catch (e) {
       debugPrint('[FavAPI] fetchSeasonResources: $e');
+      if (throwOnError) rethrow;
       return FavResourcePage.empty();
     }
   }
+
+  /// 解析 b23.tv 等短链到真实 B 站地址，复用 [BiliClient] 的请求头与 Cookie。
+  Future<String> resolveShortLink(String url) => _client.resolveRedirect(url);
 
   /// 获取收藏夹资源列表（分页）。
   Future<FavResourcePage> fetchFolderResources(
     int mediaId, {
     int page = 1,
     int pageSize = 20,
+  }) {
+    return _fetchFolderResources(
+      mediaId,
+      page: page,
+      pageSize: pageSize,
+      throwOnError: false,
+    );
+  }
+
+  /// 严格版收藏夹分页接口：中途出错抛异常，避免把半截结果当成完整列表。
+  ///
+  /// 全量链接导入 / 保存前预检使用；原收藏夹同步保持宽松行为不受影响。
+  Future<FavResourcePage> fetchFolderResourcesStrict(
+    int mediaId, {
+    int page = 1,
+    int pageSize = 20,
+  }) {
+    return _fetchFolderResources(
+      mediaId,
+      page: page,
+      pageSize: pageSize,
+      throwOnError: true,
+    );
+  }
+
+  Future<FavResourcePage> _fetchFolderResources(
+    int mediaId, {
+    required int page,
+    required int pageSize,
+    required bool throwOnError,
   }) async {
     try {
       final raw = await _client.getJson(
@@ -886,7 +957,12 @@ class ApiService {
         },
       );
       final data = raw['data'];
-      if (data is! Map) return FavResourcePage.empty();
+      if (data is! Map) {
+        if (throwOnError) {
+          throw const BiliParseException('收藏夹列表响应缺少 data');
+        }
+        return FavResourcePage.empty();
+      }
       final info = (data['info'] is Map) ? data['info'] as Map : const {};
       final medias = (data['medias'] is List)
           ? data['medias'] as List
@@ -906,6 +982,7 @@ class ApiService {
       );
     } on BiliException catch (e) {
       debugPrint('[FavAPI] fetchFolderResources: $e');
+      if (throwOnError) rethrow;
       return FavResourcePage.empty();
     }
   }
