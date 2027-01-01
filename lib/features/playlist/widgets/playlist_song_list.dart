@@ -13,6 +13,7 @@ import 'package:bilimusic/shared/motion/motion_scope.dart';
 import 'package:bilimusic/shared/motion/motion_tokens.dart';
 import 'package:bilimusic/shared/ui/cards/bm_media_card.dart';
 import 'package:bilimusic/shared/ui/menu/app_context_menu.dart';
+import 'package:bilimusic/shared/ui/overlay/bm_select_menu.dart';
 import 'package:bilimusic/shared/ui/status/bm_empty.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
@@ -24,7 +25,10 @@ import 'package:bilimusic/shared/widgets/music_menu_button.dart';
 /// 歌单曲目表：白卡 + 58 行（横屏 56）。
 ///
 /// 表头「曲目 / N 首 · 总时长」、当前行 `accentSoft` 底 + 跳动条、
-/// 行尾更多菜单；支持多选（批量删除 / 批量缓存）与拖拽排序。
+/// 行尾更多菜单；支持多选（批量删除 / 批量缓存）、拖拽排序与纯前端排序
+/// （名称 / 修改时间 / 时长，正序与倒序）。
+///
+/// 排序只改变展示顺序，不回写数据，默认的「修改时间倒序」直接沿用后端按时间戳返回的原顺序。
 ///
 /// 曲目数据由调用方一次性给全（全量在内存里），这里只负责把整份列表交给
 /// sliver 按滚动视口懒构建：滚到哪构建到哪，滚出视口的行随之回收。
@@ -44,8 +48,8 @@ class PlaylistSongList extends ConsumerStatefulWidget {
 
   /// 批量缓存回调：把多选中的曲目交给离线缓存链路。
   ///
-  /// 传入的是选中曲目（按曲目表顺序），已缓存/音质足够的跳过逻辑由回调方
-  /// 的批量下载流程负责；回调内部通常展示进度对话框，返回时缓存已结束。
+  /// 传入的是选中曲目（按当前曲目表显示顺序），已缓存/音质足够的跳过逻辑由
+  /// 回调方的批量下载流程负责；回调内部通常展示进度对话框，返回时缓存已结束。
   final Future<void> Function(List<Music>)? onCacheMany;
   final bool isEditable;
   final bool isLandscape;
@@ -79,13 +83,57 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
 
   final Set<String> _selectedKeys = <String>{};
 
+  /// 默认按修改时间倒序（最新在前）：后端已按时间戳排序，直接沿用其原顺序。
+  _SongSortField _sortField = _SongSortField.modifiedTime;
+  bool _sortAscending = false;
+
   List<Music> get _selectedSongs =>
-      widget.songs.where((music) => _selectedKeys.contains(music.key)).toList();
+      _sortedSongs.where((music) => _selectedKeys.contains(music.key)).toList();
 
   _TrackMetrics get _metrics => _TrackMetrics.of(widget.isLandscape);
 
+  /// 当前是否保持后端返回的原顺序（修改时间倒序）。
+  bool get _isOriginalOrder =>
+      _sortField == _SongSortField.modifiedTime && !_sortAscending;
+
+  String get _sortLabel => '${_sortField.label}${_sortAscending ? '正序' : '倒序'}';
+
+  /// 按当前排序设置整理后的曲目列表；不改动 [PlaylistSongList.songs]。
+  List<Music> get _sortedSongs {
+    final songs = widget.songs;
+    if (songs.length < 2) return songs;
+
+    if (_sortField == _SongSortField.modifiedTime) {
+      // 后端已按时间戳倒序（最新在前）给出；正序即由旧到新，翻转原列表。
+      if (!_sortAscending) return songs;
+      return songs.reversed.toList(growable: false);
+    }
+
+    final indexed = <(int, Music)>[
+      for (var i = 0; i < songs.length; i++) (i, songs[i]),
+    ];
+    indexed.sort((a, b) {
+      final raw = switch (_sortField) {
+        _SongSortField.name => a.$2.title.toLowerCase().compareTo(
+          b.$2.title.toLowerCase(),
+        ),
+        _SongSortField.duration => _secondsOf(a.$2).compareTo(_secondsOf(b.$2)),
+        _SongSortField.modifiedTime => 0,
+      };
+      final directed = _sortAscending ? raw : -raw;
+      if (directed != 0) return directed;
+      // 主键相同时保持后端时间戳顺序，排序结果稳定。
+      return a.$1.compareTo(b.$1);
+    });
+    return <Music>[for (final entry in indexed) entry.$2];
+  }
+
   bool get _isReorderable =>
-      widget.isEditable && widget.onReorder != null && !_selectionMode;
+      widget.isEditable &&
+      widget.onReorder != null &&
+      !_selectionMode &&
+      // 排序改变显示顺序后拖拽下标与原始列表不再对应，只在原顺序下允许拖拽。
+      _isOriginalOrder;
 
   bool get _isBusy => _busyAction != null;
 
@@ -198,7 +246,7 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
     }
 
     // 全量曲目直接进滚动容器：行由 sliver 按视口懒构建，不做行数截断。
-    final count = widget.songs.length;
+    final songs = _sortedSongs;
     // 「已缓存」标记只在多选态用得上：普通浏览时不订阅离线表。
     final cacheIndex = _selectionMode
         ? ref.watch(offlineCacheIndexProvider)
@@ -228,9 +276,9 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
           slivers: [
             SliverToBoxAdapter(child: _buildHeader(context)),
             if (_isReorderable)
-              _buildReorderableList(context, count, cacheIndex)
+              _buildReorderableList(context, songs, cacheIndex)
             else
-              _buildSliverList(context, count, cacheIndex),
+              _buildSliverList(context, songs, cacheIndex),
           ],
         ),
       ),
@@ -275,7 +323,7 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
           ),
         ),
         // 统计文本吃掉中间全部空间：窄屏 / 大字号下宁可省略，
-        // 也不把「多选」入口挤出可视区。
+        // 也不把「排序 / 多选」入口挤出可视区。
         Expanded(
           child: Align(
             alignment: Alignment.centerRight,
@@ -288,6 +336,12 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
               ),
             ),
           ),
+        ),
+        const SizedBox(width: BmTokens.s1),
+        _SortMenuButton(
+          ascending: _sortAscending,
+          semanticLabel: '排序：$_sortLabel',
+          onTap: _openSortMenu,
         ),
         if (_hasBatchActions) ...[
           const SizedBox(width: BmTokens.s2),
@@ -484,41 +538,108 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
     );
   }
 
+  static const List<BmSelectOption<_SortMenuAction>> _sortMenuOptions = [
+    BmSelectOption(
+      value: _SortMenuAction.byName,
+      label: '名称',
+      sectionTitle: '排序方式',
+    ),
+    BmSelectOption(value: _SortMenuAction.byModifiedTime, label: '修改时间'),
+    BmSelectOption(value: _SortMenuAction.byDuration, label: '时长'),
+    BmSelectOption(
+      value: _SortMenuAction.ascending,
+      label: '正序',
+      sectionTitle: '排序方向',
+    ),
+    BmSelectOption(value: _SortMenuAction.descending, label: '倒序'),
+  ];
+
+  Future<void> _openSortMenu(BuildContext anchorContext) async {
+    final activeField = switch (_sortField) {
+      _SongSortField.name => _SortMenuAction.byName,
+      _SongSortField.modifiedTime => _SortMenuAction.byModifiedTime,
+      _SongSortField.duration => _SortMenuAction.byDuration,
+    };
+    final activeOrder = _sortAscending
+        ? _SortMenuAction.ascending
+        : _SortMenuAction.descending;
+    final selected = <BmSelectOption<_SortMenuAction>>[
+      for (final option in _sortMenuOptions)
+        if (option.value == activeField || option.value == activeOrder) option,
+    ];
+
+    final action = await showBmSelectMenu<_SortMenuAction>(
+      anchorContext: anchorContext,
+      options: _sortMenuOptions,
+      selected: selected,
+    );
+    if (!mounted || action == null) return;
+    _applySortAction(action);
+  }
+
+  void _applySortAction(_SortMenuAction action) {
+    setState(() {
+      switch (action) {
+        case _SortMenuAction.byName:
+          if (_sortField != _SongSortField.name) {
+            _sortField = _SongSortField.name;
+            _sortAscending = true;
+          }
+        case _SortMenuAction.byModifiedTime:
+          if (_sortField != _SongSortField.modifiedTime) {
+            _sortField = _SongSortField.modifiedTime;
+            _sortAscending = false;
+          }
+        case _SortMenuAction.byDuration:
+          if (_sortField != _SongSortField.duration) {
+            _sortField = _SongSortField.duration;
+            _sortAscending = true;
+          }
+        case _SortMenuAction.ascending:
+          _sortAscending = true;
+        case _SortMenuAction.descending:
+          _sortAscending = false;
+      }
+    });
+  }
+
   Widget _buildSliverList(
     BuildContext context,
-    int count,
+    List<Music> songs,
     OfflineCacheIndex? cacheIndex,
   ) {
     return SliverList(
       delegate: SliverChildBuilderDelegate((context, index) {
         return _buildTrackRow(
           context,
+          songs[index],
           index,
           cacheIndex: cacheIndex,
-          showDivider: index != count - 1,
+          showDivider: index != songs.length - 1,
         );
-      }, childCount: count),
+      }, childCount: songs.length),
     );
   }
 
   Widget _buildReorderableList(
     BuildContext context,
-    int count,
+    List<Music> songs,
     OfflineCacheIndex? cacheIndex,
   ) {
     return SliverReorderableList(
       itemExtent: _metrics.height,
       itemBuilder: (context, index) {
-        final music = widget.songs[index];
+        final music = songs[index];
         return _buildTrackRow(
           context,
+          music,
           index,
           cacheIndex: cacheIndex,
           key: ValueKey(music.key),
-          showDivider: index != count - 1,
+          showDivider: index != songs.length - 1,
         );
       },
-      itemCount: count,
+      itemCount: songs.length,
       onReorderItem: (oldIndex, newIndex) {
         widget.onReorder?.call(oldIndex, newIndex);
       },
@@ -537,12 +658,12 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
 
   Widget _buildTrackRow(
     BuildContext context,
+    Music music,
     int index, {
     required OfflineCacheIndex? cacheIndex,
     Key? key,
     required bool showDivider,
   }) {
-    final music = widget.songs[index];
     return PlaylistTrackRow(
       key: key,
       music: music,
@@ -570,6 +691,84 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
 
 /// 多选工具栏进行中的批量操作：决定禁用态与哪个按钮显示进度圈。
 enum _BatchAction { cache, delete }
+
+/// 曲目表可选的排序字段（仅前端展示排序）。
+enum _SongSortField {
+  modifiedTime('修改时间'),
+  name('名称'),
+  duration('时长');
+
+  const _SongSortField(this.label);
+
+  final String label;
+}
+
+/// 排序菜单里的可选项：三个字段 + 正序 / 倒序。
+enum _SortMenuAction {
+  byName,
+  byModifiedTime,
+  byDuration,
+  ascending,
+  descending,
+}
+
+/// 表头排序入口：图标 + 「排序」+ 当前方向箭头。
+class _SortMenuButton extends StatelessWidget {
+  const _SortMenuButton({
+    required this.ascending,
+    required this.semanticLabel,
+    required this.onTap,
+  });
+
+  final bool ascending;
+  final String semanticLabel;
+  final void Function(BuildContext buttonContext) onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.bmColors;
+    final type = context.bmType;
+    return Builder(
+      builder: (buttonContext) => Tooltip(
+        message: semanticLabel,
+        child: BmPressable(
+          onTap: () => onTap(buttonContext),
+          borderRadius: BmTokens.r10All,
+          semanticLabel: semanticLabel,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: BmTokens.s2,
+              vertical: BmTokens.s1,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.swap_vert_rounded,
+                  size: BmTokens.iconInline,
+                  color: colors.textSecondary,
+                ),
+                const SizedBox(width: BmTokens.s1),
+                Text(
+                  '排序',
+                  style: type.micro.copyWith(color: colors.textSecondary),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  ascending
+                      ? Icons.arrow_upward_rounded
+                      : Icons.arrow_downward_rounded,
+                  size: BmTokens.iconInline,
+                  color: colors.textSecondary,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// 曲目行几何：竖屏 `20 / 36 / 1fr / 38 / 20`，横屏 `26 / 40 / 1fr / 50 / 24`。
 class _TrackMetrics {
