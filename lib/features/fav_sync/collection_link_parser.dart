@@ -13,10 +13,14 @@ class CollectionLink {
   final int id;
   final Uri uri;
 
+  /// 视频列表页面的 `page_type`（普通列表 / UGC 合集等），缺省为 3。
+  final int pageType;
+
   const CollectionLink({
     required this.kind,
     required this.id,
     required this.uri,
+    this.pageType = 3,
   });
 
   String get idText => '$id';
@@ -104,6 +108,7 @@ Future<CollectionLink> parseCollectionLink(
           kind: CollectionLinkKind.favorite,
           id: parsed,
           uri: uri,
+          pageType: _parsePageType(uri),
         );
       }
     }
@@ -119,7 +124,19 @@ CollectionLink _build(String digits, CollectionLinkKind kind, Uri uri) {
   if (id == null || id <= 0) {
     throw const CollectionLinkParseException('链接里的收藏夹/列表 id 无效');
   }
-  return CollectionLink(kind: kind, id: id, uri: uri);
+  return CollectionLink(
+    kind: kind,
+    id: id,
+    uri: uri,
+    pageType: _parsePageType(uri),
+  );
+}
+
+int _parsePageType(Uri uri) {
+  final raw =
+      uri.queryParameters['page_type'] ?? uri.queryParameters['pageType'];
+  final parsed = int.tryParse(raw ?? '');
+  return parsed != null && parsed > 0 ? parsed : 3;
 }
 
 bool _isShortHost(String host) =>

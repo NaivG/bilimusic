@@ -9,6 +9,7 @@ void main() {
     );
     expect(link.kind, CollectionLinkKind.favorite);
     expect(link.id, 1248143569);
+    expect(link.pageType, 3);
   });
 
   test('解析移动端视频列表 /playlist/pl 链接', () async {
@@ -17,6 +18,21 @@ void main() {
     );
     expect(link.kind, CollectionLinkKind.playlist);
     expect(link.id, 1248143569);
+    expect(link.pageType, 3);
+  });
+
+  test('视频列表 / /list/pl 链接保留 page_type', () async {
+    final withType = await parseCollectionLink(
+      'https://m.bilibili.com/playlist/pl8299360?page_type=8&spm_id_from=1',
+    );
+    expect(withType.kind, CollectionLinkKind.playlist);
+    expect(withType.pageType, 8);
+
+    final listPath = await parseCollectionLink(
+      'https://www.bilibili.com/list/pl8299360?page_type=8',
+    );
+    expect(listPath.kind, CollectionLinkKind.playlist);
+    expect(listPath.pageType, 8);
   });
 
   test('从分享文案中提取链接并支持旧 medialist 路径', () async {

@@ -90,7 +90,33 @@ void main() {
     expect(cache.downloadCount, 0);
   });
 
-  test('请求高音质时命中已缓存的实际回退音质，返回真实音质且不请求 playurl', () async {
+  test('请求高音质时不用低音质本地缓存替代，在线解析请求音质', () async {
+    final file = File('${cacheDir.path}/cached_132k.m4s');
+    await file.writeAsString('cached');
+    cache.hitKey = 'BV1resolve_9988_q30232';
+    cache.hitFile = plocal.LocalFileSystem().file(file.path);
+
+    final client = _FakeBiliClient({
+      'dash': {
+        'audio': [
+          {
+            'id': 30280,
+            'baseUrl': 'https://cdn.example.com/192k.m4s',
+            'size': 2000,
+          },
+        ],
+      },
+    });
+    final resolved = await buildApi(client)
+        .resolveStream(music, qualityId: '30280');
+
+    expect(resolved.isRemote, isTrue);
+    expect(resolved.url, 'https://cdn.example.com/192k.m4s');
+    expect(resolved.qualityId, '30280');
+    expect(client.calls, ['/x/player/playurl']);
+  });
+
+  test('远端解析失败时降级使用已缓存的低音质文件', () async {
     final file = File('${cacheDir.path}/cached_132k.m4s');
     await file.writeAsString('cached');
     cache.hitKey = 'BV1resolve_9988_q30232';
@@ -103,22 +129,28 @@ void main() {
     expect(resolved.isLocal, isTrue);
     expect(resolved.path, file.path);
     expect(resolved.qualityId, '30232');
-    expect(client.calls, isEmpty);
+    expect(client.calls, contains('/x/player/playurl'));
   });
 
-  test('cid 缺失时命中 nocid 与旧版无 cid 缓存 key', () async {
-    final file = File('${cacheDir.path}/cached_nocid.m4s');
+  test('cid 缺失时兼容新 _default、旧 nocid 与无 cid 缓存 key', () async {
+    final file = File('${cacheDir.path}/cached_default.m4s');
     await file.writeAsString('cached');
     final noCidMusic = music.copyWith(cid: '');
-    cache.hitKey = 'BV1resolve_nocid_q30216';
+    cache.hitKey = 'BV1resolve_q30280_default';
     cache.hitFile = plocal.LocalFileSystem().file(file.path);
 
     final client = _FakeBiliClient(const {});
-    final resolved = await buildApi(client)
+    final canonical = await buildApi(client)
         .resolveStream(noCidMusic, qualityId: '30280');
+    expect(canonical.isLocal, isTrue);
+    expect(canonical.qualityId, '30280');
+    expect(client.calls, isEmpty);
 
-    expect(resolved.isLocal, isTrue);
-    expect(resolved.qualityId, '30216');
+    cache.hitKey = 'BV1resolve_nocid_q30280';
+    final nocid = await buildApi(client)
+        .resolveStream(noCidMusic, qualityId: '30280');
+    expect(nocid.isLocal, isTrue);
+    expect(nocid.qualityId, '30280');
     expect(client.calls, isEmpty);
 
     cache.hitKey = 'BV1resolve_q30280';

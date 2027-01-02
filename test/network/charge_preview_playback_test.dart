@@ -82,7 +82,7 @@ void main() {
 
     expect(audio.path, isNotEmpty);
     expect(audio.qualityId, '30280');
-    expect(cache.lastKey, 'BV14Spx65EpM_42581296428_q30280');
+    expect(cache.lastKey, 'BV14Spx65EpM_q30280_default');
     expect(client.calls, ['/x/player/playurl'], reason: '已解锁时无需查充电状态');
   });
 

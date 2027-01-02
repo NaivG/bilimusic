@@ -86,8 +86,12 @@ final apiServiceProvider = Provider<ApiService>((ref) {
     // 播放链路：先查离线表（命中则断网也能播），未命中再走临时缓存/联网。
     // 这里**不注入落盘钩子**：播放只借用可回收的临时缓存，只有"下载到离线缓存"
     // 才写永久目录（由 OfflineTracksNotifier.download 显式落盘）。
-    offlineResolver: (music, qualityId) =>
-        offline.resolveLocalForPlayback(music),
+    offlineResolver: (music, qualityId, allowLowerQuality) =>
+        offline.resolveLocalForPlayback(
+          music,
+          requestedQualityId: qualityId,
+          allowLowerQuality: allowLowerQuality,
+        ),
   );
 });
 

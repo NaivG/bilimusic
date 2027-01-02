@@ -456,8 +456,8 @@ void main() {
     }
   });
 
-  test('cacheKey 清洗文件名并带上实际音质', () {
-    final music = Music(
+  test('cacheKey 默认分 P 归一为 _default，非默认分 P 清洗 cid 并带上实际音质', () {
+    final defaultMusic = Music(
       id: 'BV1/../x',
       cid: '12:3',
       title: 'bad',
@@ -466,8 +466,8 @@ void main() {
       coverUrl: '',
       audioUrl: '',
     );
-    final key = AudioStreamManager.cacheKeyFor(
-      music,
+    final defaultKey = AudioStreamManager.cacheKeyFor(
+      defaultMusic,
       const AudioStreamResolution.remote(
         url: 'https://cdn.example.com/a',
         qualityId: '30280',
@@ -475,9 +475,32 @@ void main() {
         size: 1,
       ),
     );
-    expect(key, 'BV1_.._x_12_3_q30280');
-    expect(key, isNot(contains('/')));
-    expect(key, isNot(contains(':')));
+    expect(defaultKey, 'BV1_.._x_q30280_default');
+    expect(defaultKey, isNot(contains('/')));
+    expect(defaultKey, isNot(contains(':')));
+
+    final secondPageMusic = Music(
+      id: 'BV1/../x',
+      cid: '12:3',
+      title: 'bad',
+      artist: const Artist(),
+      album: '',
+      coverUrl: '',
+      audioUrl: '',
+      currentPageIndex: 1,
+    );
+    final secondPageKey = AudioStreamManager.cacheKeyFor(
+      secondPageMusic,
+      const AudioStreamResolution.remote(
+        url: 'https://cdn.example.com/a',
+        qualityId: '30280',
+        cid: '12:3',
+        size: 1,
+      ),
+    );
+    expect(secondPageKey, 'BV1_.._x_12_3_q30280');
+    expect(secondPageKey, isNot(contains('/')));
+    expect(secondPageKey, isNot(contains(':')));
   });
 
   test('非在线流不接受本地路径', () async {

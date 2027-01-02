@@ -237,7 +237,7 @@ class FavSyncManager extends ChangeNotifier {
       playlistId: playlist.id,
       folderMid: collected.mid,
       upperName: firstUpperName,
-      isSeason: false,
+      isSeason: link.kind == CollectionLinkKind.playlist,
       lastImportedAt: DateTime.now(),
       importedCount: collected.songs.length,
       failedCount: collected.failedCount,
@@ -258,6 +258,8 @@ class FavSyncManager extends ChangeNotifier {
     void Function(int processed, int total, int failed)? onProgress,
   }) async {
     int page = 1;
+    int? cursorOid;
+    int? cursorOtype;
     int fetched = 0;
     int failed = 0;
     int declaredTotal = 0;
@@ -269,11 +271,19 @@ class FavSyncManager extends ChangeNotifier {
     final seenPageSignatures = <String>{};
 
     while (true) {
-      final pageResult = await _api.fetchFolderResourcesStrict(
-        link.id,
-        page: page,
-        pageSize: 20,
-      );
+      final pageResult = link.kind == CollectionLinkKind.favorite
+          ? await _api.fetchFolderResourcesStrict(
+              link.id,
+              page: page,
+              pageSize: 20,
+            )
+          : await _api.fetchMedialistResourcesStrict(
+              link.id,
+              type: link.pageType,
+              pageSize: 20,
+              oid: cursorOid,
+              otype: cursorOtype,
+            );
       if (page == 1) {
         title = pageResult.title;
         declaredTotal = pageResult.mediaCount;
@@ -326,6 +336,11 @@ class FavSyncManager extends ChangeNotifier {
       if (page >= 500) {
         debugPrint('[FavSync] 链接 $link.id 页数超过 500，停止翻页');
         break;
+      }
+      if (link.kind == CollectionLinkKind.playlist) {
+        final last = pageResult.resources.last;
+        cursorOid = last.id;
+        cursorOtype = last.type;
       }
       page++;
     }

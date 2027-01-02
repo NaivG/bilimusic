@@ -334,10 +334,25 @@ final class AudioStreamManager {
     unawaited(_maintainCleanup());
   }
 
-  /// 分片目录名 / 任务 key：`bvid_<cid|nocid>_q<actualQuality>`，清洗掉文件名非法字符。
+  /// 分片目录名 / 任务 key：默认分 P 统一为 `bvid_q<actualQuality>_default`，
+  /// 其它分 P 为 `bvid_<cid>_q<actualQuality>`。
   static String cacheKeyFor(Music music, AudioStreamResolution resolution) {
     final cid = resolution.cid.isNotEmpty ? resolution.cid : music.cid;
-    return LocalMediaKeys.cacheKeyFor(music.id, cid, resolution.qualityId);
+    final defaultCid =
+        music.pages.isNotEmpty && music.pages.first.cid.isNotEmpty
+        ? music.pages.first.cid
+        : null;
+    return LocalMediaKeys.cacheKeyFor(
+      music.id,
+      cid,
+      resolution.qualityId,
+      defaultCid: defaultCid,
+      isDefaultPage: LocalMediaKeys.isDefaultPage(
+        cid: cid,
+        defaultCid: defaultCid,
+        currentPageIndex: music.currentPageIndex,
+      ),
+    );
   }
 
   /// 打开（或复用）一个流，并返回给 mpv 的 loopback 地址。

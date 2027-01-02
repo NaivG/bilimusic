@@ -21,13 +21,16 @@ class _FakeApi implements ApiService {
   final Map<int, List<FavResource>> resourcesByFolder = {};
   final Map<int, List<FavResource>> resourcesBySeason = {};
   final Map<int, Map<int, FavResourcePage>> strictPagesByFolder = {};
+  final Map<int, FavResourcePage> medialistPagesByOid = {};
   final Map<String, BiliItem?> detailsByBvid = {};
   final Set<int> strictThrowsOnPage = {};
   final List<int> folderCalls = [];
   final List<int> seasonCalls = [];
+  final List<({int bizId, int type, int? oid, int? otype})> medialistCalls = [];
 
   @override
-  Future<BiliItem?> getBiliItemDetails(String bvid) async => detailsByBvid[bvid];
+  Future<BiliItem?> getBiliItemDetails(String bvid) async =>
+      detailsByBvid[bvid];
 
   @override
   Future<FavResourcePage> fetchFolderResources(
@@ -58,6 +61,18 @@ class _FakeApi implements ApiService {
       return fetchFolderResources(mediaId, page: page, pageSize: pageSize);
     }
     return pages[page] ?? const FavResourcePage.empty();
+  }
+
+  @override
+  Future<FavResourcePage> fetchMedialistResourcesStrict(
+    int bizId, {
+    int type = 3,
+    int pageSize = 20,
+    int? oid,
+    int? otype,
+  }) async {
+    medialistCalls.add((bizId: bizId, type: type, oid: oid, otype: otype));
+    return medialistPagesByOid[oid ?? 0] ?? const FavResourcePage.empty();
   }
 
   @override
@@ -177,11 +192,75 @@ void main() {
     expect(manager.records, hasLength(1));
     expect(manager.records.single.folderMediaId, 1248143569);
     expect(manager.records.single.importedCount, 3);
+    expect(api.medialistCalls, isEmpty);
 
     final songs = await playlistService.loadPlaylistSongs(
       importedPlaylists().single.id,
     );
     expect(songs.map((m) => m.id).toList(), ['BV1', 'BV2', 'BV3']);
+  });
+
+  test('视频列表 / UGC 合集走 medialist 游标接口并完整翻页', () async {
+    const first = FavResource(
+      id: 101,
+      type: 2,
+      title: '第一集',
+      bvid: 'BV1c',
+      duration: 60,
+      upperMid: 1,
+      upperName: 'UP 主',
+    );
+    const second = FavResource(
+      id: 102,
+      type: 2,
+      title: '第二集',
+      bvid: 'BV2c',
+      duration: 60,
+      upperMid: 1,
+      upperName: 'UP 主',
+    );
+    const third = FavResource(
+      id: 103,
+      type: 2,
+      title: '第三集',
+      bvid: 'BV3c',
+      duration: 60,
+      upperMid: 1,
+      upperName: 'UP 主',
+    );
+    api.medialistPagesByOid[0] = const FavResourcePage(
+      resources: [first, second],
+      hasMore: true,
+      title: 'UGC 合集',
+      mediaCount: 3,
+    );
+    api.medialistPagesByOid[102] = const FavResourcePage(
+      resources: [third],
+      hasMore: false,
+      title: 'UGC 合集',
+      mediaCount: 3,
+    );
+
+    final result = await manager.importLinkAsNewPlaylist(
+      'https://m.bilibili.com/playlist/pl8299360?page_type=8',
+    );
+
+    expect(result.successCount, 3);
+    expect(result.failedCount, 0);
+    expect(api.folderCalls, isEmpty);
+    expect(api.medialistCalls, [
+      (bizId: 8299360, type: 8, oid: null, otype: null),
+      (bizId: 8299360, type: 8, oid: 102, otype: 2),
+    ]);
+    expect(importedPlaylists().single.name, 'UGC 合集');
+    expect(manager.records.single.folderMediaId, 8299360);
+    expect(manager.records.single.isSeason, isTrue);
+    expect(manager.records.single.importedCount, 3);
+
+    final songs = await playlistService.loadPlaylistSongs(
+      importedPlaylists().single.id,
+    );
+    expect(songs.map((m) => m.id).toList(), ['BV1c', 'BV2c', 'BV3c']);
   });
 
   test('链接导入中途失败不创建空歌单、不留下半截记录', () async {

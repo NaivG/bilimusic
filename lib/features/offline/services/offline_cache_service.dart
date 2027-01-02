@@ -363,13 +363,15 @@ class OfflineCacheService extends ChangeNotifier {
     return isQualityCodeSufficient(track.qualityId, requestedQualityId);
   }
 
-  /// 播放场景的本地优先查询：只要离线文件完整可播，就返回实际路径与音质，
-  /// 不再以「低于设置请求音质」为由阻断本地播放。
+  /// 播放场景的本地查询：默认只返回音质不低于请求档位的离线文件；
+  /// [allowLowerQuality] 为 true 时（离线/远端解析失败兜底）才允许降级。
   ///
   /// cid 缺失或落盘记录 cid 为空（列表项尚未补详情时下载）按 bvid 兜底命中。
   Future<({String path, String qualityId})?> resolveLocalForPlayback(
-    Music music,
-  ) async {
+    Music music, {
+    String? requestedQualityId,
+    bool allowLowerQuality = false,
+  }) async {
     await initialize();
     final cid = _effectiveCid(music);
     var track = await find(music.id, cid);
@@ -381,6 +383,12 @@ class OfflineCacheService extends ChangeNotifier {
       }
     }
     if (track == null || track.filePath.isEmpty) return null;
+    if (!allowLowerQuality &&
+        requestedQualityId != null &&
+        requestedQualityId.isNotEmpty &&
+        !isQualitySufficient(track, requestedQualityId)) {
+      return null;
+    }
     return (path: track.filePath, qualityId: track.qualityId);
   }
 

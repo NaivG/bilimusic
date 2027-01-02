@@ -4,8 +4,12 @@ import 'package:flutter/foundation.dart' show debugPrint;
 
 /// 本地音频缓存 key 的规范化与解析。
 ///
-/// 统一格式：`<bvid>_<cid|nocid>_q<actualQualityId>`。
-/// 同时兼容旧格式：`<bvid>_q<quality>`（无 cid）与 `<bvid>_<cid>_q<quality>`。
+/// 统一格式：
+///   * 默认分 P（无 cid 或 cid == pages[0].cid）：`<bvid>_q<qualityId>_default`
+///   * 指定分 P：`<bvid>_<cid>_q<qualityId>`
+///
+/// 同时兼容旧格式：`<bvid>_q<quality>`（无 cid）、`<bvid>_nocid_q<quality>`
+/// 与 `<bvid>_<cid>_q<quality>`。
 class LocalMediaKeys {
   const LocalMediaKeys._();
 
@@ -17,14 +21,68 @@ class LocalMediaKeys {
     '30251': 5, // Hi-Res 无损
   };
 
-  static String cacheKeyFor(String bvid, String cid, String qualityId) {
-    final cidPart = cid.isEmpty ? 'nocid' : cid;
-    final raw = '${bvid}_${cidPart}_q$qualityId';
-    final safe = raw.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-    return safe.length <= 120 ? safe : safe.substring(0, 120);
+  /// 判断当前请求是否指向视频的默认分 P（第一 P）。
+  ///
+  /// 无 cid 或分 P 索引为 0 时视为默认分 P；已知完整分 P 列表时还要求
+  /// cid 与首页 cid 一致，避免分 P 索引缺失时把其它分 P 误判成默认分 P。
+  static bool isDefaultPage({
+    required String cid,
+    String? defaultCid,
+    int currentPageIndex = 0,
+  }) {
+    if (cid.isEmpty) return true;
+    if (currentPageIndex != 0) return false;
+    final firstCid = defaultCid ?? '';
+    if (firstCid.isEmpty) return true;
+    return cid == firstCid;
+  }
+
+  static String cacheKeyFor(
+    String bvid,
+    String cid,
+    String qualityId, {
+    String? defaultCid,
+    bool isDefaultPage = false,
+  }) {
+    final safeBvid = _sanitize(bvid);
+    final safeCid = _sanitize(cid);
+    final safeQuality = _sanitize(qualityId);
+    final firstCid = _sanitize(defaultCid ?? '');
+    final defaultKey =
+        isDefaultPage ||
+        safeCid.isEmpty ||
+        (firstCid.isNotEmpty && safeCid == firstCid);
+    if (defaultKey) {
+      final suffix = '_q${safeQuality}_default';
+      final prefix = _clampPrefix(safeBvid, 120 - suffix.length);
+      return '$prefix$suffix';
+    }
+    final suffix = '_${safeCid}_q$safeQuality';
+    final prefix = _clampPrefix(safeBvid, 120 - suffix.length);
+    return '$prefix$suffix';
+  }
+
+  static String _sanitize(String value) =>
+      value.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+
+  static String _clampPrefix(String prefix, int maxLength) {
+    if (maxLength <= 0) return prefix;
+    if (prefix.length <= maxLength) return prefix;
+    return prefix.substring(0, maxLength);
   }
 
   static ParsedLocalKey? parse(String key) {
+    final defaultMatch = RegExp(r'^([A-Za-z0-9]+)_q([A-Za-z0-9]+)_default$')
+        .firstMatch(key);
+    if (defaultMatch != null) {
+      return ParsedLocalKey(
+        bvid: defaultMatch.group(1)!,
+        cid: null,
+        qualityId: defaultMatch.group(2)!,
+        isDefault: true,
+        isLegacy: false,
+      );
+    }
     final match = RegExp(r'^([A-Za-z0-9]+)_([A-Za-z0-9]+)_q([A-Za-z0-9]+)$')
         .firstMatch(key);
     if (match != null) {
@@ -33,6 +91,8 @@ class LocalMediaKeys {
         bvid: match.group(1)!,
         cid: cidPart == 'nocid' ? null : cidPart,
         qualityId: match.group(3)!,
+        isDefault: cidPart == 'nocid',
+        isLegacy: true,
       );
     }
     final legacy = RegExp(r'^([A-Za-z0-9]+)_q([A-Za-z0-9]+)$').firstMatch(key);
@@ -41,6 +101,8 @@ class LocalMediaKeys {
         bvid: legacy.group(1)!,
         cid: null,
         qualityId: legacy.group(2)!,
+        isDefault: true,
+        isLegacy: true,
       );
     }
     return null;
@@ -54,11 +116,15 @@ class ParsedLocalKey {
     required this.bvid,
     required this.cid,
     required this.qualityId,
+    this.isDefault = false,
+    this.isLegacy = false,
   });
 
   final String bvid;
   final String? cid;
   final String qualityId;
+  final bool isDefault;
+  final bool isLegacy;
 }
 
 class LocalMediaHandle {
@@ -102,7 +168,9 @@ class LocalMediaIndex {
     required String bvid,
     String cid = '',
     String? preferredQualityId,
-    bool allowLowerQuality = true,
+    bool allowLowerQuality = false,
+    bool isDefaultPage = false,
+    String? defaultCid,
   }) async {
     final List<({String key, String path, int bytes, DateTime updatedAt})>
     files;
@@ -131,9 +199,13 @@ class LocalMediaIndex {
         continue;
       }
 
-      final tier = _matchTier(requestedCid: cid, cachedCid: parsed.cid);
-      // 已知目标分P时不允许命中同视频其它分P：否则未缓存的新分P会复用
-      // 最早缓存的旧分P音频，表现为整段合集都在重复播放同一P。
+      final tier = _matchTier(
+        requestIsDefault: isDefaultPage || cid.isEmpty,
+        requestedCid: cid,
+        defaultCid: defaultCid,
+        parsed: parsed,
+      );
+      // 默认分 P 与非默认分 P 严格隔离：否则未缓存的新分 P 会复用旧分 P 音频。
       if (tier < 0) continue;
       final candidate = _ScoredCandidate(
         parsed: parsed,
@@ -182,20 +254,34 @@ class LocalMediaIndex {
     }
   }
 
-  static const int _tierExactCid = 3;
-  static const int _tierNoCid = 2;
-  static const int _tierOtherCidWhenRequestedEmpty = 1;
-  static const int _tierOtherCidMismatch = -1;
+  static const int _tierCanonicalDefault = 4;
+  static const int _tierLegacyDefault = 3;
+  static const int _tierLegacyDefaultCid = 2;
+  static const int _tierExactCid = 4;
+  static const int _tierMismatch = -1;
 
-  int _matchTier({required String requestedCid, required String? cachedCid}) {
-    final cached = cachedCid ?? '';
-    if (requestedCid.isNotEmpty) {
-      if (cached == requestedCid) return _tierExactCid;
-      if (cached.isEmpty) return _tierNoCid;
-      return _tierOtherCidMismatch;
+  int _matchTier({
+    required bool requestIsDefault,
+    required String requestedCid,
+    required String? defaultCid,
+    required ParsedLocalKey parsed,
+  }) {
+    if (requestIsDefault) {
+      if (parsed.isDefault) {
+        return parsed.isLegacy ? _tierLegacyDefault : _tierCanonicalDefault;
+      }
+      // 兼容旧版将默认分 P 以 cid 形式写入的 key。
+      final legacyCid = (defaultCid != null && defaultCid.isNotEmpty)
+          ? defaultCid
+          : requestedCid;
+      if (legacyCid.isNotEmpty && parsed.cid == legacyCid) {
+        return _tierLegacyDefaultCid;
+      }
+      return _tierMismatch;
     }
-    if (cached.isEmpty) return _tierNoCid;
-    return _tierOtherCidWhenRequestedEmpty;
+    if (parsed.isDefault) return _tierMismatch;
+    if (parsed.cid == requestedCid) return _tierExactCid;
+    return _tierMismatch;
   }
 }
 
