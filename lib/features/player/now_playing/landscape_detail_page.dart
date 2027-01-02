@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:bilimusic/domain/detail_background_style.dart';
 import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/features/player/now_playing/album_section.dart';
+import 'package:bilimusic/features/player/now_playing/detail_expansion_scope.dart';
 import 'package:bilimusic/features/player/now_playing/long_audio_landscape_column.dart';
 import 'package:bilimusic/features/player/now_playing/now_playing_playlist_panel.dart';
 import 'package:bilimusic/features/lan_sync/lan_sync_providers.dart';
@@ -41,6 +42,9 @@ class LandscapeDetailPage extends ConsumerWidget {
   final bool isLoadingLyrics;
   final Color? dominantColor;
   final IconData playModeIcon;
+
+  /// 专辑封面节点的 key。
+  final GlobalKey? coverKey;
   final VoidCallback onToggleFavorite;
   final VoidCallback onShare;
   final VoidCallback onTogglePlay;
@@ -68,6 +72,7 @@ class LandscapeDetailPage extends ConsumerWidget {
     required this.isLoadingLyrics,
     required this.dominantColor,
     required this.playModeIcon,
+    this.coverKey,
     required this.onToggleFavorite,
     required this.onShare,
     required this.onTogglePlay,
@@ -142,6 +147,7 @@ class LandscapeDetailPage extends ConsumerWidget {
 
   /// 普通歌曲：左栏专辑区（含自己的进度条），右栏歌词。
   Widget _buildAlbumColumn(BuildContext context, WidgetRef ref) {
+    final expansion = DetailExpansionScope.maybeOf(context);
     return AlbumSection(
       coverUrl: music.coverUrl,
       title: music.title,
@@ -151,6 +157,9 @@ class LandscapeDetailPage extends ConsumerWidget {
       dominantColor: dominantColor,
       isFavorite: isFavorite,
       trackId: music.key,
+      coverKey: coverKey,
+      coverOpacity: (expansion?.coverHidden ?? false) ? 0 : 1,
+      animateIn: !(expansion?.active ?? false),
       onFavoritePressed: onToggleFavorite,
       onSharePressed: onShare,
       isPlaying: isPlaying,
@@ -169,6 +178,7 @@ class LandscapeDetailPage extends ConsumerWidget {
   ///
   /// 除了拿掉进度块，其余完全复用 [AlbumSection]。
   Widget _buildLongAudioLeftColumn(BuildContext context, WidgetRef ref) {
+    final expansion = DetailExpansionScope.maybeOf(context);
     return Column(
       children: [
         Expanded(
@@ -181,6 +191,9 @@ class LandscapeDetailPage extends ConsumerWidget {
             dominantColor: dominantColor,
             isFavorite: isFavorite,
             trackId: music.key,
+            coverKey: coverKey,
+            coverOpacity: (expansion?.coverHidden ?? false) ? 0 : 1,
+            animateIn: !(expansion?.active ?? false),
             longAudio: true,
             showSeekBlock: false,
             onFavoritePressed: onToggleFavorite,

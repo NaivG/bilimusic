@@ -52,4 +52,45 @@ void main() {
     expect(tester.getRect(find.byType(NowPlayingCoverArtwork)), to);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('DetailCoverOverlay 可指定入口封面圆角', (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(400, 800);
+    addTearDown(tester.view.reset);
+
+    final controller = AnimationController(vsync: const TestVSync(), value: 0);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [currentMusicProvider.overrideWithValue(null)],
+        child: MaterialApp(
+          theme: ThemeRegistry.defaultTheme.light(),
+          home: Scaffold(
+            body: SizedBox.expand(
+              child: Stack(
+                children: [
+                  DetailCoverOverlay(
+                    progress: controller,
+                    from: const Rect.fromLTWH(20, 720, 48, 48),
+                    to: const Rect.fromLTWH(40, 140, 320, 320),
+                    fromRadius: 10,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      tester
+          .widget<NowPlayingCoverArtwork>(find.byType(NowPlayingCoverArtwork))
+          .borderRadius,
+      10,
+    );
+    expect(tester.takeException(), isNull);
+  });
 }

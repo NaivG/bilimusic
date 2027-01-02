@@ -45,6 +45,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
   /// 方屏布局只有一张封面，key 在详情页生命周期内保持稳定。
   final GlobalKey _squareCoverKey = GlobalKey();
 
+  /// 横屏布局的专辑封面锚点（普通歌曲与长音频共用）。
+  final GlobalKey _landscapeCoverKey = GlobalKey();
+
   // 当前播放列表：竖屏 / 方屏替换内容区，横屏替换右栏歌词区。
   bool _showPlaylist = false;
 
@@ -279,7 +282,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     }
 
     if (LandscapeBreakpoints.isLandscapeMode(context)) {
-      widget.coverAnchor?.currentKey = null;
+      widget.coverAnchor?.currentKey = _landscapeCoverKey;
       return LandscapeDetailPage(
         music: _music,
         duration: _duration,
@@ -291,6 +294,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         isLoadingLyrics: resolved.loading,
         dominantColor: _dominantColor,
         playModeIcon: icon,
+        coverKey: _landscapeCoverKey,
         onToggleFavorite: _toggleFavorite,
         onShare: () => shareMusic(_music),
         onTogglePlay: _togglePlay,

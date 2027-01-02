@@ -969,6 +969,92 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('横屏详情页：外壳展开过渡接管封面并跳过入场延迟', (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(900, 500);
+    addTearDown(tester.view.reset);
+
+    final audio = _StubDualAudioService();
+    addTearDown(audio.dispose);
+    final tracks = _tracks(2);
+    final service = _FakePlaylistService(tracks, 0);
+    final coverKey = GlobalKey();
+    var active = true;
+    var coverHidden = true;
+    late StateSetter setHarnessState;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith(_StubSettingsNotifier.new),
+          dualAudioServiceProvider.overrideWithValue(audio),
+          playlistServiceProvider.overrideWithValue(service),
+          connectedPeersProvider.overrideWithValue(const []),
+        ],
+        child: MaterialApp(
+          theme: ThemeRegistry.defaultTheme.light(),
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              setHarnessState = setState;
+              return DetailExpansionScope(
+                active: active,
+                coverHidden: coverHidden,
+                child: LandscapeDetailPage(
+                  music: tracks.first,
+                  duration: const Duration(minutes: 3),
+                  isPlaying: false,
+                  isFavorite: false,
+                  lyricSources: const [],
+                  selectedLyricId: null,
+                  lyricController: null,
+                  isLoadingLyrics: false,
+                  dominantColor: Colors.blueGrey,
+                  playModeIcon: Icons.repeat_rounded,
+                  coverKey: coverKey,
+                  onToggleFavorite: () {},
+                  onShare: () {},
+                  onTogglePlay: () {},
+                  onPlaylist: () {},
+                  onLoadLyric: (_) {},
+                  onSeek: (_) {},
+                  onTogglePlayMode: () {},
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final cover = find.byType(AppleMusicCover);
+    expect(cover, findsOneWidget);
+    expect(
+      coverKey.currentContext?.findRenderObject(),
+      isNotNull,
+      reason: '外壳需要能通过封面 key 测量横屏详情页目标封面位置',
+    );
+    final hidden = tester.widget<Opacity>(
+      find.ancestor(of: cover, matching: find.byType(Opacity)).first,
+    );
+    expect(hidden.opacity, 0, reason: '外壳形变层接管封面时横屏封面应隐藏');
+    final fade = tester.widget<FadeTransition>(
+      find.ancestor(of: cover, matching: find.byType(FadeTransition)).first,
+    );
+    expect(fade.opacity.value, 1, reason: '展开过渡中跳过自己的延迟入场，由外壳进度统一驱动');
+
+    active = false;
+    coverHidden = false;
+    setHarnessState(() {});
+    await tester.pump();
+
+    final shown = tester.widget<Opacity>(
+      find.ancestor(of: cover, matching: find.byType(Opacity)).first,
+    );
+    expect(shown.opacity, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('切到歌词视图后封面锚点从专辑大封面切到顶部小封面', (tester) async {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(400, 700);

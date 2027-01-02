@@ -11,9 +11,16 @@ import 'package:bilimusic/app/shells/landscape/landscape_title_bar.dart';
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/app/shells/shell_widgets.dart';
 import 'package:bilimusic/features/home/home_content.dart';
+import 'package:bilimusic/features/player/now_playing/detail_cover_overlay.dart';
+import 'package:bilimusic/features/player/now_playing/detail_expansion_frame.dart';
+import 'package:bilimusic/features/player/now_playing/detail_expansion_scope.dart';
+import 'package:bilimusic/features/player/now_playing/detail_page.dart';
 import 'package:bilimusic/features/search/search_providers.dart';
 import 'package:bilimusic/features/search/ui/search_suggest_panel.dart';
 import 'package:bilimusic/features/settings/logic/open_source_libraries.dart';
+import 'package:bilimusic/features/settings/settings_provider.dart';
+import 'package:bilimusic/shared/motion/motion_scope.dart';
+import 'package:bilimusic/shared/motion/motion_tokens.dart';
 import 'package:bilimusic/shared/ui/menu/bm_menu_surface.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_colors.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
@@ -37,7 +44,8 @@ class LandscapeShell extends ConsumerStatefulWidget {
   ConsumerState<LandscapeShell> createState() => _LandscapeShellState();
 }
 
-class _LandscapeShellState extends ConsumerState<LandscapeShell> {
+class _LandscapeShellState extends ConsumerState<LandscapeShell>
+    with TickerProviderStateMixin {
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
   bool _searchFocused = false;
@@ -45,6 +53,31 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
   /// 资料库抽屉 / 播放队列面板的本地开关，两者互斥。
   bool _libraryOpen = false;
   bool _queueOpen = false;
+
+  /// 外壳 root Stack 的坐标系。
+  final GlobalKey _stackKey = GlobalKey();
+  final GlobalKey _miniCoverKey = GlobalKey();
+  final GlobalKey _miniFrameKey = GlobalKey();
+
+  /// 详情页当前激活封面的锚点（横屏左侧专辑大封面）。
+  final DetailCoverAnchor _detailCoverAnchor = DetailCoverAnchor();
+
+  /// 详情页展开进度：0 = 底栏 info 卡片，1 = 详情页完全展开。
+  late final AnimationController _detailController;
+
+  /// 详情页是否由外壳预览挂载。
+  bool _detailPreview = false;
+
+  /// 详情页展开 / 收起过渡是否正在进行。
+  bool _detailTransitioning = false;
+
+  Rect? _miniCoverRect;
+  Rect? _detailCoverRect;
+  Rect? _miniFrameRect;
+  Rect? _detailFrameRect;
+
+  /// 递增序号：新的手势 / 过渡开始后，旧的异步收尾自动作废。
+  int _detailAnimToken = 0;
 
   static const double _searchPanelMaxWidth = 360;
 
@@ -56,10 +89,15 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
     super.initState();
     _searchFocusNode.addListener(_onSearchFocusChanged);
     HardwareKeyboard.instance.addHandler(_keyHandler);
+    _detailController = AnimationController(
+      vsync: this,
+      duration: BmMotion.hero,
+    );
   }
 
   @override
   void dispose() {
+    _detailController.dispose();
     HardwareKeyboard.instance.removeHandler(_keyHandler);
     _searchFocusNode.removeListener(_onSearchFocusChanged);
     _searchFocusNode.dispose();
@@ -76,6 +114,17 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
       _searchFocusNode.unfocus();
       _libraryOpen = false;
       _queueOpen = false;
+    }
+
+    final oldPage = oldWidget.currentPage;
+    final newPage = widget.currentPage;
+    if (oldPage != ShellPage.detail && newPage == ShellPage.detail) {
+      // 外部直接 push 详情。
+      if (_detailController.value < 1 || _detailTransitioning) {
+        _beginDetailOpenFromRoute();
+      }
+    } else if (oldPage == ShellPage.detail && newPage != ShellPage.detail) {
+      _beginDetailClose();
     }
   }
 
@@ -115,13 +164,23 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
     widget.pageManager.push(ShellPage.searchResults, args: {'query': query});
   }
 
-  /// 是否显示 Shell 的导航 chrome（轨 / 标题栏 / 底栏）；详情页全窗显示。
+  /// 详情页是否已完全展开并稳定。
+  bool get _detailSettled {
+    return widget.currentPage == ShellPage.detail &&
+        !_detailTransitioning &&
+        !_detailPreview;
+  }
+
+  /// 是否显示 Shell 的导航 chrome ；详情页全窗显示。
   bool get _showShellChrome {
-    return widget.currentPage != ShellPage.detail;
+    return !_detailSettled;
   }
 
   @override
   Widget build(BuildContext context) {
+    final blurEnabled = ref.watch(
+      settingsProvider.select((settings) => settings.blurEffect),
+    );
     return Scaffold(
       // 透明让最外层的应用背景从标题栏 / 侧边轨 / 内容区连续透出。
       backgroundColor: Colors.transparent,
@@ -130,66 +189,75 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
           final railWidth = LandscapeBreakpoints.railWidth(context);
           final titleBarHeight = LandscapeTitleBar.heightOf(context);
           final playbarHeight = BmTokens.playbarHeight;
+          final showChrome = _showShellChrome;
+          final routeHasDetail = widget.currentPage == ShellPage.detail;
+          final detailFrameActive =
+              _detailTransitioning &&
+              _miniFrameRect != null &&
+              _detailFrameRect != null;
+          final searchSuggestActive =
+              showChrome &&
+              _searchFocused &&
+              !routeHasDetail &&
+              !_detailPreview &&
+              !_detailTransitioning;
 
           return Stack(
+            key: _stackKey,
             fit: StackFit.expand,
             children: [
-              // 轨 + workspace（标题栏 / 内容 / 底栏）。
+              // 轨 + workspace（标题栏 / 内容 / 底栏占位）。
               //
-              // 三块 chrome 的槽位常驻，只切换尺寸与可见性，防止页面区整棵重建
-              Row(
-                children: [
-                  SizedBox(
-                    width: _showShellChrome ? railWidth : 0,
-                    child: _showShellChrome
-                        ? LandscapeRail(
-                            selected: _railSelection,
-                            settingsSelected:
-                                widget.pageManager.currentPage ==
-                                    ShellPage.settings &&
-                                !_libraryOpen,
-                            onSelected: _onRailSelected,
-                            onSettings: () {
-                              _searchFocusNode.unfocus();
-                              widget.pageManager.goToTab(3);
-                            },
-                            onProfile: () {
-                              _searchFocusNode.unfocus();
-                              widget.pageManager.goToTab(2);
-                            },
-                            onSync: _openLanSync,
-                          )
-                        : null,
-                  ),
-                  Expanded(
-                    child: Column(
-                      children: [
-                        SizedBox(
-                          height: _showShellChrome ? titleBarHeight : 0,
-                          child: _showShellChrome ? _buildTitleBar() : null,
-                        ),
-                        Expanded(child: _buildContentStage()),
-                        SizedBox(
-                          height: _showShellChrome ? playbarHeight : 0,
-                          child: _showShellChrome
-                              ? LandscapeBottomControl(
-                                  onExpand: () =>
-                                      widget.pageManager.push(ShellPage.detail),
-                                  onPlayList: _toggleQueue,
-                                )
-                              : null,
-                        ),
-                      ],
+              // 三块 chrome 的槽位常驻，只切换尺寸与可见性。
+              // 底栏本体拆到上层独立叠放，过渡时才能盖在展开中的详情层之上淡出。
+              IgnorePointer(
+                ignoring:
+                    routeHasDetail || _detailPreview || _detailTransitioning,
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: showChrome ? railWidth : 0,
+                      child: showChrome
+                          ? LandscapeRail(
+                              selected: _railSelection,
+                              settingsSelected:
+                                  widget.pageManager.currentPage ==
+                                      ShellPage.settings &&
+                                  !_libraryOpen,
+                              onSelected: _onRailSelected,
+                              onSettings: () {
+                                _searchFocusNode.unfocus();
+                                widget.pageManager.goToTab(3);
+                              },
+                              onProfile: () {
+                                _searchFocusNode.unfocus();
+                                widget.pageManager.goToTab(2);
+                              },
+                              onSync: _openLanSync,
+                            )
+                          : null,
                     ),
-                  ),
-                ],
+                    Expanded(
+                      child: Column(
+                        children: [
+                          SizedBox(
+                            height: showChrome ? titleBarHeight : 0,
+                            child: showChrome ? _buildTitleBar() : null,
+                          ),
+                          Expanded(child: _buildContentStage()),
+                          SizedBox(height: showChrome ? playbarHeight : 0),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
               // 标题栏搜索框驱动的联想面板。槽位常驻，避免聚焦状态改变
               // 下方详情层的下标。
               Positioned.fill(
                 child: IgnorePointer(
-                  ignoring: !(_showShellChrome && _searchFocused),
-                  child: _showShellChrome && _searchFocused
+                  ignoring: !searchSuggestActive,
+                  child: searchSuggestActive
                       ? Stack(
                           children: _buildSearchSuggestLayer(
                             constraints.maxHeight,
@@ -201,9 +269,117 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
                       : const SizedBox.shrink(),
                 ),
               ),
+              // 底栏 info 卡片展开边框：从信息卡片矩形拉伸到详情页全屏。
+              if (detailFrameActive)
+                DetailExpansionFrame(
+                  key: const ValueKey('landscape-detail-frame'),
+                  progress: _detailController,
+                  from: _miniFrameRect!,
+                  to: _detailFrameRect!,
+                  blur: blurEnabled,
+                  fromRadius: BmTokens.r10,
+                ),
               // 详情页独立动画层（全窗，与底层切换完全解耦）
-              buildShellDetailLayer(currentPage: widget.currentPage),
+              _buildDetailLayer(routeHasDetail, detailFrameActive),
+              // 底栏压在详情层之上：过渡时底栏整体淡出，info 卡片作为起点
+              // 由展开边框与形变封面接管。
+              if (showChrome)
+                Positioned(
+                  key: const ValueKey('landscape-bottom-control'),
+                  left: railWidth,
+                  right: 0,
+                  bottom: 0,
+                  height: playbarHeight,
+                  child: AnimatedBuilder(
+                    animation: _detailController,
+                    child: LandscapeBottomControl(
+                      coverKey: _miniCoverKey,
+                      frameKey: _miniFrameKey,
+                      onExpand: _expandDetailFromTap,
+                      onPlayList: _toggleQueue,
+                    ),
+                    builder: (context, child) {
+                      final opacity = (1 - _detailController.value * 2.2).clamp(
+                        0.0,
+                        1.0,
+                      );
+                      final inactive =
+                          opacity < 0.999 ||
+                          routeHasDetail ||
+                          _detailPreview ||
+                          _detailTransitioning;
+                      return ExcludeSemantics(
+                        excluding: inactive,
+                        child: IgnorePointer(
+                          ignoring: inactive,
+                          child: Opacity(opacity: opacity, child: child),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              // cover → cover 形变层：压在详情页、底栏与展开边框之上。
+              if (_detailTransitioning &&
+                  _miniCoverRect != null &&
+                  _detailCoverRect != null)
+                DetailCoverOverlay(
+                  key: const ValueKey('landscape-detail-cover'),
+                  progress: _detailController,
+                  from: _miniCoverRect!,
+                  to: _detailCoverRect!,
+                  fromRadius: BmTokens.r10,
+                ),
             ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildDetailLayer(bool routeHasDetail, bool frameActive) {
+    final shouldMount = routeHasDetail || _detailPreview;
+    if (!shouldMount) {
+      return const SizedBox.shrink(
+        key: ValueKey('landscape-detail-layer-slot'),
+      );
+    }
+    final coverOverlayReady =
+        _miniCoverRect != null && _detailCoverRect != null;
+    final detailPage = DetailExpansionScope(
+      active: _detailTransitioning,
+      coverHidden: _detailTransitioning && coverOverlayReady,
+      child: DetailPage(
+        key: const ValueKey('landscape-detail-page'),
+        coverAnchor: _detailCoverAnchor,
+      ),
+    );
+    final settled = routeHasDetail && !_detailTransitioning && !_detailPreview;
+    return Positioned.fill(
+      key: const ValueKey('landscape-detail-layer-slot'),
+      child: AnimatedBuilder(
+        animation: _detailController,
+        child: detailPage,
+        builder: (context, child) {
+          final progress = _detailController.value.clamp(0.0, 1.0);
+          final rrect = !settled && frameActive
+              ? detailExpansionRRect(
+                  _miniFrameRect!,
+                  _detailFrameRect!,
+                  progress,
+                  fromRadius: BmTokens.r10,
+                )
+              : null;
+          // 裁剪层始终保留同一棵子树结构。
+          return IgnorePointer(
+            ignoring: !settled,
+            child: ClipRRect(
+              clipper: rrect == null
+                  ? null
+                  : DetailExpansionFrameClipper(rrect),
+              borderRadius: BorderRadius.zero,
+              clipBehavior: rrect == null ? Clip.none : Clip.antiAlias,
+              child: Opacity(opacity: settled ? 1.0 : progress, child: child),
+            ),
           );
         },
       ),
@@ -396,6 +572,168 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
       _libraryOpen = false;
       _queueOpen = false;
     });
+  }
+
+  // ---------------------------------------------------------------- 详情展开过渡
+
+  /// 测量底栏 info 卡片 / 详情页封面的矩形（相对外壳 Stack）。
+  bool _measureCoverRects() {
+    final stack = _stackKey.currentContext?.findRenderObject() as RenderBox?;
+    if (stack == null || !stack.hasSize) return false;
+    final origin = stack.localToGlobal(Offset.zero);
+
+    Rect? rectOf(GlobalKey? key) {
+      final box = key?.currentContext?.findRenderObject() as RenderBox?;
+      if (box == null || !box.attached || !box.hasSize) return null;
+      final topLeft = box.localToGlobal(Offset.zero) - origin;
+      return topLeft & box.size;
+    }
+
+    final miniRect = rectOf(_miniCoverKey);
+    final detailRect = rectOf(_detailCoverAnchor.currentKey);
+    final miniFrame = rectOf(_miniFrameKey);
+    final detailFrame = Offset.zero & stack.size;
+    if (miniRect == _miniCoverRect &&
+        detailRect == _detailCoverRect &&
+        miniFrame == _miniFrameRect &&
+        detailFrame == _detailFrameRect) {
+      return false;
+    }
+    _miniCoverRect = miniRect;
+    _detailCoverRect = detailRect;
+    _miniFrameRect = miniFrame;
+    _detailFrameRect = detailFrame;
+    return true;
+  }
+
+  void _scheduleMeasureCoverRects({VoidCallback? onReady}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final changed = _measureCoverRects();
+      if (changed) setState(() {});
+      onReady?.call();
+    });
+  }
+
+  void _resetDetailCoverRects() {
+    _miniCoverRect = null;
+    _detailCoverRect = null;
+    _miniFrameRect = null;
+    _detailFrameRect = null;
+  }
+
+  /// 外部入口 push 详情页时，仍然走 info 卡片 → 详情页展开过渡。
+  void _beginDetailOpenFromRoute() {
+    _detailAnimToken++;
+    _detailController.stop();
+    _detailController.value = 0;
+    _detailPreview = false;
+    _detailTransitioning = true;
+    _resetDetailCoverRects();
+    _scheduleMeasureCoverRects(
+      onReady: () {
+        if (!mounted) return;
+        if (widget.currentPage != ShellPage.detail) return;
+        _settleDetail(true);
+      },
+    );
+  }
+
+  /// 详情页 pop 时反向收起，结束后再卸载详情层。
+  void _beginDetailClose() {
+    _detailAnimToken++;
+    _detailController.stop();
+    _detailPreview = true;
+    _detailTransitioning = true;
+    _resetDetailCoverRects();
+    _scheduleMeasureCoverRects(
+      onReady: () {
+        if (!mounted) return;
+        if (widget.currentPage == ShellPage.detail) return;
+        _settleDetail(false);
+      },
+    );
+  }
+
+  void _expandDetailFromTap() {
+    if (widget.currentPage == ShellPage.detail) return;
+    if (_detailTransitioning) {
+      if (_detailController.status == AnimationStatus.reverse) {
+        _settleDetail(true);
+      }
+      return;
+    }
+    _searchFocusNode.unfocus();
+    _detailAnimToken++;
+    _detailController.stop();
+    _detailController.value = 0;
+    _detailPreview = true;
+    _detailTransitioning = true;
+    _resetDetailCoverRects();
+    setState(() {});
+    _scheduleMeasureCoverRects(
+      onReady: () {
+        if (!mounted) return;
+        if (widget.currentPage == ShellPage.detail) return;
+        _settleDetail(true);
+      },
+    );
+  }
+
+  Future<void> _settleDetail(bool open) async {
+    if (!mounted) return;
+    final token = ++_detailAnimToken;
+    final target = open ? 1.0 : 0.0;
+    final distance = (target - _detailController.value).abs();
+    if (distance < 0.001) {
+      _handleDetailSettled(open, token);
+      return;
+    }
+    final reduceMotion = reduceMotionOf(context);
+    final baseMs = open
+        ? BmMotion.hero.inMilliseconds
+        : BmMotion.xlarge.inMilliseconds;
+    final ms = reduceMotion ? 0 : (baseMs * (0.45 + 0.55 * distance)).round();
+    if (ms <= 0) {
+      _detailController.value = target;
+      _handleDetailSettled(open, token);
+      return;
+    }
+    try {
+      await _detailController
+          .animateTo(
+            target,
+            duration: Duration(milliseconds: ms),
+            curve: open ? BmMotion.detailCurve : BmMotion.exit,
+          )
+          .orCancel;
+    } catch (_) {
+      // 被新的过渡打断：状态由打断者接管。
+      return;
+    }
+    if (!mounted || token != _detailAnimToken) return;
+    _handleDetailSettled(open, token);
+  }
+
+  void _handleDetailSettled(bool open, int token) {
+    if (!mounted || token != _detailAnimToken) return;
+    if (open) {
+      if (widget.currentPage != ShellPage.detail) {
+        widget.pageManager.push(ShellPage.detail);
+      }
+      setState(() {
+        _detailPreview = false;
+        _detailTransitioning = false;
+        _resetDetailCoverRects();
+      });
+    } else {
+      _detailController.value = 0;
+      setState(() {
+        _detailPreview = false;
+        _detailTransitioning = false;
+        _resetDetailCoverRects();
+      });
+    }
   }
 
   /// 面包屑末段：当前页面名。

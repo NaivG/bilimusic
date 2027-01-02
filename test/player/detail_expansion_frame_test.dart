@@ -22,6 +22,18 @@ void main() {
     expect(end.tlRadiusX, 0);
   });
 
+  test('支持从自定义入口圆角展开（横屏底栏 info 卡片为 10）', () {
+    const from = Rect.fromLTWH(24, 812, 300, 64);
+    const to = Rect.fromLTWH(0, 0, 900, 500);
+
+    final start = detailExpansionRRect(from, to, 0, fromRadius: 10);
+    expect(start.outerRect, from);
+    expect(start.tlRadiusX, 10);
+
+    final mid = detailExpansionRRect(from, to, 0.5, fromRadius: 10);
+    expect(mid.tlRadiusX, closeTo(5, 0.001));
+  });
+
   testWidgets('DetailExpansionFrame 随进度展开且不抛异常', (tester) async {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(400, 800);

@@ -7,11 +7,17 @@ import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
 
 /// 展开过渡中，迷你卡片矩形 → 详情页全屏矩形的当前圆角矩形。
 ///
-/// 圆角从迷你播放器的胶囊半径（26）一路收到 0，边框与阴影同步淡出。
-RRect detailExpansionRRect(Rect from, Rect to, double progress) {
+/// 圆角从入口卡片的圆角一路收到 0，边框与阴影同步淡出。
+RRect detailExpansionRRect(
+  Rect from,
+  Rect to,
+  double progress, {
+  double? fromRadius,
+}) {
   final t = progress.clamp(0.0, 1.0);
   final rect = Rect.lerp(from, to, t)!;
-  final radius = lerpDouble(BmTokens.miniPlayerRadius.topLeft.x, 0, t) ?? 0;
+  final startRadius = fromRadius ?? BmTokens.miniPlayerRadius.topLeft.x;
+  final radius = lerpDouble(startRadius, 0, t) ?? 0;
   return RRect.fromRectAndRadius(rect, Radius.circular(radius));
 }
 
@@ -41,6 +47,7 @@ class DetailExpansionFrame extends StatelessWidget {
     required this.from,
     required this.to,
     required this.blur,
+    this.fromRadius,
   });
 
   final Animation<double> progress;
@@ -50,6 +57,9 @@ class DetailExpansionFrame extends StatelessWidget {
   /// 是否跟随设置的模糊开关（与 [MiniPlayerBar] 的底板一致）。
   final bool blur;
 
+  /// 入口卡片的初始圆角；为空时取迷你播放器胶囊半径。
+  final double? fromRadius;
+
   @override
   Widget build(BuildContext context) {
     final colors = context.bmColors;
@@ -57,7 +67,7 @@ class DetailExpansionFrame extends StatelessWidget {
       animation: progress,
       builder: (context, _) {
         final t = progress.value.clamp(0.0, 1.0);
-        final rrect = detailExpansionRRect(from, to, t);
+        final rrect = detailExpansionRRect(from, to, t, fromRadius: fromRadius);
         final borderRadius = BorderRadius.circular(rrect.tlRadiusX);
         final edgeAlpha = (1 - t).clamp(0.0, 1.0);
         // 起点是底板的材质，展开过程中向详情页的深色背景过渡。

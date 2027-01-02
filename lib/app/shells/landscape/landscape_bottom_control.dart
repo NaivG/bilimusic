@@ -36,10 +36,18 @@ class LandscapeBottomControl extends ConsumerWidget {
   final VoidCallback? onExpand;
   final VoidCallback onPlayList;
 
+  /// 左侧歌曲信息卡片里封面节点的 key。
+  final Key? coverKey;
+
+  /// 左侧歌曲信息卡片节点的 key（展开过渡的起点矩形）。
+  final Key? frameKey;
+
   const LandscapeBottomControl({
     super.key,
     this.onExpand,
     required this.onPlayList,
+    this.coverKey,
+    this.frameKey,
   });
 
   @override
@@ -138,51 +146,57 @@ class LandscapeBottomControl extends ConsumerWidget {
     final type = context.bmType;
     final fading = isCrossfading(playerState);
 
-    return BmPressable(
-      onTap: onExpand,
-      borderRadius: BmTokens.r10All,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: BmTokens.s2,
-          vertical: BmTokens.s2,
-        ),
-        child: Row(
-          children: [
-            MusicCover(music: music, size: 48, radius: BmTokens.r10),
-            const SizedBox(width: BmTokens.s3),
-            Flexible(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    music?.title ?? 'Not Playing',
-                    style: type.body,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 2),
-                  if (music != null)
-                    AnimatedSwitcher(
-                      duration: BmMotion.medium,
-                      transitionBuilder: switcherFadeTransition,
-                      child: fading
-                          ? const CrossfadeIndicator()
-                          : Text(
-                              music.artist.displayName,
-                              key: const ValueKey('artist'),
-                              style: type.caption.copyWith(
-                                color: colors.textSecondary,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                    ),
-                ],
+    return KeyedSubtree(
+      key: frameKey,
+      child: BmPressable(
+        onTap: onExpand,
+        borderRadius: BmTokens.r10All,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: BmTokens.s2,
+            vertical: BmTokens.s2,
+          ),
+          child: Row(
+            children: [
+              KeyedSubtree(
+                key: coverKey,
+                child: MusicCover(music: music, size: 48, radius: BmTokens.r10),
               ),
-            ),
-          ],
+              const SizedBox(width: BmTokens.s3),
+              Flexible(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      music?.title ?? 'Not Playing',
+                      style: type.body,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    if (music != null)
+                      AnimatedSwitcher(
+                        duration: BmMotion.medium,
+                        transitionBuilder: switcherFadeTransition,
+                        child: fading
+                            ? const CrossfadeIndicator()
+                            : Text(
+                                music.artist.displayName,
+                                key: const ValueKey('artist'),
+                                style: type.caption.copyWith(
+                                  color: colors.textSecondary,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

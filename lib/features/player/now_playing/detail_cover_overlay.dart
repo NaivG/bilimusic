@@ -18,11 +18,15 @@ class DetailCoverOverlay extends ConsumerWidget {
     required this.progress,
     required this.from,
     required this.to,
+    this.fromRadius,
   });
 
   final Animation<double> progress;
   final Rect from;
   final Rect to;
+
+  /// 入口封面的初始圆角；为空时取入口封面最短边的一半。
+  final double? fromRadius;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -38,8 +42,8 @@ class DetailCoverOverlay extends ConsumerWidget {
       builder: (context, _) {
         final t = progress.value.clamp(0.0, 1.0);
         final rect = Rect.lerp(from, to, t)!;
-        final radius =
-            lerpDouble(from.shortestSide / 2, targetRadius, t) ?? targetRadius;
+        final startRadius = fromRadius ?? from.shortestSide / 2;
+        final radius = lerpDouble(startRadius, targetRadius, t) ?? targetRadius;
         return Positioned.fromRect(
           rect: rect,
           child: IgnorePointer(
