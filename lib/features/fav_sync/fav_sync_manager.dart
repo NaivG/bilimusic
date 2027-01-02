@@ -230,13 +230,12 @@ class FavSyncManager extends ChangeNotifier {
       await _playlistService.addSongsToPlaylist(playlist.id, collected.songs);
     }
 
-    final firstUpperName = collected.upperName;
     final record = FavImportRecord(
       folderMediaId: link.id,
       folderTitle: title,
       playlistId: playlist.id,
       folderMid: collected.mid,
-      upperName: firstUpperName,
+      upperName: collected.upperName,
       isSeason: link.kind == CollectionLinkKind.playlist,
       lastImportedAt: DateTime.now(),
       importedCount: collected.songs.length,
@@ -253,7 +252,7 @@ class FavSyncManager extends ChangeNotifier {
     );
   }
 
-  Future<_CollectedCollection> _collectLinkResources(
+  Future<_CollectedLink> _collectLinkResources(
     CollectionLink link, {
     void Function(int processed, int total, int failed)? onProgress,
   }) async {
@@ -345,7 +344,7 @@ class FavSyncManager extends ChangeNotifier {
       page++;
     }
 
-    return _CollectedCollection(
+    return (
       title: title,
       mid: mediaId,
       upperName: upperName,
@@ -609,38 +608,17 @@ class FavSyncManager extends ChangeNotifier {
     try {
       final item = await _api.getBiliItemDetails(resource.bvid);
       if (item == null || item.pages.isEmpty) return [base];
-      if (item.pages.length == 1) {
-        final page = item.pages.first;
-        return [
-          Music(
-            id: base.id,
-            cid: page.cid.isNotEmpty ? page.cid : base.cid,
-            title: base.title,
-            artist: base.artist,
-            album: base.album,
-            coverUrl: base.coverUrl,
-            duration: page.duration ?? base.duration,
-            audioUrl: base.audioUrl,
-            description: page.description.isNotEmpty
-                ? page.description
-                : base.description,
-            currentPageIndex: page.currentPageIndex,
-          ),
-        ];
-      }
+      final singlePage = item.pages.length == 1;
       return [
         for (final page in item.pages)
-          Music(
-            id: base.id,
-            cid: page.cid,
-            title: page.title.isNotEmpty
+          base.copyWith(
+            cid: page.cid.isNotEmpty ? page.cid : base.cid,
+            title: singlePage
+                ? base.title
+                : page.title.isNotEmpty
                 ? page.title
                 : '${base.title} - P${page.currentPageIndex + 1}',
-            artist: base.artist,
-            album: base.album,
-            coverUrl: base.coverUrl,
-            duration: page.duration,
-            audioUrl: base.audioUrl,
+            duration: page.duration ?? base.duration,
             description: page.description.isNotEmpty
                 ? page.description
                 : base.description,
@@ -717,21 +695,13 @@ class FavSyncManager extends ChangeNotifier {
   }
 }
 
-class _CollectedCollection {
-  final String title;
-  final int mid;
-  final String upperName;
-  final List<Music> songs;
-  final int failedCount;
-
-  const _CollectedCollection({
-    required this.title,
-    required this.mid,
-    required this.upperName,
-    required this.songs,
-    required this.failedCount,
-  });
-}
+typedef _CollectedLink = ({
+  String title,
+  int mid,
+  String upperName,
+  List<Music> songs,
+  int failedCount,
+});
 
 /// 导入结果
 class ImportResult {

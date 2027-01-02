@@ -22,8 +22,6 @@ class CollectionLink {
     required this.uri,
     this.pageType = 3,
   });
-
-  String get idText => '$id';
 }
 
 /// 链接解析失败（非 B 站链接、不支持的页面、缺少 id 等）。
