@@ -362,6 +362,9 @@ void main() {
 
     final queueButton = find.byIcon(Icons.queue_music);
     expect(queueButton, findsOneWidget);
+    // 横屏矮视口下左栏可滚动，先把队列键滚进视口再点。
+    await tester.ensureVisible(queueButton);
+    await tester.pumpAndSettle();
     await tester.tap(queueButton);
     await tester.pumpAndSettle();
 

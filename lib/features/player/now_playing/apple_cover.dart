@@ -88,19 +88,17 @@ class _AppleMusicCoverState extends State<AppleMusicCover>
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(borderRadius),
             boxShadow: [
-              // 内层彩色阴影
+              // 内层彩色阴影：收紧范围，只贴住封面边缘
               BoxShadow(
-                color: dominantColor.withValues(alpha: 0.45),
-                blurRadius: 50,
-                spreadRadius: 8,
-                offset: const Offset(0, 25),
+                color: dominantColor.withValues(alpha: 0.32),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
               ),
               // 外层深色阴影
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.35),
-                blurRadius: 40,
-                spreadRadius: 12,
-                offset: const Offset(0, 30),
+                color: Colors.black.withValues(alpha: 0.28),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
               ),
             ],
           ),

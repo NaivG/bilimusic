@@ -651,16 +651,14 @@ class _CoverArtwork extends StatelessWidget {
             ? null
             : [
                 BoxShadow(
-                  color: shadowColor.withValues(alpha: 0.45 * strength),
-                  blurRadius: 50 * strength,
-                  spreadRadius: 8 * strength,
-                  offset: Offset(0, 25 * strength),
+                  color: shadowColor.withValues(alpha: 0.32 * strength),
+                  blurRadius: 12 * strength,
+                  offset: Offset(0, 4 * strength),
                 ),
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.35 * strength),
-                  blurRadius: 40 * strength,
-                  spreadRadius: 12 * strength,
-                  offset: Offset(0, 30 * strength),
+                  color: Colors.black.withValues(alpha: 0.28 * strength),
+                  blurRadius: 10 * strength,
+                  offset: Offset(0, 3 * strength),
                 ),
               ],
       ),

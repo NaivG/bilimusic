@@ -25,12 +25,13 @@ import 'package:bilimusic/shared/utils/animations.dart';
 /// 切歌时，封面与歌曲信息行淡入 + 上滑，其余控件保持不动。
 ///
 /// 尺寸与间距完全由实际分配到的宽高决定（[LayoutBuilder]，不读屏幕断点）：
-/// - 宽度 → 水平留白、封面、字号、按钮尺寸，并保证控制行不溢出；
-/// - 高度 → 封面的高度预算，以及纵向节奏：
+/// - 宽度 → 共享内容列宽：封面与信息行 / 进度块 / 控制行 / 音量行同宽对齐；
+///   超宽视口封顶居中，高度不足时整个列宽一起收窄（不单独压封面）；
+/// - 高度 → 纵向节奏：
 ///   内容放得下时，富余高度落在封面与信息行之间；底部留白按同一视口下
 ///   普通歌曲版式的间距锚定（见 [_AlbumMetrics.bottomSpacer]），
 ///   长音频与歌曲的音量行 / 底部三键条才会停在同一高度；
-///   放不下时（如横屏窄面板）整体可滚动。
+///   收窄到下限仍放不下时（如横屏矮窗口）整体可滚动。
 class AlbumSection extends ConsumerStatefulWidget {
   final String coverUrl;
   final String title;
@@ -187,10 +188,11 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
           showSeekBlock: widget.showSeekBlock,
         );
 
-        // 富余高度 ≥ 24（估算余量）才走填充模式，避免临界抖动。
+        // 富余高度 ≥ 估算余量才走填充模式，避免临界抖动。
         final fill =
             constraints.maxHeight.isFinite &&
-            constraints.maxHeight - metrics.estimatedContentHeight >= 24;
+            constraints.maxHeight - metrics.estimatedContentHeight >=
+                _AlbumMetrics.minFillMargin;
 
         if (!fill) {
           // 高度不受限（外层是滚动容器）或内容放不下 → 滚动模式，间距取基础值。
@@ -330,7 +332,6 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
     final isMuted = volume == 0;
 
     return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         BmPressable(
@@ -339,7 +340,7 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
           overlayColor: Colors.white.withValues(alpha: BmAlpha.pressed),
           onTap: () => commands.toggleMute(),
           child: Padding(
-            padding: const EdgeInsets.all(6),
+            padding: const EdgeInsets.all(4),
             child: Icon(
               isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
               size: 20,
@@ -347,24 +348,25 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
             ),
           ),
         ),
-        const SizedBox(width: 8),
-        SizedBox(
-          width: m.volumeSliderWidth,
-          height: 20,
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 4,
-              trackShape: const FullWidthTrackShape(),
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 0),
-              overlayColor: Colors.transparent,
-              activeTrackColor: Colors.white,
-              inactiveTrackColor: Colors.white.withValues(alpha: 0.25),
-            ),
-            child: Slider(
-              value: volume.clamp(0.0, 1.0),
-              min: 0,
-              max: 1,
-              onChanged: commands.setVolume,
+        const SizedBox(width: 6),
+        Expanded(
+          child: SizedBox(
+            height: 20,
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 4,
+                trackShape: const FullWidthTrackShape(),
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 0),
+                overlayColor: Colors.transparent,
+                activeTrackColor: Colors.white,
+                inactiveTrackColor: Colors.white.withValues(alpha: 0.25),
+              ),
+              child: Slider(
+                value: volume.clamp(0.0, 1.0),
+                min: 0,
+                max: 1,
+                onChanged: commands.setVolume,
+              ),
             ),
           ),
         ),
@@ -378,28 +380,38 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
       children: [
         Expanded(child: _buildSongInfo(m)),
         const SizedBox(width: 12),
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CircleIconButton(
-              icon: widget.isFavorite ? Icons.favorite : Icons.favorite_border,
-              iconColor: widget.isFavorite
-                  ? (Colors.red[400] ?? Colors.red)
-                  : Colors.white,
-              size: m.actionSize,
-              iconSize: m.actionSize * 0.5,
-              onTap: widget.onFavoritePressed,
-            ),
-            const SizedBox(height: 10),
-            CircleIconButton(
-              icon: Icons.share_outlined,
-              iconColor: Colors.white,
-              size: m.actionSize,
-              iconSize: m.actionSize * 0.5,
-              onTap: widget.onSharePressed,
-            ),
-          ],
+        CircleIconButton(
+          icon: widget.isFavorite ? Icons.favorite : Icons.favorite_border,
+          iconColor: widget.isFavorite
+              ? (Colors.red[400] ?? Colors.red)
+              : Colors.white,
+          size: m.actionSize,
+          iconSize: m.actionSize * 0.5,
+          onTap: widget.onFavoritePressed,
         ),
+        // 移除不常用的分享按钮
+        // Column(
+        //   mainAxisSize: MainAxisSize.min,
+        //   children: [
+        //     CircleIconButton(
+        //       icon: widget.isFavorite ? Icons.favorite : Icons.favorite_border,
+        //       iconColor: widget.isFavorite
+        //           ? (Colors.red[400] ?? Colors.red)
+        //           : Colors.white,
+        //       size: m.actionSize,
+        //       iconSize: m.actionSize * 0.5,
+        //       onTap: widget.onFavoritePressed,
+        //     ),
+        //     const SizedBox(height: 4),
+        //     CircleIconButton(
+        //       icon: Icons.share_outlined,
+        //       iconColor: Colors.white,
+        //       size: m.actionSize,
+        //       iconSize: m.actionSize * 0.5,
+        //       onTap: widget.onSharePressed,
+        //     ),
+        //   ],
+        // ),
       ],
     );
   }
@@ -422,24 +434,14 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
           textAlign: TextAlign.left,
         ),
         const SizedBox(height: 4),
+        // 与 Apple Music 一致：主界面只展示标题与艺人。
         Text(
           widget.artist,
           style: TextStyle(
             color: Colors.white.withValues(alpha: 0.7),
             fontSize: m.artistFontSize,
             fontWeight: FontWeight.w400,
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.left,
-        ),
-        const SizedBox(height: 2),
-        Text(
-          widget.album,
-          style: TextStyle(
-            color: Colors.white.withValues(alpha: 0.45),
-            fontSize: m.albumFontSize,
-            fontWeight: FontWeight.w400,
+            height: 1.35,
           ),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
@@ -508,12 +510,20 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
 
 /// 由实际分配到的宽高解析出的布局度量。
 class _AlbumMetrics {
+  /// 内容宽上限：超宽竖屏 / 平板不让封面无限放大，整体居中成列。
+  static const double maxContentWidth = 520.0;
+
+  /// 填充模式的最小富余高度；低于它时宁可略收窄内容列也不留拥挤的滚动页。
+  static const double minFillMargin = 24.0;
+
+  static const double _verticalPadding = 12.0;
+  static const double _volumeRowHeight = 28.0;
+
   final double horizontalPadding;
   final double verticalPadding;
   final double coverSize;
   final double titleFontSize;
   final double artistFontSize;
-  final double albumFontSize;
   final double actionSize;
   final double mainButtonSize;
   final double sideButtonSize;
@@ -526,7 +536,6 @@ class _AlbumMetrics {
   final double gapSeekControls;
   final double gapControlsVolume;
   final double gapVolumeLyrics;
-  final double volumeSliderWidth;
   final double estimatedContentHeight;
 
   /// 填充模式下、音量行下方的定高留白（不含 [gapVolumeLyrics] 与内边距）。
@@ -538,7 +547,6 @@ class _AlbumMetrics {
     required this.coverSize,
     required this.titleFontSize,
     required this.artistFontSize,
-    required this.albumFontSize,
     required this.actionSize,
     required this.mainButtonSize,
     required this.sideButtonSize,
@@ -551,31 +559,48 @@ class _AlbumMetrics {
     required this.gapSeekControls,
     required this.gapControlsVolume,
     required this.gapVolumeLyrics,
-    required this.volumeSliderWidth,
     required this.estimatedContentHeight,
     required this.bottomSpacer,
   });
 
-  factory _AlbumMetrics.resolve({
-    required double maxWidth,
-    required double maxHeight,
-    required double textScale,
-    bool longAudio = false,
-    bool showSeekBlock = true,
-  }) {
-    final width = maxWidth.isFinite ? maxWidth : 360.0;
-    final horizontalPadding = AlbumSection.horizontalPaddingFor(width);
-    final contentWidth = width - horizontalPadding * 2;
-
-    // 收藏/分享圆钮只依赖宽度
-    final actionSize = (contentWidth * 0.14).clamp(40.0, 52.0);
-    final actionColumnHeight = actionSize * 2 + 10;
-
-    // 封面宽度预算：AM 的大封面约屏宽 78%（旧版按内容宽的 80%，实际约 71%）。
-    final widthCover = math.min(
-      contentWidth,
-      (width * 0.78).clamp(200.0, 420.0),
+  _AlbumMetrics _withBottomSpacer(double value) {
+    return _AlbumMetrics(
+      horizontalPadding: horizontalPadding,
+      verticalPadding: verticalPadding,
+      coverSize: coverSize,
+      titleFontSize: titleFontSize,
+      artistFontSize: artistFontSize,
+      actionSize: actionSize,
+      mainButtonSize: mainButtonSize,
+      sideButtonSize: sideButtonSize,
+      mainIconSize: mainIconSize,
+      sideIconSize: sideIconSize,
+      gapMain: gapMain,
+      gapSide: gapSide,
+      gapCoverInfo: gapCoverInfo,
+      gapInfoSeek: gapInfoSeek,
+      gapSeekControls: gapSeekControls,
+      gapControlsVolume: gapControlsVolume,
+      gapVolumeLyrics: gapVolumeLyrics,
+      estimatedContentHeight: estimatedContentHeight,
+      bottomSpacer: value,
     );
+  }
+
+  /// 给定内容列宽时的全部度量；[bottomSpacer] 先留 0，由 [resolve] 收尾计算。
+  static _AlbumMetrics _measure({
+    required double contentWidth,
+    required double horizontalPadding,
+    required double textScale,
+    required bool longAudio,
+    required bool showSeekBlock,
+  }) {
+    // 只有收藏按钮，占一行高度
+    final actionSize = (contentWidth * 0.14).clamp(40.0, 52.0);
+
+    // 封面宽高都取内容宽：与信息行、进度区块等后续组件左右边缘落在同一条
+    // 垂直线上。
+    final coverSize = contentWidth;
 
     // 进度区块：轨道命中区 + 间距 + 读数行（读数行按音质徽标胶囊高度估）。
     final readoutRowHeight = 15.0 * textScale + 8;
@@ -585,74 +610,40 @@ class _AlbumMetrics {
         readoutRowHeight;
 
     // 长音频：四行时间轴比旧进度块高出约 58，再给续听 chip 预留一行。
-    // 封面按同一套公式自动让位。
     final longAudioBlockHeight = 104.0 * textScale;
     final resumeReserve = longAudio ? LongAudioResumeChip.height + 10.0 : 0.0;
-    // 进度块被宿主移到右栏时（showSeekBlock=false）不能再占左栏高度，
-    // 否则长音频的封面会被一块根本不存在的四行时间轴压小。
+    // 进度块被宿主移到右栏时（showSeekBlock=false）不能再占左栏高度。
     final seekBlockHeight = !showSeekBlock
         ? 0.0
         : longAudio
         ? longAudioBlockHeight
         : progressBlockHeight;
 
-    const volumeRowHeight = 32.0; // 音量行（20 高滑块 + 上下留白）
-    const verticalPadding = 12.0;
-    const estimateMargin = 24.0;
-
-    // 封面高度预算：内容高 ≈ 固定件 + gap 系数 × cover + 主按钮
-    //（0.40 间距 + 0.28 主按钮），目标让内容约占可用高度的 96%，
-    // 剩余交给封面与信息行之间的弹性间距。字号按封顶值估，偏保守。
-    final infoRowAtCap = math.max(
-      2 * 22.0 * 1.25 + 4 + 15.0 * 1.4 + 2 + 13.5 * 1.4, // 字号封顶时的文本列
-      actionColumnHeight,
-    );
-    final fixedHeight =
-        verticalPadding * 2 +
-        seekBlockHeight +
-        resumeReserve +
-        volumeRowHeight +
-        estimateMargin +
-        infoRowAtCap * textScale;
-    const coverHeightFactor = 1.68;
-    final heightCover = maxHeight.isFinite
-        ? ((maxHeight * 0.96 - fixedHeight) / coverHeightFactor).clamp(
-            160.0,
-            420.0,
-          )
-        : double.infinity;
-    final coverSize = math.min(widthCover, heightCover);
-
     // 字号跟随封面（原横屏策略，封顶到原竖屏字号）
     final titleFontSize = (coverSize * 0.11).clamp(16.0, 22.0);
     final artistFontSize = (coverSize * 0.07).clamp(12.0, 15.0);
 
     // 控制行总宽 ≈ 5.06 × 主按钮（4 副按钮×0.65 + 主按钮 + 4 间距），
-    // 多留 0.4% 余量，保证圆钮与间距不会被裁掉。
+    // 多留 0.4% 余量，保证圆钮与间距不会被裁掉；主按钮封顶 64 更紧凑。
     final mainButtonSize = math.max(
       36.0,
-      math.min(coverSize * 0.28, math.min(contentWidth / 5.08, 76.0)),
+      math.min(coverSize * 0.28, math.min(contentWidth / 5.08, 64.0)),
     );
     final sideButtonSize = mainButtonSize * 0.65;
 
-    // 间距按封面等比收缩：旧版合计 0.65 × cover，AM 的节奏更紧（约 0.40）。
-    final gapCoverInfo = (coverSize * 0.06).clamp(12.0, 20.0);
-    final gapInfoSeek = (coverSize * 0.07).clamp(16.0, 24.0);
-    final gapSeekControls = (coverSize * 0.10).clamp(16.0, 28.0);
-    final gapControlsVolume = (coverSize * 0.09).clamp(14.0, 26.0);
-    final gapVolumeLyrics = (coverSize * 0.06).clamp(10.0, 18.0);
+    // 信息区合并为「标题 + 单行元信息」、操作圆钮横排，让整页在常见手机高度内完整放下。
+    final gapCoverInfo = (coverSize * 0.04).clamp(10.0, 16.0);
+    final gapInfoSeek = (coverSize * 0.045).clamp(14.0, 20.0);
+    final gapSeekControls = (coverSize * 0.06).clamp(14.0, 22.0);
+    final gapControlsVolume = (coverSize * 0.05).clamp(12.0, 18.0);
+    final gapVolumeLyrics = (coverSize * 0.025).clamp(6.0, 10.0);
 
-    // 信息行实测高度（字号/缩放就位后），供「填充 vs 滚动」判定
+    // 信息行高度：标题最多两行 + 4 + 单行元信息；右侧横排圆钮不会更高。
     final infoTextHeight =
-        (2 * titleFontSize * 1.25 +
-            4 +
-            artistFontSize * 1.4 +
-            2 +
-            artistFontSize * 0.9 * 1.4) *
-        textScale;
-    final infoRowHeight = math.max(infoTextHeight, actionColumnHeight);
+        (2 * titleFontSize * 1.25 + 4 + artistFontSize * 1.35) * textScale;
+    final infoRowHeight = math.max(infoTextHeight, actionSize);
     final estimatedContentHeight =
-        verticalPadding * 2 +
+        _verticalPadding * 2 +
         coverSize +
         gapCoverInfo +
         gapInfoSeek +
@@ -663,13 +654,89 @@ class _AlbumMetrics {
         seekBlockHeight +
         resumeReserve +
         mainButtonSize +
-        volumeRowHeight;
+        _volumeRowHeight;
+
+    return _AlbumMetrics(
+      horizontalPadding: horizontalPadding,
+      verticalPadding: _verticalPadding,
+      coverSize: coverSize,
+      titleFontSize: titleFontSize,
+      artistFontSize: artistFontSize,
+      actionSize: actionSize,
+      mainButtonSize: mainButtonSize,
+      sideButtonSize: sideButtonSize,
+      mainIconSize: mainButtonSize * 0.8,
+      sideIconSize: sideButtonSize * 0.85,
+      gapMain: mainButtonSize * 0.35,
+      gapSide: mainButtonSize * 0.38,
+      gapCoverInfo: gapCoverInfo,
+      gapInfoSeek: gapInfoSeek,
+      gapSeekControls: gapSeekControls,
+      gapControlsVolume: gapControlsVolume,
+      gapVolumeLyrics: gapVolumeLyrics,
+      estimatedContentHeight: estimatedContentHeight,
+      bottomSpacer: 0,
+    );
+  }
+
+  factory _AlbumMetrics.resolve({
+    required double maxWidth,
+    required double maxHeight,
+    required double textScale,
+    bool longAudio = false,
+    bool showSeekBlock = true,
+  }) {
+    final width = maxWidth.isFinite ? maxWidth : 360.0;
+    final basePadding = AlbumSection.horizontalPaddingFor(width);
+    final availableWidth = math.max(0.0, width - basePadding * 2);
+    final baseContentWidth = math.min(availableWidth, maxContentWidth);
+
+    _AlbumMetrics measureAt(double contentWidth) {
+      return _measure(
+        contentWidth: contentWidth,
+        horizontalPadding: (width - contentWidth) / 2,
+        textScale: textScale,
+        longAudio: longAudio,
+        showSeekBlock: showSeekBlock,
+      );
+    }
+
+    var metrics = measureAt(baseContentWidth);
+
+    // 高度不足时先尝试整体收窄内容列（封面与后续组件一起等宽收窄）
+    // 能放下就避免滚动；收窄到可读下限仍放不下则保持
+    // 基准宽度进入滚动模式。
+    if (maxHeight.isFinite && baseContentWidth > 0) {
+      final heightBudget = maxHeight - minFillMargin;
+      if (metrics.estimatedContentHeight > heightBudget) {
+        final minContentWidth = math.min(
+          baseContentWidth,
+          math.max(200.0, baseContentWidth * 0.78),
+        );
+        final floorMetrics = measureAt(minContentWidth);
+        if (floorMetrics.estimatedContentHeight <= heightBudget) {
+          var lo = minContentWidth;
+          var hi = baseContentWidth;
+          for (var i = 0; i < 14; i++) {
+            final mid = (lo + hi) / 2;
+            if (measureAt(mid).estimatedContentHeight <= heightBudget) {
+              lo = mid;
+            } else {
+              hi = mid;
+            }
+          }
+          metrics = measureAt(lo);
+        }
+      }
+    }
 
     // 底部留白：填充模式下音量行与内容区底边之间的额外间距。
     //
     // 长音频统一按「同一视口下普通歌曲版式」的音量行位置锚定，
     // 把多出来的高度全部还给封面与信息行之间的 Spacer。
-    final spare = maxHeight.isFinite ? maxHeight - estimatedContentHeight : 0.0;
+    final spare = maxHeight.isFinite
+        ? maxHeight - metrics.estimatedContentHeight
+        : 0.0;
     double bottomSpacer;
     if (longAudio) {
       final reference = _AlbumMetrics.resolve(
@@ -683,39 +750,21 @@ class _AlbumMetrics {
           reference.verticalPadding +
           reference.gapVolumeLyrics +
           reference.bottomSpacer +
-          volumeRowHeight / 2;
-      final selfGap = verticalPadding + gapVolumeLyrics + volumeRowHeight / 2;
-      bottomSpacer = referenceGap - selfGap;
+          _volumeRowHeight / 2;
+      final selfGap =
+          metrics.verticalPadding +
+          metrics.gapVolumeLyrics +
+          _volumeRowHeight / 2;
       // 估算内容高偏保守，用 spare 兜底，保证上方 Spacer 不会被挤成负值。
-      bottomSpacer = bottomSpacer.clamp(0.0, spare > 0 ? spare : 0.0);
+      bottomSpacer = (referenceGap - selfGap).clamp(
+        0.0,
+        spare > 0 ? spare : 0.0,
+      );
     } else {
-      bottomSpacer = spare >= estimateMargin
-          ? math.min(spare / 2, coverSize * 0.5)
+      bottomSpacer = spare >= minFillMargin
+          ? math.min(spare / 2, metrics.coverSize * 0.5)
           : 0.0;
     }
-
-    return _AlbumMetrics(
-      horizontalPadding: horizontalPadding,
-      verticalPadding: verticalPadding,
-      coverSize: coverSize,
-      titleFontSize: titleFontSize,
-      artistFontSize: artistFontSize,
-      albumFontSize: artistFontSize * 0.9,
-      actionSize: actionSize,
-      mainButtonSize: mainButtonSize,
-      sideButtonSize: sideButtonSize,
-      mainIconSize: mainButtonSize * 0.8,
-      sideIconSize: sideButtonSize * 0.85,
-      gapMain: mainButtonSize * 0.35,
-      gapSide: mainButtonSize * 0.38,
-      gapCoverInfo: gapCoverInfo,
-      gapInfoSeek: gapInfoSeek,
-      gapSeekControls: gapSeekControls,
-      gapControlsVolume: gapControlsVolume,
-      gapVolumeLyrics: gapVolumeLyrics,
-      volumeSliderWidth: (contentWidth - 48).clamp(100.0, 160.0),
-      estimatedContentHeight: estimatedContentHeight,
-      bottomSpacer: bottomSpacer,
-    );
+    return metrics._withBottomSpacer(bottomSpacer);
   }
 }

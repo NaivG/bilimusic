@@ -129,7 +129,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('长音频：进度块换成时间轴，封面让位后不溢出', (tester) async {
+    testWidgets('长音频：进度块换成时间轴，滚动模式不溢出', (tester) async {
       const longDuration = Duration(hours: 2, minutes: 4, seconds: 13);
       final harness = await _pumpSection(
         tester,
@@ -150,9 +150,10 @@ void main() {
       expect(harness.commands.seeks, isEmpty);
     });
 
-    testWidgets('长音频：封面让位给时间轴（比同尺寸歌曲封面小）', (tester) async {
+    testWidgets('长音频：封面保持内容宽，与后续组件对齐', (tester) async {
       final songCover = await _pumpSection(tester, size: const Size(390, 844));
       final songSize = tester.getSize(find.byType(AppleMusicCover));
+      final songBlock = tester.getRect(find.byType(AlbumProgressBar));
 
       final longCover = await _pumpSection(
         tester,
@@ -160,20 +161,39 @@ void main() {
         duration: const Duration(hours: 2),
         trackId: 'BV1LONG',
       );
-      final longSize = tester.getSize(find.byType(AppleMusicCover));
+      final longCoverRect = tester.getRect(find.byType(AppleMusicCover));
+      final longSize = longCoverRect.size;
+      final longBlock = tester.getRect(find.byType(LongAudioTimeline));
 
       expect(
         longSize.width,
-        lessThan(songSize.width),
-        reason: '时间轴比旧进度块高，封面必须让出这部分高度',
+        closeTo(songSize.width, 0.5),
+        reason: '长音频封面不再因高度让位而缩窄',
       );
+      expect(
+        longSize.height,
+        closeTo(longSize.width, 0.5),
+        reason: '封面必须保持正方形',
+      );
+      expect(
+        longSize.width,
+        closeTo(longBlock.width, 0.5),
+        reason: '封面应与时间轴同宽',
+      );
+      expect(
+        longCoverRect.left,
+        closeTo(longBlock.left, 0.5),
+        reason: '封面左边缘应与后续组件对齐',
+      );
+      expect(songSize.width, closeTo(songBlock.width, 0.5));
       expect(songCover.commands.seeks, isEmpty);
       expect(longCover.commands.seeks, isEmpty);
       expect(tester.takeException(), isNull);
     });
 
     testWidgets('长音频：音量行与歌曲停在同一高度，底部不多留空', (tester) async {
-      for (final size in <Size>[const Size(360, 679), const Size(412, 803)]) {
+      // 取足够高的视口让两套版式都走填充模式，验证底部留白锚定。
+      for (final size in <Size>[const Size(390, 1200), const Size(412, 1200)]) {
         await _pumpSection(tester, size: size);
         final songVolume = tester
             .getCenter(find.byIcon(Icons.volume_up_rounded))
@@ -204,20 +224,63 @@ void main() {
       }
     });
 
-    testWidgets('横屏左栏：进度块移到右栏后不再占左栏高度', (tester) async {
+    testWidgets('常见竖屏可视高度：整页收进视口，不出现滚动', (tester) async {
+      for (final size in <Size>[
+        const Size(360, 690),
+        const Size(360, 632),
+        const Size(412, 772),
+        const Size(375, 585),
+      ]) {
+        await _pumpSection(tester, size: size);
+        expect(
+          find.byType(SingleChildScrollView),
+          findsNothing,
+          reason: '$size 下应通过紧凑间距 / 收窄列宽完整放下',
+        );
+        final cover = tester.getRect(find.byType(AppleMusicCover));
+        final block = tester.getRect(find.byType(AlbumProgressBar));
+        expect(cover.width, closeTo(cover.height, 0.5));
+        expect(cover.left, closeTo(block.left, 0.5));
+        expect(cover.right, closeTo(block.right, 0.5));
+        expect(
+          tester.getCenter(find.byIcon(Icons.volume_up_rounded)).dy,
+          lessThan(size.height),
+          reason: '音量行也必须在视口内',
+        );
+        expect(tester.takeException(), isNull);
+      }
+    });
+
+    testWidgets('主界面只展示标题与艺人，不展示专辑名', (tester) async {
+      await _pumpSection(tester, size: const Size(390, 844));
+
+      expect(find.text('夜航星 · Single'), findsNothing);
+      expect(find.text('不才'), findsOneWidget);
+      expect(find.text('夜航中的城市灯火与你温柔而漫长的告白'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('横屏左栏：高度不足时整列收窄，隐去进度块后恢复内容宽', (tester) async {
       const size = Size(507, 838);
       const longDuration = Duration(hours: 2, minutes: 4, seconds: 13);
+      final expectedWidth =
+          size.width - 2 * AlbumSection.horizontalPaddingFor(size.width);
 
-      // 长音频 + 左栏自画时间轴：封面为四行时间轴让位。
+      // 长音频 + 左栏自画时间轴：高度吃紧，整列一起收窄并对齐时间轴。
       await _pumpSection(
         tester,
         size: size,
         duration: longDuration,
         trackId: 'BV1LONG',
       );
-      final withBlockCover = tester.getSize(find.byType(AppleMusicCover)).width;
+      final withBlockRect = tester.getRect(find.byType(AppleMusicCover));
+      final timelineRect = tester.getRect(find.byType(LongAudioTimeline));
+      expect(withBlockRect.width, closeTo(timelineRect.width, 0.5));
+      expect(withBlockRect.left, closeTo(timelineRect.left, 0.5));
+      expect(withBlockRect.width, lessThan(expectedWidth - 1));
+      expect(find.byType(SingleChildScrollView), findsNothing);
 
-      // 横屏右栏接管时间轴后，左栏不能再为它留高度。
+      // 横屏右栏接管时间轴后，左栏高度宽裕，恢复完整内容宽。
       await _pumpSection(
         tester,
         size: size,
@@ -230,27 +293,21 @@ void main() {
           .width;
       expect(find.byType(AlbumProgressBar), findsNothing);
       expect(find.byType(LongAudioTimeline), findsNothing);
+      expect(withoutBlockCover, closeTo(expectedWidth, 0.5));
 
-      // 对照普通歌曲（同一可用宽高、自带进度块）的封面量度。
+      // 对照普通歌曲（同一可用宽高、自带进度块）：同样恢复完整内容宽并与进度块对齐。
       await _pumpSection(tester, size: size);
-      final songCover = tester.getSize(find.byType(AppleMusicCover)).width;
-
-      expect(
-        withoutBlockCover,
-        greaterThan(withBlockCover + 40),
-        reason: '隐藏的时间轴不应再压缩封面',
-      );
-      expect(
-        withoutBlockCover,
-        closeTo(songCover, songCover * 0.1),
-        reason: '横屏左栏应基本复用普通歌曲的封面尺寸',
-      );
+      final songRect = tester.getRect(find.byType(AppleMusicCover));
+      final songBlock = tester.getRect(find.byType(AlbumProgressBar));
+      expect(songRect.width, closeTo(expectedWidth, 0.5));
+      expect(songRect.width, closeTo(songBlock.width, 0.5));
+      expect(songRect.left, closeTo(songBlock.left, 0.5));
       expect(tester.takeException(), isNull);
     });
 
     testWidgets('滚动模式：纵向拖动轨道不 seek，滚动容器接管后预览取消', (tester) async {
-      // 用 360 高：滚动余量足够验证「手势被滚动容器消费」，同时进度块已在视口内。
-      final harness = await _pumpSection(tester, size: const Size(320, 360));
+      // 用 500 高：内容仍超出视口走滚动模式，同时进度块已在视口内。
+      final harness = await _pumpSection(tester, size: const Size(320, 500));
       expect(find.byType(SingleChildScrollView), findsOneWidget);
 
       final scrollable = tester.state<ScrollableState>(
@@ -258,7 +315,7 @@ void main() {
       );
       final offsetBefore = scrollable.position.pixels;
       final track = _trackRect(tester);
-      expect(track.bottom, lessThan(360), reason: '进度块应在视口内，手势才打得到轨道');
+      expect(track.bottom, lessThan(500), reason: '进度块应在视口内，手势才打得到轨道');
       final gesture = await tester.startGesture(track.center);
       // 超过 kPressTimeout：onTapDown 先给出点按预览。
       await tester.pump(const Duration(milliseconds: 150));
