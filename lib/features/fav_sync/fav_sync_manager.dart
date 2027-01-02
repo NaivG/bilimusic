@@ -8,6 +8,7 @@ import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/domain/playlist.dart';
 import 'package:bilimusic/domain/bili_fav_folder.dart';
 import 'package:bilimusic/domain/bili_fav_resource.dart';
+import 'package:bilimusic/features/fav_sync/collection_link_parser.dart';
 import 'package:bilimusic/features/fav_sync/models/fav_import_record.dart';
 import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
@@ -195,6 +196,164 @@ class FavSyncManager extends ChangeNotifier {
 
   // ==================== 导入逻辑 ====================
 
+  // ==================== 链接导入 ====================
+
+  /// 解析收藏夹 / 视频列表链接，支持分享文案与 b23 短链。
+  Future<CollectionLink> resolveLink(String input) {
+    return parseCollectionLink(input, resolveShortLink: _api.resolveShortLink);
+  }
+
+  /// 从收藏夹 / 视频列表链接全量导入为新的本地歌单。
+  ///
+  /// 先严格拉完所有分页并过滤，再创建歌单并一次性写入；中途失败不会留下空歌单。
+  Future<ImportResult> importLinkAsNewPlaylist(
+    String input, {
+    void Function(int processed, int total, int failed)? onProgress,
+  }) async {
+    final link = await resolveLink(input);
+    final collected = await _collectLinkResources(link, onProgress: onProgress);
+
+    final title = collected.title.isNotEmpty
+        ? collected.title
+        : link.kind == CollectionLinkKind.playlist
+        ? '视频列表 ${link.id}'
+        : '收藏夹 ${link.id}';
+    final playlist = await _playlistService.createPlaylist(
+      name: title,
+      source: PlaylistSource.imported,
+      description: link.kind == CollectionLinkKind.playlist
+          ? '从 Bilibili 视频列表导入 · ${link.uri}'
+          : '从 Bilibili 收藏夹导入 · ${link.uri}',
+    );
+
+    if (collected.songs.isNotEmpty) {
+      await _playlistService.addSongsToPlaylist(playlist.id, collected.songs);
+    }
+
+    final firstUpperName = collected.upperName;
+    final record = FavImportRecord(
+      folderMediaId: link.id,
+      folderTitle: title,
+      playlistId: playlist.id,
+      folderMid: collected.mid,
+      upperName: firstUpperName,
+      isSeason: link.kind == CollectionLinkKind.playlist,
+      lastImportedAt: DateTime.now(),
+      importedCount: collected.songs.length,
+      failedCount: collected.failedCount,
+      status: ImportStatus.synced,
+    );
+    _putRecord(record);
+    await _persistRecords();
+    notifyListeners();
+
+    return ImportResult(
+      successCount: collected.songs.length,
+      failedCount: collected.failedCount,
+    );
+  }
+
+  Future<_CollectedCollection> _collectLinkResources(
+    CollectionLink link, {
+    void Function(int processed, int total, int failed)? onProgress,
+  }) async {
+    int page = 1;
+    int? cursorOid;
+    int? cursorOtype;
+    int fetched = 0;
+    int failed = 0;
+    int declaredTotal = 0;
+    int mediaId = 0;
+    String title = '';
+    String upperName = '';
+    final songs = <Music>[];
+    final seen = <String>{};
+    final seenPageSignatures = <String>{};
+
+    while (true) {
+      final pageResult = link.kind == CollectionLinkKind.favorite
+          ? await _api.fetchFolderResourcesStrict(
+              link.id,
+              page: page,
+              pageSize: 20,
+            )
+          : await _api.fetchMedialistResourcesStrict(
+              link.id,
+              type: link.pageType,
+              pageSize: 20,
+              oid: cursorOid,
+              otype: cursorOtype,
+            );
+      if (page == 1) {
+        title = pageResult.title;
+        declaredTotal = pageResult.mediaCount;
+      }
+
+      for (final resource in pageResult.resources) {
+        fetched++;
+        if (resource.upperMid != 0) mediaId = resource.upperMid;
+        if (upperName.isEmpty && resource.upperName.isNotEmpty) {
+          upperName = resource.upperName;
+        }
+        if (!resource.isPlayable || !seen.add(resource.bvid)) {
+          failed++;
+          continue;
+        }
+        final folder = BiliFavFolder(
+          mediaId: link.id,
+          fid: 0,
+          mid: resource.upperMid,
+          title: title.isNotEmpty ? title : 'B 站导入',
+          upperName: resource.upperName,
+          folderType: BiliFavFolderType.collected,
+          type: BiliFavFolder.typeFolder,
+        );
+        songs.addAll(
+          await _resourceToMusics(
+            resource,
+            title.isNotEmpty ? title : 'B 站导入',
+            folder,
+          ),
+        );
+      }
+
+      onProgress?.call(
+        fetched,
+        declaredTotal > 0 ? declaredTotal : fetched,
+        failed,
+      );
+
+      if (pageResult.resources.isEmpty || !pageResult.hasMore) break;
+
+      // 防御异常接口重复返回同一页造成死循环。
+      final signature = pageResult.resources
+          .map((r) => '${r.id}:${r.bvid}')
+          .join('|');
+      if (!seenPageSignatures.add(signature)) {
+        debugPrint('[FavSync] 链接 $link.id 第 ${page + 1} 页与历史页重复，停止翻页');
+        break;
+      }
+      if (page >= 500) {
+        debugPrint('[FavSync] 链接 $link.id 页数超过 500，停止翻页');
+        break;
+      }
+      if (link.kind == CollectionLinkKind.playlist) {
+        final last = pageResult.resources.last;
+        cursorOid = last.id;
+        cursorOtype = last.type;
+      }
+      page++;
+    }
+
+    return _CollectedCollection(
+      title: title,
+      mid: mediaId,
+      upperName: upperName,
+      songs: songs,
+      failedCount: failed,
+    );
+  }
+
   /// 将收藏夹导入为新的本地歌单
   ///
   /// [folder] - Bilibili 收藏夹
@@ -379,6 +538,7 @@ class FavSyncManager extends ChangeNotifier {
     int page = 1;
     int successCount = 0;
     int failedCount = 0;
+    int processedResources = 0;
     int totalEstimated = 0;
     final collected = <Music>[];
 
@@ -402,17 +562,23 @@ class FavSyncManager extends ChangeNotifier {
             : folder.mediaCount;
       }
 
-      // 转换资源为 Music 对象
+      // 转换资源为 Music 对象；多P视频按分P展开为多条曲目
       for (final resource in resourcePage.resources) {
+        processedResources++;
         if (resource.isPlayable) {
-          collected.add(_resourceToMusic(resource, playlistName, folder));
-          successCount++;
+          final musics = await _resourceToMusics(
+            resource,
+            playlistName,
+            folder,
+          );
+          collected.addAll(musics);
+          successCount += musics.length;
         } else {
           failedCount++;
         }
       }
 
-      onProgress?.call(successCount + failedCount, totalEstimated, failedCount);
+      onProgress?.call(processedResources, totalEstimated, failedCount);
 
       // 空页却声称还有下一页时立即停下，避免接口异常导致死循环。
       if (resourcePage.resources.isEmpty || !resourcePage.hasMore) break;
@@ -427,7 +593,67 @@ class FavSyncManager extends ChangeNotifier {
     return ImportResult(successCount: successCount, failedCount: failedCount);
   }
 
-  /// 将 FavResource 转换为 Music
+  /// 将 FavResource 转换为 Music 列表。
+  ///
+  /// 多P视频（收藏夹条目的 `page > 1`）会拉取 view 详情，按分P拆成多条
+  /// 带独立 `cid` / 标题 / 时长的曲目，保证歌单按顺序播放全部分P；详情获取
+  /// 失败时降级为原单条记录，避免整次同步失败。
+  Future<List<Music>> _resourceToMusics(
+    FavResource resource,
+    String albumName,
+    BiliFavFolder folder,
+  ) async {
+    final base = _resourceToMusic(resource, albumName, folder);
+    if (!resource.isMultiPart) return [base];
+
+    try {
+      final item = await _api.getBiliItemDetails(resource.bvid);
+      if (item == null || item.pages.isEmpty) return [base];
+      if (item.pages.length == 1) {
+        final page = item.pages.first;
+        return [
+          Music(
+            id: base.id,
+            cid: page.cid.isNotEmpty ? page.cid : base.cid,
+            title: base.title,
+            artist: base.artist,
+            album: base.album,
+            coverUrl: base.coverUrl,
+            duration: page.duration ?? base.duration,
+            audioUrl: base.audioUrl,
+            description: page.description.isNotEmpty
+                ? page.description
+                : base.description,
+            currentPageIndex: page.currentPageIndex,
+          ),
+        ];
+      }
+      return [
+        for (final page in item.pages)
+          Music(
+            id: base.id,
+            cid: page.cid,
+            title: page.title.isNotEmpty
+                ? page.title
+                : '${base.title} - P${page.currentPageIndex + 1}',
+            artist: base.artist,
+            album: base.album,
+            coverUrl: base.coverUrl,
+            duration: page.duration,
+            audioUrl: base.audioUrl,
+            description: page.description.isNotEmpty
+                ? page.description
+                : base.description,
+            currentPageIndex: page.currentPageIndex,
+          ),
+      ];
+    } catch (e) {
+      debugPrint('[FavSync] 多P详情获取失败 ${resource.bvid}: $e');
+      return [base];
+    }
+  }
+
+  /// 将 FavResource 转换为单条 Music
   Music _resourceToMusic(
     FavResource resource,
     String albumName,
@@ -489,6 +715,22 @@ class FavSyncManager extends ChangeNotifier {
     _persistRecords();
     notifyListeners();
   }
+}
+
+class _CollectedCollection {
+  final String title;
+  final int mid;
+  final String upperName;
+  final List<Music> songs;
+  final int failedCount;
+
+  const _CollectedCollection({
+    required this.title,
+    required this.mid,
+    required this.upperName,
+    required this.songs,
+    required this.failedCount,
+  });
 }
 
 /// 导入结果

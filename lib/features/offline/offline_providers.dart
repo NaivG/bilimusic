@@ -142,6 +142,13 @@ class OfflineTracksNotifier extends AsyncNotifier<List<OfflineTrack>> {
       return null;
     }
 
+    // 播放语义下 resolveStream 会优先返回任意音质的本地文件；显式下载
+    // 若目标音质更高，则改用网络流重新解析，避免把低音质本地文件当成升级结果。
+    if (resolution.isLocal &&
+        !svc.isQualityCodeSufficient(resolution.qualityId, qualityId)) {
+      resolution = await api.resolveRemoteStream(music, qualityId: qualityId);
+    }
+
     if (resolution.isLocal) {
       if (resolution.qualityId == kPreviewQualityId) {
         throw StateError('该视频为充电专属，当前账号只能获取试看片段，无法下载完整音频');

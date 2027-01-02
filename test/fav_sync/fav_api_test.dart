@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 
 import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
+import 'package:bilimusic/core/network/bili_exception.dart';
 import 'package:bilimusic/core/network/cookie_jar.dart';
 import 'package:bilimusic/domain/bili_fav_folder.dart';
 
@@ -123,6 +124,136 @@ void main() {
     expect(requests.map((u) => u.queryParameters['pn']).toList(), ['1', '2']);
     expect(requests.first.queryParameters['platform'], 'web');
     expect(requests.first.queryParameters['up_mid'], '293793435');
+  });
+
+  test('严格分页遇到业务错误会抛出，宽松接口保持返回空页', () async {
+    final client = BiliClient(
+      cookieJar: CookieJar(),
+      httpClient: MockClient((request) async {
+        return http.Response.bytes(
+          utf8.encode(jsonEncode(_ok(null, code: -404))),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+
+    final api = _api(client);
+    final lenient = await api.fetchFolderResources(1248143569);
+    expect(lenient.resources, isEmpty);
+    await expectLater(
+      api.fetchFolderResourcesStrict(1248143569),
+      throwsA(isA<BiliException>()),
+    );
+  });
+
+  test('fetchMedialistResourcesStrict 调视频列表接口并按游标翻页', () async {
+    final requests = <Uri>[];
+    final client = BiliClient(
+      cookieJar: CookieJar(),
+      httpClient: MockClient((request) async {
+        requests.add(request.url);
+        final hasCursor = request.url.queryParameters.containsKey('oid');
+        final data = hasCursor
+            ? {
+                'title': 'UGC 合集',
+                'cover': 'https://i0.hdslb.com/cover.jpg',
+                'total_count': 2,
+                'has_more': false,
+                'media_list': [
+                  {
+                    'id': 102,
+                    'type': 2,
+                    'title': '第二集',
+                    'bvid': 'BV1two',
+                    'cover': 'https://i0.hdslb.com/2.jpg',
+                    'duration': 90,
+                    'page': 2,
+                    'upper': {'mid': 7, 'name': 'UP 主', 'face': ''},
+                  },
+                ],
+              }
+            : {
+                'title': 'UGC 合集',
+                'cover': 'https://i0.hdslb.com/cover.jpg',
+                'total_count': 2,
+                'has_more': true,
+                'media_list': [
+                  {
+                    'id': 101,
+                    'type': 2,
+                    'title': '第一集',
+                    'bvid': 'BV1one',
+                    'cover': 'https://i0.hdslb.com/1.jpg',
+                    'duration': 60,
+                    'page': 1,
+                    'upper': {'mid': 7, 'name': 'UP 主', 'face': ''},
+                  },
+                ],
+              };
+        return http.Response.bytes(
+          utf8.encode(jsonEncode(_ok(data))),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+
+    final api = _api(client);
+    final first = await api.fetchMedialistResourcesStrict(
+      1248143569,
+      type: 8,
+      pageSize: 20,
+    );
+
+    expect(first.title, 'UGC 合集');
+    expect(first.mediaCount, 2);
+    expect(first.hasMore, isTrue);
+    expect(first.resources, hasLength(1));
+    expect(first.resources.single.bvid, 'BV1one');
+    expect(first.resources.single.title, '第一集');
+    expect(first.resources.single.id, 101);
+    expect(first.resources.single.page, 1);
+
+    final second = await api.fetchMedialistResourcesStrict(
+      1248143569,
+      type: 8,
+      pageSize: 20,
+      oid: 101,
+      otype: 2,
+    );
+
+    expect(second.hasMore, isFalse);
+    expect(second.resources.single.bvid, 'BV1two');
+    expect(requests, hasLength(2));
+    final firstUrl = requests.first;
+    expect(firstUrl.path, '/x/v2/medialist/resource/list');
+    expect(firstUrl.queryParameters['type'], '8');
+    expect(firstUrl.queryParameters['biz_id'], '1248143569');
+    expect(firstUrl.queryParameters['ps'], '20');
+    expect(firstUrl.queryParameters.containsKey('oid'), isFalse);
+    final secondUrl = requests.last;
+    expect(secondUrl.queryParameters['oid'], '101');
+    expect(secondUrl.queryParameters['otype'], '2');
+    expect(secondUrl.queryParameters['desc'], 'true');
+  });
+
+  test('fetchMedialistResourcesStrict 缺 media_list 时严格报错', () async {
+    final client = BiliClient(
+      cookieJar: CookieJar(),
+      httpClient: MockClient((request) async {
+        return http.Response.bytes(
+          utf8.encode(jsonEncode(_ok({'title': 'bad'}))),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+
+    await expectLater(
+      _api(client).fetchMedialistResourcesStrict(1),
+      throwsA(isA<BiliException>()),
+    );
   });
 
   test('fetchSeasonResources 调合集接口并映射分页与条目', () async {

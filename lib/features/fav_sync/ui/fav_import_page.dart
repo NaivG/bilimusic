@@ -19,6 +19,7 @@ class FavImportPage extends ConsumerStatefulWidget {
 
 class _FavImportPageState extends ConsumerState<FavImportPage> {
   late final FavSyncManager _syncManager = ref.read(favSyncManagerProvider);
+  final TextEditingController _linkController = TextEditingController();
 
   List<BiliFavFolder> _createdFolders = [];
   List<BiliFavFolder> _collectedFolders = [];
@@ -35,8 +36,44 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
 
   @override
   void dispose() {
+    _linkController.dispose();
     _syncManager.removeListener(_onSyncChanged);
     super.dispose();
+  }
+
+  Future<void> _importFromLink() async {
+    final input = _linkController.text.trim();
+    if (input.isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请粘贴收藏夹或视频列表链接')));
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final result = await showBmDialog<ImportResult>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => ImportProgressDialog(
+        folderName: '链接导入',
+        importTask: (onProgress) async {
+          return _syncManager.importLinkAsNewPlaylist(
+            input,
+            onProgress: onProgress,
+          );
+        },
+      ),
+    );
+    if (!mounted) return;
+    if (result != null) {
+      _linkController.clear();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '导入完成：成功 ${result.successCount} 首'
+            '${result.failedCount > 0 ? '，跳过 ${result.failedCount} 条' : ''}',
+          ),
+        ),
+      );
+    }
   }
 
   void _onSyncChanged() {
@@ -235,6 +272,31 @@ class _FavImportPageState extends ConsumerState<FavImportPage> {
       ),
       body: Column(
         children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _linkController,
+                    textInputAction: TextInputAction.go,
+                    onSubmitted: (_) => _importFromLink(),
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      hintText: '粘贴收藏夹 /list/ml… 或视频列表 /playlist/pl… 链接',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: _importFromLink,
+                  icon: const Icon(Icons.link, size: 18),
+                  label: const Text('导入链接'),
+                ),
+              ],
+            ),
+          ),
           // 批量操作栏
           if (_createdFolders.isNotEmpty || _collectedFolders.isNotEmpty)
             _buildActionBar(),

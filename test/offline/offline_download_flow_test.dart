@@ -103,8 +103,12 @@ void main() {
       client: _FakeBiliClient(),
       musicCache: musicCache,
       // 与 app_providers.dart 的接线保持一致：只有离线查表，没有落盘钩子。
-      offlineResolver: (music, qualityId) =>
-          service.resolveLocal(music, qualityId: qualityId),
+      offlineResolver: (music, qualityId, allowLowerQuality) =>
+          service.resolveLocalForPlayback(
+            music,
+            requestedQualityId: qualityId,
+            allowLowerQuality: allowLowerQuality,
+          ),
     );
 
     container = ProviderContainer(

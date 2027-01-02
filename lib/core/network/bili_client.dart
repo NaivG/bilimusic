@@ -266,6 +266,39 @@ class BiliClient {
     }
   }
 
+  /// 解析短链重定向目标（b23.tv 等），复用统一 UA / Cookie 配置，不跟随跳转。
+  Future<String> resolveRedirect(String url, {Duration? timeout}) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null) {
+      throw BiliNetworkException(null, '无效的短链地址：$url');
+    }
+    try {
+      final request = http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers.addAll(_headers(uri, 'GET', null));
+      final response = await _httpClient
+          .send(request)
+          .timeout(timeout ?? this.timeout);
+      final location = response.headers['location'];
+      await response.stream.drain<void>();
+      if (location == null || location.isEmpty) {
+        throw BiliNetworkException(response.statusCode, '短链未返回目标地址：$url');
+      }
+      return uri.resolve(location).toString();
+    } on BiliException {
+      rethrow;
+    } on TimeoutException catch (e) {
+      throw BiliNetworkException(
+        null,
+        '短链解析超时：$url',
+        cause: e,
+        isTimeout: true,
+      );
+    } catch (e) {
+      throw BiliNetworkException(null, '短链解析失败：$e', cause: e);
+    }
+  }
+
   /// 关闭底层连接池（自己传了 [http.Client] 的话不关，由调用方管理）。
   void close() {
     if (_ownsHttpClient) _httpClient.close();

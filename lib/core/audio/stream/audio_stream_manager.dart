@@ -23,6 +23,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'package:bilimusic/core/audio/stream/audio_stream_cache.dart';
+import 'package:bilimusic/core/media/local_media_index.dart';
 import 'package:bilimusic/core/audio/stream/audio_stream_resolution.dart';
 import 'package:bilimusic/core/audio/stream/audio_stream_task.dart';
 import 'package:bilimusic/core/audio/stream/chunk_store.dart';
@@ -333,13 +334,25 @@ final class AudioStreamManager {
     unawaited(_maintainCleanup());
   }
 
-  /// 分片目录名 / 任务 key：`bvid_cid_q<quality>`，清洗掉文件名非法字符。
+  /// 分片目录名 / 任务 key：默认分 P 统一为 `bvid_q<actualQuality>_default`，
+  /// 其它分 P 为 `bvid_<cid>_q<actualQuality>`。
   static String cacheKeyFor(Music music, AudioStreamResolution resolution) {
     final cid = resolution.cid.isNotEmpty ? resolution.cid : music.cid;
-    final raw =
-        '${music.id}_${cid.isEmpty ? 'nocid' : cid}_q${resolution.qualityId}';
-    final safe = raw.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-    return safe.length <= 120 ? safe : safe.substring(0, 120);
+    final defaultCid =
+        music.pages.isNotEmpty && music.pages.first.cid.isNotEmpty
+        ? music.pages.first.cid
+        : null;
+    return LocalMediaKeys.cacheKeyFor(
+      music.id,
+      cid,
+      resolution.qualityId,
+      defaultCid: defaultCid,
+      isDefaultPage: LocalMediaKeys.isDefaultPage(
+        cid: cid,
+        defaultCid: defaultCid,
+        currentPageIndex: music.currentPageIndex,
+      ),
+    );
   }
 
   /// 打开（或复用）一个流，并返回给 mpv 的 loopback 地址。

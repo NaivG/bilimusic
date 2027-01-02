@@ -346,16 +346,53 @@ class OfflineCacheService extends ChangeNotifier {
     return false;
   }
 
-  /// 该音质能否直接用已有文件：文件音质 >= 请求音质即够用；
-  /// 请求档位比文件高时返回 false，由调用方决定是否重下（不静默降级）。
-  bool isQualitySufficient(OfflineTrack track, String requestedQualityId) {
-    final have = _qualityRank[track.qualityId] ?? 0;
+  /// 已有音质代码能否满足请求音质：文件音质 >= 请求音质即够用。
+  bool isQualityCodeSufficient(
+    String haveQualityId,
+    String requestedQualityId,
+  ) {
+    final have = _qualityRank[haveQualityId] ?? 0;
     final want = _qualityRank[requestedQualityId] ?? 0;
     if (want == 0) return true; // 未知档位不做判断，直接用
     return have >= want;
   }
 
-  /// 解析可离线播放的本地路径：
+  /// 该音质能否直接用已有文件：文件音质 >= 请求音质即够用；
+  /// 请求档位比文件高时返回 false，由调用方决定是否重下（不静默降级）。
+  bool isQualitySufficient(OfflineTrack track, String requestedQualityId) {
+    return isQualityCodeSufficient(track.qualityId, requestedQualityId);
+  }
+
+  /// 播放场景的本地查询：默认只返回音质不低于请求档位的离线文件；
+  /// [allowLowerQuality] 为 true 时（离线/远端解析失败兜底）才允许降级。
+  ///
+  /// cid 缺失或落盘记录 cid 为空（列表项尚未补详情时下载）按 bvid 兜底命中。
+  Future<({String path, String qualityId})?> resolveLocalForPlayback(
+    Music music, {
+    String? requestedQualityId,
+    bool allowLowerQuality = false,
+  }) async {
+    await initialize();
+    final cid = _effectiveCid(music);
+    var track = await find(music.id, cid);
+    if (track == null) {
+      final fallback = await findFirstByBvid(music.id);
+      if (fallback != null &&
+          (cid.isEmpty || fallback.cid.isEmpty || fallback.cid == cid)) {
+        track = fallback;
+      }
+    }
+    if (track == null || track.filePath.isEmpty) return null;
+    if (!allowLowerQuality &&
+        requestedQualityId != null &&
+        requestedQualityId.isNotEmpty &&
+        !isQualitySufficient(track, requestedQualityId)) {
+      return null;
+    }
+    return (path: track.filePath, qualityId: track.qualityId);
+  }
+
+  /// 解析可离线播放的本地路径（音质敏感，给下载/升级流程用）：
   /// 命中且音质够用 → 返回文件路径与实际音质；否则返回 null（调用方回退网络）。
   Future<({String path, String qualityId})?> resolveLocal(
     Music music, {

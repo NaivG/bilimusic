@@ -99,6 +99,11 @@ void main() {
     test('未知档位不做判断，直接用已有文件', () {
       expect(service.isQualitySufficient(_track('30216'), '99999'), isTrue);
     });
+
+    test('公开音质代码比较可供显式下载升级判断使用', () {
+      expect(service.isQualityCodeSufficient('30232', '30232'), isTrue);
+      expect(service.isQualityCodeSufficient('30232', '30280'), isFalse);
+    });
   });
 }
 

@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart' show debugPrint;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
+import 'package:bilimusic/core/media/local_media_index.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
 import 'package:bilimusic/core/network/bili_exception.dart';
 import 'package:bilimusic/core/network/network_config.dart';
@@ -26,6 +27,7 @@ import 'package:bilimusic/core/network/av_bv.dart';
 typedef OfflineResolver = Future<({String path, String qualityId})?> Function(
   Music music,
   String qualityId,
+  bool allowLowerQuality,
 );
 
 /// B 站 API 服务。所有 HTTP 请求统一走 [BiliClient]。
@@ -34,15 +36,34 @@ class ApiService {
     BiliClient? client,
     CacheManager? musicCache,
     OfflineResolver? offlineResolver,
+    LocalMediaIndex? localMediaIndex,
   }) : _client = client ?? BiliClient(),
        _musicCache = musicCache ?? musicCacheManager,
-       _offlineResolver = offlineResolver;
+       _offlineResolver = offlineResolver,
+       _localMediaIndex =
+           localMediaIndex ??
+           ((musicCache ?? musicCacheManager) is SizeBoundedCacheManager
+               ? LocalMediaIndex(
+                   listEntries:
+                       ((musicCache ?? musicCacheManager)
+                               as SizeBoundedCacheManager)
+                           .listCachedFiles,
+                   removeStale: (key) async {
+                     try {
+                       await (musicCache ?? musicCacheManager).removeFile(key);
+                     } on Object {
+                       // 失效 key 清理失败不影响播放。
+                     }
+                   },
+                 )
+               : null);
   final BiliClient _client;
 
   /// 音频临时缓存。抽成字段便于测试注入，行为与全局 `musicCacheManager` 一致。
   final CacheManager _musicCache;
 
   final OfflineResolver? _offlineResolver;
+  final LocalMediaIndex? _localMediaIndex;
 
   // ====================================================================
   //  视频详情
@@ -223,11 +244,12 @@ class ApiService {
     try {
       final cid = _initialCid(music);
 
-      // ① 离线缓存优先：命中就完全不碰网络。
-      final offline = await _offlineResolver?.call(music, qualityId);
+      // ① 音质足够的离线缓存优先：命中就完全不碰网络。
+      final offline = await _offlineResolver?.call(music, qualityId, false);
       if (offline != null && offline.path.isNotEmpty) {
         debugPrint(
-          '[ApiService] resolveStream(${music.id}): 离线命中 ${offline.path}',
+          '[ApiService] resolveStream(${music.id}): 离线命中 ${offline.path} '
+          '(${offline.qualityId})',
         );
         return AudioStreamResolution.local(
           path: offline.path,
@@ -236,19 +258,87 @@ class ApiService {
         );
       }
 
-      final cached = await _musicCache.getFileFromCache(
-        _cacheKey(music.id, cid, qualityId),
+      // ② 音质足够的临时缓存：命中即返回，不请求 playurl。
+      final cached = await _findCachedLocal(
+        music,
+        qualityId,
+        allowLowerQuality: false,
       );
-      if (cached != null) {
-        // 缓存 key 按请求音质区分，命中即视为该音质。
+      if (cached != null && cached.path.isNotEmpty) {
+        debugPrint(
+          '[ApiService] resolveStream(${music.id}): 本地缓存命中 '
+          '${cached.path} (${cached.qualityId ?? qualityId})',
+        );
         return AudioStreamResolution.local(
-          path: cached.file.path,
-          qualityId: qualityId,
-          cid: cid,
+          path: cached.path,
+          qualityId: cached.qualityId ?? qualityId,
+          cid: cached.cid ?? cid,
         );
       }
 
-      return await resolveRemoteStream(music, qualityId: qualityId, cid: cid);
+      // ③ 在线解析请求音质；音质优先，不用低音质本地缓存静默替代。
+      final remote = await resolveRemoteStream(
+        music,
+        qualityId: qualityId,
+        cid: cid,
+      );
+      if (remote.isLocal) return remote;
+      if (remote.isRemote) {
+        // 服务端实际只给较低档位（如 132K）时，若该档位已经缓存在本地，
+        // 直接复用本地文件，避免每次播放都重新下载。
+        final sameQuality = await _findCachedLocal(
+          music,
+          remote.qualityId,
+          allowLowerQuality: false,
+        );
+        if (sameQuality != null && sameQuality.path.isNotEmpty) {
+          debugPrint(
+            '[ApiService] resolveStream(${music.id}): 实际音质 '
+            '${remote.qualityId} 已缓存 ${sameQuality.path}',
+          );
+          return AudioStreamResolution.local(
+            path: sameQuality.path,
+            qualityId: sameQuality.qualityId ?? remote.qualityId,
+            cid: sameQuality.cid ?? cid,
+          );
+        }
+        return remote;
+      }
+
+      // ④ 离线或远端解析失败：降级使用本地较低音质缓存，避免断网无法播放。
+      final fallbackOffline = await _offlineResolver?.call(
+        music,
+        qualityId,
+        true,
+      );
+      if (fallbackOffline != null && fallbackOffline.path.isNotEmpty) {
+        debugPrint(
+          '[ApiService] resolveStream(${music.id}): 离线降级命中 '
+          '${fallbackOffline.path} (${fallbackOffline.qualityId})',
+        );
+        return AudioStreamResolution.local(
+          path: fallbackOffline.path,
+          qualityId: fallbackOffline.qualityId,
+          cid: cid,
+        );
+      }
+      final fallbackCached = await _findCachedLocal(
+        music,
+        qualityId,
+        allowLowerQuality: true,
+      );
+      if (fallbackCached != null && fallbackCached.path.isNotEmpty) {
+        debugPrint(
+          '[ApiService] resolveStream(${music.id}): 缓存降级命中 '
+          '${fallbackCached.path} (${fallbackCached.qualityId ?? qualityId})',
+        );
+        return AudioStreamResolution.local(
+          path: fallbackCached.path,
+          qualityId: fallbackCached.qualityId ?? qualityId,
+          cid: fallbackCached.cid ?? cid,
+        );
+      }
+      return const AudioStreamResolution.empty();
     } on BiliException catch (e) {
       debugPrint('[ApiService] resolveStream(${music.id}): $e');
       return const AudioStreamResolution.empty();
@@ -365,9 +455,21 @@ class ApiService {
     }
 
     try {
-      // 缓存 key 与 resolveStream 的查找一致：cid 在补详情之前是什么就用
-      // 什么，避免同一首曲目因为 cid 回填而换 key、丢掉已有缓存。
-      final cacheKey = _cacheKey(music.id, _initialCid(music), qualityId);
+      // 写入 key 使用实际命中的音质（可能已从请求档位回退），并统一默认
+      // 分 P 的规范 key，避免与 resolveStream 的本地检索错配。
+      final keyContext = _keyContext(
+        music,
+        cidOverride: resolved.cid.isNotEmpty
+            ? resolved.cid
+            : _initialCid(music),
+      );
+      final cacheKey = LocalMediaKeys.cacheKeyFor(
+        music.id,
+        keyContext.cid,
+        resolved.qualityId,
+        defaultCid: keyContext.defaultCid,
+        isDefaultPage: keyContext.isDefaultPage,
+      );
       final file = await _musicCache.downloadFile(
         resolved.url,
         key: cacheKey,
@@ -392,8 +494,95 @@ class ApiService {
     return '';
   }
 
-  String _cacheKey(String bvid, String cid, String qualityId) =>
-      cid.isNotEmpty ? '${bvid}_${cid}_q$qualityId' : '${bvid}_q$qualityId';
+  Future<LocalMediaHandle?> _findCachedLocal(
+    Music music,
+    String qualityId, {
+    bool allowLowerQuality = false,
+  }) async {
+    final keyContext = _keyContext(music);
+    final index = _localMediaIndex;
+    if (index != null) {
+      final hit = await index.findForPlayback(
+        bvid: music.id,
+        cid: keyContext.cid,
+        preferredQualityId: qualityId,
+        allowLowerQuality: allowLowerQuality,
+        isDefaultPage: keyContext.isDefaultPage,
+        defaultCid: keyContext.defaultCid,
+      );
+      if (hit != null) return hit;
+      return null;
+    }
+
+    // 自定义 CacheManager（测试替身）没有扫描接口：按已知组合探测，
+    // 再交给同一套匹配逻辑选择。
+    final entries =
+        <({String key, String path, int bytes, DateTime updatedAt})>[];
+    final cids = <String>{
+      if (keyContext.cid.isNotEmpty) keyContext.cid,
+      for (final page in music.pages)
+        if (page.cid.isNotEmpty) page.cid,
+      '',
+    };
+    final qualities = <String>{qualityId, ...LocalMediaKeys.qualityRank.keys};
+    for (final candidateCid in cids) {
+      for (final quality in qualities) {
+        final keys = <String>{
+          LocalMediaKeys.cacheKeyFor(music.id, '', quality),
+          if (candidateCid.isNotEmpty)
+            LocalMediaKeys.cacheKeyFor(
+              music.id,
+              candidateCid,
+              quality,
+              defaultCid: keyContext.defaultCid,
+            ),
+          if (candidateCid.isNotEmpty) '${music.id}_${candidateCid}_q$quality',
+          '${music.id}_nocid_q$quality',
+          '${music.id}_q$quality',
+        };
+        for (final key in keys) {
+          final cached = await _musicCache.getFileFromCache(key);
+          if (cached == null) continue;
+          entries.add((
+            key: key,
+            path: cached.file.path,
+            bytes: 0,
+            updatedAt: DateTime.fromMillisecondsSinceEpoch(0),
+          ));
+        }
+      }
+    }
+    if (entries.isEmpty) return null;
+    final probeIndex = LocalMediaIndex(listEntries: () async => entries);
+    return probeIndex.findForPlayback(
+      bvid: music.id,
+      cid: keyContext.cid,
+      preferredQualityId: qualityId,
+      allowLowerQuality: allowLowerQuality,
+      isDefaultPage: keyContext.isDefaultPage,
+      defaultCid: keyContext.defaultCid,
+    );
+  }
+
+  ({String cid, String? defaultCid, bool isDefaultPage}) _keyContext(
+    Music music, {
+    String? cidOverride,
+  }) {
+    final defaultCid =
+        music.pages.isNotEmpty && music.pages.first.cid.isNotEmpty
+        ? music.pages.first.cid
+        : null;
+    final cid = cidOverride ?? _initialCid(music);
+    return (
+      cid: cid,
+      defaultCid: defaultCid,
+      isDefaultPage: LocalMediaKeys.isDefaultPage(
+        cid: cid,
+        defaultCid: defaultCid,
+        currentPageIndex: music.currentPageIndex,
+      ),
+    );
+  }
 
   /// `dash.audio[].size` 是该流的总字节数；缺失或非法时按未知处理。
   int _sizeOf(Map<String, dynamic> stream) {
@@ -738,6 +927,38 @@ class ApiService {
     required int mid,
     int page = 1,
     int pageSize = 20,
+  }) {
+    return _fetchSeasonResources(
+      seasonId,
+      mid: mid,
+      page: page,
+      pageSize: pageSize,
+      throwOnError: false,
+    );
+  }
+
+  /// 严格版合集分页接口：任何网络/业务/解析错误都抛出，不会伪装成空页。
+  Future<FavResourcePage> fetchSeasonResourcesStrict(
+    int seasonId, {
+    required int mid,
+    int page = 1,
+    int pageSize = 20,
+  }) {
+    return _fetchSeasonResources(
+      seasonId,
+      mid: mid,
+      page: page,
+      pageSize: pageSize,
+      throwOnError: true,
+    );
+  }
+
+  Future<FavResourcePage> _fetchSeasonResources(
+    int seasonId, {
+    required int mid,
+    required int page,
+    required int pageSize,
+    required bool throwOnError,
   }) async {
     try {
       final raw = await _client.getJson(
@@ -750,7 +971,12 @@ class ApiService {
         },
       );
       final data = raw['data'];
-      if (data is! Map) return FavResourcePage.empty();
+      if (data is! Map) {
+        if (throwOnError) {
+          throw const BiliParseException('合集视频列表响应缺少 data');
+        }
+        return FavResourcePage.empty();
+      }
       final meta = data['meta'] is Map ? data['meta'] as Map : const {};
       final pageInfo = data['page'] is Map ? data['page'] as Map : const {};
       final archives = data['archives'] is List
@@ -789,15 +1015,49 @@ class ApiService {
       );
     } on BiliException catch (e) {
       debugPrint('[FavAPI] fetchSeasonResources: $e');
+      if (throwOnError) rethrow;
       return FavResourcePage.empty();
     }
   }
+
+  /// 解析 b23.tv 等短链到真实 B 站地址，复用 [BiliClient] 的请求头与 Cookie。
+  Future<String> resolveShortLink(String url) => _client.resolveRedirect(url);
 
   /// 获取收藏夹资源列表（分页）。
   Future<FavResourcePage> fetchFolderResources(
     int mediaId, {
     int page = 1,
     int pageSize = 20,
+  }) {
+    return _fetchFolderResources(
+      mediaId,
+      page: page,
+      pageSize: pageSize,
+      throwOnError: false,
+    );
+  }
+
+  /// 严格版收藏夹分页接口：中途出错抛异常，避免把半截结果当成完整列表。
+  ///
+  /// 全量链接导入 / 保存前预检使用；原收藏夹同步保持宽松行为不受影响。
+  Future<FavResourcePage> fetchFolderResourcesStrict(
+    int mediaId, {
+    int page = 1,
+    int pageSize = 20,
+  }) {
+    return _fetchFolderResources(
+      mediaId,
+      page: page,
+      pageSize: pageSize,
+      throwOnError: true,
+    );
+  }
+
+  Future<FavResourcePage> _fetchFolderResources(
+    int mediaId, {
+    required int page,
+    required int pageSize,
+    required bool throwOnError,
   }) async {
     try {
       final raw = await _client.getJson(
@@ -810,7 +1070,12 @@ class ApiService {
         },
       );
       final data = raw['data'];
-      if (data is! Map) return FavResourcePage.empty();
+      if (data is! Map) {
+        if (throwOnError) {
+          throw const BiliParseException('收藏夹列表响应缺少 data');
+        }
+        return FavResourcePage.empty();
+      }
       final info = (data['info'] is Map) ? data['info'] as Map : const {};
       final medias = (data['medias'] is List)
           ? data['medias'] as List
@@ -830,7 +1095,61 @@ class ApiService {
       );
     } on BiliException catch (e) {
       debugPrint('[FavAPI] fetchFolderResources: $e');
+      if (throwOnError) rethrow;
       return FavResourcePage.empty();
+    }
+  }
+
+  /// 获取视频列表 / UGC 合集资源（游标分页，严格抛错）。
+  ///
+  /// B 站移动端 `/playlist/pl...` 页面走此接口：首次不传 [oid]/[otype]，
+  /// 之后以每页最后一条资源的 `id` / `type` 作为下一页游标。
+  Future<FavResourcePage> fetchMedialistResourcesStrict(
+    int bizId, {
+    int type = 3,
+    int pageSize = 20,
+    int? oid,
+    int? otype,
+  }) async {
+    try {
+      final raw = await _client.getJson(
+        '/x/v2/medialist/resource/list',
+        query: {
+          'type': '$type',
+          'biz_id': '$bizId',
+          'ps': '$pageSize',
+          'desc': 'true',
+          'with_current': 'false',
+          if (oid != null) 'oid': '$oid',
+          if (otype != null) 'otype': '$otype',
+        },
+      );
+      final data = raw['data'];
+      if (data is! Map) {
+        throw const BiliParseException('视频列表响应缺少 data');
+      }
+      final mediaList = data['media_list'];
+      if (mediaList is! List) {
+        throw const BiliParseException('视频列表响应缺少 media_list');
+      }
+      final totalRaw = data['total_count'];
+      final total = totalRaw is int
+          ? totalRaw
+          : int.tryParse(totalRaw?.toString() ?? '') ?? 0;
+      final resources = mediaList
+          .whereType<Map>()
+          .map((e) => FavResource.fromJson(_stringKeys(e)))
+          .toList();
+      return FavResourcePage(
+        resources: resources,
+        hasMore: data['has_more'] == true,
+        title: data['title']?.toString() ?? '',
+        cover: data['cover']?.toString() ?? '',
+        mediaCount: total,
+      );
+    } on BiliException catch (e) {
+      debugPrint('[FavAPI] fetchMedialistResources: $e');
+      rethrow;
     }
   }
 

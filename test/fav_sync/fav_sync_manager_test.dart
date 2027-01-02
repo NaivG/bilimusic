@@ -10,6 +10,7 @@ import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/core/storage/database.dart';
 import 'package:bilimusic/domain/bili_fav_folder.dart';
 import 'package:bilimusic/domain/bili_fav_resource.dart';
+import 'package:bilimusic/domain/bili_item.dart';
 import 'package:bilimusic/domain/playlist.dart';
 import 'package:bilimusic/features/fav_sync/fav_sync_manager.dart';
 import 'package:bilimusic/features/fav_sync/models/fav_import_record.dart';
@@ -19,8 +20,17 @@ import 'package:bilimusic/features/playlist/playlist_service.dart';
 class _FakeApi implements ApiService {
   final Map<int, List<FavResource>> resourcesByFolder = {};
   final Map<int, List<FavResource>> resourcesBySeason = {};
+  final Map<int, Map<int, FavResourcePage>> strictPagesByFolder = {};
+  final Map<int, FavResourcePage> medialistPagesByOid = {};
+  final Map<String, BiliItem?> detailsByBvid = {};
+  final Set<int> strictThrowsOnPage = {};
   final List<int> folderCalls = [];
   final List<int> seasonCalls = [];
+  final List<({int bizId, int type, int? oid, int? otype})> medialistCalls = [];
+
+  @override
+  Future<BiliItem?> getBiliItemDetails(String bvid) async =>
+      detailsByBvid[bvid];
 
   @override
   Future<FavResourcePage> fetchFolderResources(
@@ -35,6 +45,34 @@ class _FakeApi implements ApiService {
       hasMore: false,
       mediaCount: all.length,
     );
+  }
+
+  @override
+  Future<FavResourcePage> fetchFolderResourcesStrict(
+    int mediaId, {
+    int page = 1,
+    int pageSize = 20,
+  }) async {
+    if (strictThrowsOnPage.contains(page)) {
+      throw StateError('模拟第 $page 页拉取失败');
+    }
+    final pages = strictPagesByFolder[mediaId];
+    if (pages == null) {
+      return fetchFolderResources(mediaId, page: page, pageSize: pageSize);
+    }
+    return pages[page] ?? const FavResourcePage.empty();
+  }
+
+  @override
+  Future<FavResourcePage> fetchMedialistResourcesStrict(
+    int bizId, {
+    int type = 3,
+    int pageSize = 20,
+    int? oid,
+    int? otype,
+  }) async {
+    medialistCalls.add((bizId: bizId, type: type, oid: oid, otype: otype));
+    return medialistPagesByOid[oid ?? 0] ?? const FavResourcePage.empty();
   }
 
   @override
@@ -125,6 +163,126 @@ void main() {
     await AppDatabase.instance.close();
     Directory.current = previousCwd.path;
     if (root.existsSync()) await root.delete(recursive: true);
+  });
+
+  test('链接导入严格翻页并全量去重、按原顺序写入歌单', () async {
+    api.strictPagesByFolder[1248143569] = {
+      1: FavResourcePage(
+        resources: [resource('BV1'), resource('BV2')],
+        hasMore: true,
+        title: '我的收藏夹',
+        mediaCount: 4,
+      ),
+      2: FavResourcePage(
+        resources: [resource('BV3'), resource('BV1')],
+        hasMore: false,
+        title: '我的收藏夹',
+        mediaCount: 4,
+      ),
+    };
+
+    final result = await manager.importLinkAsNewPlaylist(
+      'https://www.bilibili.com/list/ml1248143569',
+    );
+
+    expect(result.successCount, 3);
+    expect(result.failedCount, 1);
+    expect(importedPlaylists(), hasLength(1));
+    expect(importedPlaylists().single.name, '我的收藏夹');
+    expect(manager.records, hasLength(1));
+    expect(manager.records.single.folderMediaId, 1248143569);
+    expect(manager.records.single.importedCount, 3);
+    expect(api.medialistCalls, isEmpty);
+
+    final songs = await playlistService.loadPlaylistSongs(
+      importedPlaylists().single.id,
+    );
+    expect(songs.map((m) => m.id).toList(), ['BV1', 'BV2', 'BV3']);
+  });
+
+  test('视频列表 / UGC 合集走 medialist 游标接口并完整翻页', () async {
+    const first = FavResource(
+      id: 101,
+      type: 2,
+      title: '第一集',
+      bvid: 'BV1c',
+      duration: 60,
+      upperMid: 1,
+      upperName: 'UP 主',
+    );
+    const second = FavResource(
+      id: 102,
+      type: 2,
+      title: '第二集',
+      bvid: 'BV2c',
+      duration: 60,
+      upperMid: 1,
+      upperName: 'UP 主',
+    );
+    const third = FavResource(
+      id: 103,
+      type: 2,
+      title: '第三集',
+      bvid: 'BV3c',
+      duration: 60,
+      upperMid: 1,
+      upperName: 'UP 主',
+    );
+    api.medialistPagesByOid[0] = const FavResourcePage(
+      resources: [first, second],
+      hasMore: true,
+      title: 'UGC 合集',
+      mediaCount: 3,
+    );
+    api.medialistPagesByOid[102] = const FavResourcePage(
+      resources: [third],
+      hasMore: false,
+      title: 'UGC 合集',
+      mediaCount: 3,
+    );
+
+    final result = await manager.importLinkAsNewPlaylist(
+      'https://m.bilibili.com/playlist/pl8299360?page_type=8',
+    );
+
+    expect(result.successCount, 3);
+    expect(result.failedCount, 0);
+    expect(api.folderCalls, isEmpty);
+    expect(api.medialistCalls, [
+      (bizId: 8299360, type: 8, oid: null, otype: null),
+      (bizId: 8299360, type: 8, oid: 102, otype: 2),
+    ]);
+    expect(importedPlaylists().single.name, 'UGC 合集');
+    expect(manager.records.single.folderMediaId, 8299360);
+    expect(manager.records.single.isSeason, isTrue);
+    expect(manager.records.single.importedCount, 3);
+
+    final songs = await playlistService.loadPlaylistSongs(
+      importedPlaylists().single.id,
+    );
+    expect(songs.map((m) => m.id).toList(), ['BV1c', 'BV2c', 'BV3c']);
+  });
+
+  test('链接导入中途失败不创建空歌单、不留下半截记录', () async {
+    api.strictPagesByFolder[1248143569] = {
+      1: FavResourcePage(
+        resources: [resource('BV1')],
+        hasMore: true,
+        title: '我的收藏夹',
+        mediaCount: 2,
+      ),
+    };
+    api.strictThrowsOnPage.add(2);
+
+    await expectLater(
+      manager.importLinkAsNewPlaylist(
+        'https://www.bilibili.com/list/ml1248143569',
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    expect(importedPlaylists(), isEmpty);
+    expect(manager.records, isEmpty);
   });
 
   test('首次导入创建一个歌单和一条记录', () async {
@@ -355,6 +513,123 @@ void main() {
     expect(api.folderCalls, isEmpty);
     final songs = await playlistService.loadPlaylistSongs(playlistId);
     expect(songs.map((m) => m.id).toList(), ['BV1new1', 'BV1new2']);
+  });
+
+  test('收藏夹多P视频同步时展开为分P曲目并按顺序入歌单', () async {
+    api.resourcesByFolder[folder.mediaId] = [
+      resource('BV1'),
+      const FavResource(
+        id: 2,
+        type: 2,
+        title: '多P合集',
+        bvid: 'BV2',
+        page: 2,
+        duration: 300,
+        upperMid: 1,
+        upperName: 'UP 主',
+      ),
+      resource('BV3'),
+    ];
+    api.detailsByBvid['BV2'] = BiliItem.fromViewApi({
+      'bvid': 'BV2',
+      'title': '多P合集',
+      'pic': 'https://i0.hdslb.com/a.jpg',
+      'owner': {'mid': 1, 'name': 'UP 主', 'face': ''},
+      'stat': const {},
+      'videos': 2,
+      'tname': '',
+      'duration': 300,
+      'pages': [
+        {'cid': 'c1', 'page': 1, 'part': '第一段', 'duration': 120},
+        {'cid': 'c2', 'page': 2, 'part': '第二段', 'duration': 180},
+      ],
+    });
+
+    final result = await manager.importFolderAsNewPlaylist(folder);
+
+    expect(result.successCount, 4);
+    expect(result.failedCount, 0);
+    final songs = await playlistService.loadPlaylistSongs(
+      importedPlaylists().single.id,
+    );
+    expect(songs.map((m) => m.id).toList(), ['BV1', 'BV2', 'BV2', 'BV3']);
+    expect(songs.map((m) => m.cid).toList(), ['', 'c1', 'c2', '']);
+    expect(songs[1].title, '第一段');
+    expect(songs[1].duration, const Duration(seconds: 120));
+    expect(songs[2].title, '第二段');
+    expect(songs[2].duration, const Duration(seconds: 180));
+    expect(songs[2].currentPageIndex, 1);
+  });
+
+  test('链接导入多P收藏夹同样展开全部内容', () async {
+    api.strictPagesByFolder[1248143569] = {
+      1: const FavResourcePage(
+        resources: [
+          FavResource(
+            id: 2,
+            type: 2,
+            title: '多P合集',
+            bvid: 'BV2',
+            page: 2,
+            duration: 300,
+            upperMid: 1,
+            upperName: 'UP 主',
+          ),
+        ],
+        hasMore: false,
+        title: '林俊杰',
+        mediaCount: 1,
+      ),
+    };
+    api.detailsByBvid['BV2'] = BiliItem.fromViewApi({
+      'bvid': 'BV2',
+      'title': '多P合集',
+      'pic': 'https://i0.hdslb.com/a.jpg',
+      'owner': {'mid': 1, 'name': 'UP 主', 'face': ''},
+      'stat': const {},
+      'videos': 2,
+      'tname': '',
+      'duration': 300,
+      'pages': [
+        {'cid': 'c1', 'page': 1, 'part': '第一段', 'duration': 120},
+        {'cid': 'c2', 'page': 2, 'part': '第二段', 'duration': 180},
+      ],
+    });
+
+    final result = await manager.importLinkAsNewPlaylist(
+      'https://www.bilibili.com/list/ml1248143569',
+    );
+
+    expect(result.successCount, 2);
+    final songs = await playlistService.loadPlaylistSongs(
+      importedPlaylists().single.id,
+    );
+    expect(songs.map((m) => m.cid).toList(), ['c1', 'c2']);
+    expect(songs.map((m) => m.title).toList(), ['第一段', '第二段']);
+  });
+
+  test('多P详情拉取失败时降级为单条记录而非丢失曲目', () async {
+    api.resourcesByFolder[folder.mediaId] = [
+      const FavResource(
+        id: 2,
+        type: 2,
+        title: '多P合集',
+        bvid: 'BV2',
+        page: 2,
+        duration: 300,
+        upperMid: 1,
+        upperName: 'UP 主',
+      ),
+    ];
+
+    final result = await manager.importFolderAsNewPlaylist(folder);
+
+    expect(result.successCount, 1);
+    final songs = await playlistService.loadPlaylistSongs(
+      importedPlaylists().single.id,
+    );
+    expect(songs.single.title, '多P合集');
+    expect(songs.single.duration, const Duration(seconds: 300));
   });
 
   test('旧版本残留的 0/0 合集导入记录不再拦截重新导入', () async {
