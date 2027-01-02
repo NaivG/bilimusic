@@ -11,6 +11,7 @@ import 'package:bilimusic/domain/detail_background_style.dart';
 import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/domain/music.dart' as model;
 import 'package:bilimusic/features/player/long_audio_providers.dart';
+import 'package:bilimusic/features/player/now_playing/detail_expansion_scope.dart';
 import 'package:bilimusic/features/player/now_playing/now_playing_playlist_panel.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/features/player/widgets/long_audio_bookmark_manager.dart';
@@ -53,6 +54,9 @@ class SquareDetailPage extends ConsumerWidget {
   final bool isLoadingLyrics;
   final Color? dominantColor;
   final IconData playModeIcon;
+
+  /// 封面节点的 key 锚点。
+  final GlobalKey? coverKey;
   final VoidCallback onToggleFavorite;
   final VoidCallback onShare;
   final VoidCallback onTogglePlay;
@@ -84,6 +88,7 @@ class SquareDetailPage extends ConsumerWidget {
     required this.isLoadingLyrics,
     required this.dominantColor,
     required this.playModeIcon,
+    this.coverKey,
     required this.onToggleFavorite,
     required this.onShare,
     required this.onTogglePlay,
@@ -322,37 +327,45 @@ class SquareDetailPage extends ConsumerWidget {
   Widget _buildHeaderRow(BuildContext context) {
     final coverSize = SquareBreakpoints.getCoverSize(context);
     final placeholderIconSize = coverSize * 0.4;
+    final coverHidden =
+        DetailExpansionScope.maybeOf(context)?.coverHidden ?? false;
     return Row(
       children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: SizedBox(
-            width: coverSize,
-            height: coverSize,
-            child: music.coverUrl.isNotEmpty
-                ? CachedNetworkImage(
-                    imageUrl: biliSquareUrl(music.coverUrl, 640),
-                    memCacheWidth: 640,
-                    fit: BoxFit.cover,
-                    placeholder: (context, url) =>
-                        Container(color: Colors.grey[800]),
-                    errorWidget: (context, url, error) => Container(
-                      color: Colors.grey[800],
-                      child: Icon(
-                        Icons.music_note,
-                        color: Colors.white,
-                        size: placeholderIconSize,
+        KeyedSubtree(
+          key: coverKey,
+          child: Opacity(
+            opacity: coverHidden ? 0 : 1,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: SizedBox(
+                width: coverSize,
+                height: coverSize,
+                child: music.coverUrl.isNotEmpty
+                    ? CachedNetworkImage(
+                        imageUrl: biliSquareUrl(music.coverUrl, 640),
+                        memCacheWidth: 640,
+                        fit: BoxFit.cover,
+                        placeholder: (context, url) =>
+                            Container(color: Colors.grey[800]),
+                        errorWidget: (context, url, error) => Container(
+                          color: Colors.grey[800],
+                          child: Icon(
+                            Icons.music_note,
+                            color: Colors.white,
+                            size: placeholderIconSize,
+                          ),
+                        ),
+                      )
+                    : Container(
+                        color: Colors.grey[800],
+                        child: Icon(
+                          Icons.music_note,
+                          color: Colors.white,
+                          size: placeholderIconSize,
+                        ),
                       ),
-                    ),
-                  )
-                : Container(
-                    color: Colors.grey[800],
-                    child: Icon(
-                      Icons.music_note,
-                      color: Colors.white,
-                      size: placeholderIconSize,
-                    ),
-                  ),
+              ),
+            ),
           ),
         ),
         const SizedBox(width: 16),

@@ -16,6 +16,7 @@ import 'package:bilimusic/features/player/now_playing/color_extractor.dart';
 import 'package:bilimusic/shared/utils/play_mode_icon.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
 import 'package:bilimusic/shared/utils/share_helpers.dart';
+import 'package:bilimusic/features/player/now_playing/detail_expansion_scope.dart';
 import 'package:bilimusic/features/player/now_playing/portrait_detail_page.dart';
 import 'package:bilimusic/features/player/now_playing/landscape_detail_page.dart';
 import 'package:bilimusic/features/player/now_playing/square_detail_page.dart';
@@ -23,7 +24,10 @@ import 'package:bilimusic/features/player/now_playing/square_detail_page.dart';
 /// 详情页面
 /// 根据屏幕方向路由到竖屏或横屏布局
 class DetailPage extends ConsumerStatefulWidget {
-  const DetailPage({super.key});
+  /// 当前封面的测量锚点：外壳布局后按它测量目标封面位置，驱动 cover→cover 形变。
+  final DetailCoverAnchor? coverAnchor;
+
+  const DetailPage({super.key, this.coverAnchor});
 
   @override
   ConsumerState<DetailPage> createState() => _DetailPageState();
@@ -37,6 +41,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
   // 歌词渲染状态 (来自 LyricsService,本地只做驱动)
   final LyricController _lyricController = LyricController();
   bool _showLyrics = false;
+
+  /// 方屏布局只有一张封面，key 在详情页生命周期内保持稳定。
+  final GlobalKey _squareCoverKey = GlobalKey();
 
   // 当前播放列表：竖屏 / 方屏替换内容区，横屏替换右栏歌词区。
   bool _showPlaylist = false;
@@ -272,6 +279,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     }
 
     if (LandscapeBreakpoints.isLandscapeMode(context)) {
+      widget.coverAnchor?.currentKey = null;
       return LandscapeDetailPage(
         music: _music,
         duration: _duration,
@@ -301,30 +309,34 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       // 只有方屏页还需要播放位置（进度条 / 时间文本）。把订阅收在这一支里，
       // 竖屏与横屏不再因为进度每 200ms 整页重建。
       return Consumer(
-        builder: (context, ref, _) => SquareDetailPage(
-          music: _music,
-          position: ref.watch(positionProvider),
-          duration: _duration,
-          isPlaying: isPlaying,
-          isFavorite: _isFavorite,
-          showLyrics: _showLyrics,
-          lyricSources: resolved.sources,
-          selectedLyricId: resolved.selected,
-          lyricController: _lyricController,
-          isLoadingLyrics: resolved.loading,
-          dominantColor: _dominantColor,
-          playModeIcon: icon,
-          onToggleFavorite: _toggleFavorite,
-          onShare: () => shareMusic(_music),
-          onTogglePlay: _togglePlay,
-          onToggleShowLyrics: _toggleShowLyrics,
-          onLoadLyric: _loadLyric,
-          onSeek: _seek,
-          onTogglePlayMode: togglePlayMode,
-          onPlaylist: _openPlaylist,
-          showPlaylist: _showPlaylist,
-          onClosePlaylist: _closePlaylist,
-        ),
+        builder: (context, ref, _) {
+          widget.coverAnchor?.currentKey = _squareCoverKey;
+          return SquareDetailPage(
+            music: _music,
+            position: ref.watch(positionProvider),
+            duration: _duration,
+            isPlaying: isPlaying,
+            isFavorite: _isFavorite,
+            showLyrics: _showLyrics,
+            lyricSources: resolved.sources,
+            selectedLyricId: resolved.selected,
+            lyricController: _lyricController,
+            isLoadingLyrics: resolved.loading,
+            dominantColor: _dominantColor,
+            playModeIcon: icon,
+            coverKey: _squareCoverKey,
+            onToggleFavorite: _toggleFavorite,
+            onShare: () => shareMusic(_music),
+            onTogglePlay: _togglePlay,
+            onToggleShowLyrics: _toggleShowLyrics,
+            onLoadLyric: _loadLyric,
+            onSeek: _seek,
+            onTogglePlayMode: togglePlayMode,
+            onPlaylist: _openPlaylist,
+            showPlaylist: _showPlaylist,
+            onClosePlaylist: _closePlaylist,
+          );
+        },
       );
     }
 
@@ -340,6 +352,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       isLoadingLyrics: resolved.loading,
       dominantColor: _dominantColor,
       playModeIcon: icon,
+      coverAnchor: widget.coverAnchor,
       onToggleFavorite: _toggleFavorite,
       onShare: () => shareMusic(_music),
       onTogglePlay: _togglePlay,

@@ -53,6 +53,9 @@ class AlbumSection extends ConsumerStatefulWidget {
   /// 封面透明度：切歌词时宿主先用独立图层接管封面，这里是它留下的空位。
   final double coverOpacity;
 
+  /// 是否播放入场动画（封面与信息行延迟淡入上滑）。
+  final bool animateIn;
+
   // 播放控制
   final bool isPlaying;
   final IconData playModeIcon;
@@ -87,6 +90,7 @@ class AlbumSection extends ConsumerStatefulWidget {
     this.onCoverTap,
     this.coverKey,
     this.coverOpacity = 1,
+    this.animateIn = true,
     required this.isPlaying,
     required this.playModeIcon,
     this.onPlayPause,
@@ -130,6 +134,7 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
     _controller = AnimationController(
       duration: const Duration(milliseconds: 400),
       vsync: this,
+      value: widget.animateIn ? 0.0 : 1.0,
     );
 
     _fadeAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
@@ -147,9 +152,11 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
           ),
         );
 
-    Future.delayed(const Duration(milliseconds: 200), () {
-      if (mounted) _controller.forward();
-    });
+    if (widget.animateIn) {
+      Future.delayed(const Duration(milliseconds: 200), () {
+        if (mounted && widget.animateIn) _controller.forward();
+      });
+    }
   }
 
   @override
@@ -159,7 +166,9 @@ class _AlbumSectionState extends ConsumerState<AlbumSection>
         widget.trackId != _previousTrackId &&
         widget.trackId != oldWidget.trackId) {
       _previousTrackId = widget.trackId;
-      _controller.forward(from: 0);
+      if (widget.animateIn) {
+        _controller.forward(from: 0);
+      }
     }
   }
 

@@ -24,10 +24,36 @@ class MiniPlayerBar extends ConsumerStatefulWidget {
   final VoidCallback onExpand;
   final VoidCallback onPlayList;
 
+  /// 封面节点的 key。
+  final Key? coverKey;
+
+  /// 整张浮块卡片节点的 key。
+  final Key? frameKey;
+
+  /// 是否绘制自己的浮块底板（底色 / 模糊 / 描边 / 阴影）。
+  ///
+  /// 从迷你播放器展开详情页时，外壳的展开边框会接管这层底板，这里只保留
+  /// 卡片内容与进度填充，避免两层底板叠出双份模糊与描边。
+  final bool showChromeSurface;
+
+  /// 上滑展开手势（实时跟手）。宿主提供后，抬手由 [onExpandDragEnd] 决定
+  /// 展开 / 回弹；不提供时退回旧的「上滑超过 60px 直接 onExpand」。
+  final VoidCallback? onExpandDragStart;
+  final ValueChanged<double>? onExpandDragUpdate;
+  final void Function(double velocity, double dragY)? onExpandDragEnd;
+  final VoidCallback? onExpandDragCancel;
+
   const MiniPlayerBar({
     super.key,
     required this.onExpand,
     required this.onPlayList,
+    this.coverKey,
+    this.frameKey,
+    this.showChromeSurface = true,
+    this.onExpandDragStart,
+    this.onExpandDragUpdate,
+    this.onExpandDragEnd,
+    this.onExpandDragCancel,
   });
 
   @override
@@ -153,6 +179,7 @@ class _MiniPlayerBarState extends ConsumerState<MiniPlayerBar>
       }
       _dragX = 0;
       _dragY = 0;
+      _isVerticalSwipe = false;
       return;
     }
 
@@ -173,6 +200,42 @@ class _MiniPlayerBarState extends ConsumerState<MiniPlayerBar>
       // Snap back
       _snapBack();
     }
+  }
+
+  // 纵向手势：始终交给宿主实时驱动展开进度（cover→cover 形变）。
+  void _onVerticalDragStart(DragStartDetails details) {
+    if (_isTransitioning) return;
+    _dragY = 0;
+    _isVerticalSwipe = true;
+    widget.onExpandDragStart?.call();
+  }
+
+  void _onVerticalDragUpdate(DragUpdateDetails details) {
+    if (_isTransitioning) return;
+    _dragY += details.delta.dy;
+    widget.onExpandDragUpdate?.call(_dragY);
+  }
+
+  void _onVerticalDragEnd(DragEndDetails details) {
+    if (_isTransitioning) return;
+    final dragY = _dragY;
+    final velocity = details.primaryVelocity ?? 0;
+    _dragY = 0;
+    _isVerticalSwipe = false;
+    final onEnd = widget.onExpandDragEnd;
+    if (onEnd != null) {
+      onEnd(velocity, dragY);
+      return;
+    }
+    if (dragY < -60) {
+      widget.onExpand();
+    }
+  }
+
+  void _onVerticalDragCancel() {
+    _dragY = 0;
+    _isVerticalSwipe = false;
+    widget.onExpandDragCancel?.call();
   }
 
   void _triggerSlideTransition(int direction) {
@@ -234,15 +297,93 @@ class _MiniPlayerBarState extends ConsumerState<MiniPlayerBar>
         ? (1 - (absDragX.abs() / 1000)).clamp(0.92, 1.0)
         : 1.0;
 
+    // 整条高度画进度填充 + 内容；浮块底板可交给外壳的展开边框接管。
+    final card = SizedBox(
+      height: BmTokens.miniPlayerHeight,
+      child: Stack(
+        children: [
+          // 背景进度条层（订阅 position）
+          Positioned.fill(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: _buildProgressFill(colors, currentPosition, currentMusic),
+            ),
+          ),
+          // 内容层
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: BmTokens.s1 + 2),
+            child: Row(
+              children: [
+                // 专辑封面
+                GestureDetector(
+                  onTap: widget.onExpand,
+                  child: KeyedSubtree(
+                    key: widget.coverKey,
+                    child: MusicCover(
+                      music: currentMusic,
+                      size: BmTokens.miniPlayerCover,
+                      radius: BmTokens.rPill,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: BmTokens.s3),
+                // 歌曲信息（点击标题/歌手也可进入详情页）
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: widget.onExpand,
+                    child: _buildSongInfo(
+                      colors,
+                      type,
+                      currentPlayerState,
+                      currentMusic,
+                    ),
+                  ),
+                ),
+                // 控制按钮
+                BmIconButton(
+                  icon: currentPlayerState is PlayerPlaying
+                      ? Icons.pause_rounded
+                      : Icons.play_arrow_rounded,
+                  tooltip: currentPlayerState is PlayerPlaying ? '暂停' : '播放',
+                  color: colors.accent,
+                  iconSize: BmTokens.iconLarge,
+                  hitSize: BmTokens.touchScreen,
+                  onPressed: _togglePlay,
+                ),
+                BmIconButton(
+                  icon: Icons.playlist_play_rounded,
+                  tooltip: '播放列表',
+                  iconSize: BmTokens.iconLarge,
+                  hitSize: BmTokens.touchScreen,
+                  onPressed: widget.onPlayList,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    final Widget surface = widget.showChromeSurface
+        ? BmChromeSurface(
+            floating: true,
+            tone: BmChromeTone.raised,
+            radius: BmTokens.miniPlayerRadius,
+            blur: blurEffect,
+            child: card,
+          )
+        : ClipRRect(borderRadius: BmTokens.miniPlayerRadius, child: card);
+
     return Padding(
       padding: EdgeInsets.zero,
       child: GestureDetector(
         onHorizontalDragStart: _onDragStart,
         onHorizontalDragUpdate: _onDragUpdate,
         onHorizontalDragEnd: _onDragEnd,
-        onVerticalDragStart: _onDragStart,
-        onVerticalDragUpdate: _onDragUpdate,
-        onVerticalDragEnd: _onDragEnd,
+        onVerticalDragStart: _onVerticalDragStart,
+        onVerticalDragUpdate: _onVerticalDragUpdate,
+        onVerticalDragEnd: _onVerticalDragEnd,
+        onVerticalDragCancel: _onVerticalDragCancel,
         child: Transform.translate(
           offset: Offset(
             _slideController.isAnimating ? _slideAnimation.value : _dragX,
@@ -253,84 +394,7 @@ class _MiniPlayerBarState extends ConsumerState<MiniPlayerBar>
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                // Chrome 浮块：白底 + 模糊 + 26 胶囊；整条高度画进度填充。
-                BmChromeSurface(
-                  floating: true,
-                  tone: BmChromeTone.raised,
-                  radius: BmTokens.miniPlayerRadius,
-                  blur: blurEffect,
-                  child: SizedBox(
-                    height: BmTokens.miniPlayerHeight,
-                    child: Stack(
-                      children: [
-                        // 背景进度条层（订阅 position）
-                        Positioned.fill(
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: _buildProgressFill(
-                              colors,
-                              currentPosition,
-                              currentMusic,
-                            ),
-                          ),
-                        ),
-                        // 内容层
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: BmTokens.s1 + 2,
-                          ),
-                          child: Row(
-                            children: [
-                              // 专辑封面
-                              GestureDetector(
-                                onTap: widget.onExpand,
-                                child: MusicCover(
-                                  music: currentMusic,
-                                  size: BmTokens.miniPlayerCover,
-                                  radius: BmTokens.rPill,
-                                ),
-                              ),
-                              const SizedBox(width: BmTokens.s3),
-                              // 歌曲信息（点击标题/歌手也可进入详情页）
-                              Expanded(
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: widget.onExpand,
-                                  child: _buildSongInfo(
-                                    colors,
-                                    type,
-                                    currentPlayerState,
-                                    currentMusic,
-                                  ),
-                                ),
-                              ),
-                              // 控制按钮
-                              BmIconButton(
-                                icon: currentPlayerState is PlayerPlaying
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                                tooltip: currentPlayerState is PlayerPlaying
-                                    ? '暂停'
-                                    : '播放',
-                                color: colors.accent,
-                                iconSize: BmTokens.iconLarge,
-                                hitSize: BmTokens.touchScreen,
-                                onPressed: _togglePlay,
-                              ),
-                              BmIconButton(
-                                icon: Icons.playlist_play_rounded,
-                                tooltip: '播放列表',
-                                iconSize: BmTokens.iconLarge,
-                                hitSize: BmTokens.touchScreen,
-                                onPressed: widget.onPlayList,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+                KeyedSubtree(key: widget.frameKey, child: surface),
                 // 滑切歌提示，画在浮块外
                 if (currentMusic != null && absDragX > 20)
                   _buildSwipeHint(colors),

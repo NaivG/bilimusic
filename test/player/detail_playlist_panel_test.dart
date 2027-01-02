@@ -11,6 +11,9 @@ import 'package:bilimusic/features/lyrics/widgets/lyric_section.dart';
 import 'package:bilimusic/features/player/logic/dual_audio_service.dart';
 import 'package:bilimusic/features/player/models/player_state.dart';
 import 'package:bilimusic/features/player/now_playing/album_section.dart';
+import 'package:bilimusic/features/player/now_playing/apple_cover.dart';
+import 'package:bilimusic/features/player/now_playing/cover_artwork.dart';
+import 'package:bilimusic/features/player/now_playing/detail_expansion_scope.dart';
 import 'package:bilimusic/features/player/now_playing/landscape_detail_page.dart';
 import 'package:bilimusic/features/player/now_playing/now_playing_action_bar.dart';
 import 'package:bilimusic/features/player/now_playing/now_playing_playlist_panel.dart';
@@ -876,6 +879,189 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(NowPlayingPlaylistPanel), findsNothing);
     expect(find.text('底下的内容'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('从迷你播放器展开：外壳接管封面时隐藏详情封面并跳过入场延迟', (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(400, 700);
+    addTearDown(tester.view.reset);
+
+    final audio = _StubDualAudioService();
+    addTearDown(audio.dispose);
+    final tracks = _tracks(2);
+    final service = _FakePlaylistService(tracks, 0);
+    final coverAnchor = DetailCoverAnchor();
+    var active = true;
+    var coverHidden = true;
+    late StateSetter setHarnessState;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith(_StubSettingsNotifier.new),
+          dualAudioServiceProvider.overrideWithValue(audio),
+          playlistServiceProvider.overrideWithValue(service),
+        ],
+        child: MaterialApp(
+          theme: ThemeRegistry.defaultTheme.light(),
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              setHarnessState = setState;
+              return DetailExpansionScope(
+                active: active,
+                coverHidden: coverHidden,
+                child: PortraitDetailPage(
+                  music: tracks.first,
+                  duration: const Duration(minutes: 3),
+                  isPlaying: false,
+                  isFavorite: false,
+                  showLyrics: false,
+                  lyricSources: const [],
+                  selectedLyricId: null,
+                  lyricController: null,
+                  isLoadingLyrics: false,
+                  dominantColor: Colors.blueGrey,
+                  playModeIcon: Icons.repeat_rounded,
+                  coverAnchor: coverAnchor,
+                  onToggleFavorite: () {},
+                  onShare: () {},
+                  onTogglePlay: () {},
+                  onToggleShowLyrics: () {},
+                  onPlaylist: () {},
+                  onLoadLyric: (_) {},
+                  onSeek: (_) {},
+                  onTogglePlayMode: () {},
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final cover = find.byType(AppleMusicCover);
+    expect(cover, findsOneWidget);
+    expect(
+      coverAnchor.currentKey?.currentContext?.findRenderObject(),
+      isNotNull,
+      reason: '外壳需要能通过锚点测量目标封面位置',
+    );
+    final hidden = tester.widget<Opacity>(
+      find.ancestor(of: cover, matching: find.byType(Opacity)).first,
+    );
+    expect(hidden.opacity, 0, reason: '外壳形变层接管封面时详情封面应隐藏');
+    final fade = tester.widget<FadeTransition>(
+      find.ancestor(of: cover, matching: find.byType(FadeTransition)).first,
+    );
+    expect(fade.opacity.value, 1, reason: '展开过渡中跳过自己的延迟入场，由外壳进度统一驱动');
+
+    active = false;
+    coverHidden = false;
+    setHarnessState(() {});
+    await tester.pump();
+
+    final shown = tester.widget<Opacity>(
+      find.ancestor(of: cover, matching: find.byType(Opacity)).first,
+    );
+    expect(shown.opacity, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('切到歌词视图后封面锚点从专辑大封面切到顶部小封面', (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(400, 700);
+    addTearDown(tester.view.reset);
+
+    final audio = _StubDualAudioService();
+    addTearDown(audio.dispose);
+    final tracks = _tracks(2);
+    final service = _FakePlaylistService(tracks, 0);
+    final coverAnchor = DetailCoverAnchor();
+    var showLyrics = false;
+    var coverHidden = false;
+    late StateSetter setHarnessState;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsProvider.overrideWith(_StubSettingsNotifier.new),
+          dualAudioServiceProvider.overrideWithValue(audio),
+          playlistServiceProvider.overrideWithValue(service),
+        ],
+        child: MaterialApp(
+          theme: ThemeRegistry.defaultTheme.light(),
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              setHarnessState = setState;
+              return DetailExpansionScope(
+                active: false,
+                coverHidden: coverHidden,
+                child: PortraitDetailPage(
+                  music: tracks.first,
+                  duration: const Duration(minutes: 3),
+                  isPlaying: false,
+                  isFavorite: false,
+                  showLyrics: showLyrics,
+                  lyricSources: const [],
+                  selectedLyricId: null,
+                  lyricController: null,
+                  isLoadingLyrics: false,
+                  dominantColor: Colors.blueGrey,
+                  playModeIcon: Icons.repeat_rounded,
+                  coverAnchor: coverAnchor,
+                  onToggleFavorite: () {},
+                  onShare: () {},
+                  onTogglePlay: () {},
+                  onToggleShowLyrics: () {},
+                  onPlaylist: () {},
+                  onLoadLyric: (_) {},
+                  onSeek: (_) {},
+                  onTogglePlayMode: () {},
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Rect anchorRect() {
+      final key = coverAnchor.currentKey;
+      expect(key, isNotNull);
+      return tester.getRect(find.byKey(key!));
+    }
+
+    final albumCover = find.byType(AppleMusicCover);
+    final heroCover = find.byType(NowPlayingCoverArtwork);
+    expect(albumCover, findsOneWidget);
+    expect(heroCover, findsOneWidget);
+
+    // 专辑视图：追踪中间的专辑大封面。
+    expect(anchorRect(), tester.getRect(albumCover));
+    final albumHeight = tester.getRect(albumCover).height;
+    expect(albumHeight, greaterThan(200));
+
+    // 切到歌词视图：追踪收到顶部的小封面，而不是已淡出的专辑大封面。
+    showLyrics = true;
+    setHarnessState(() {});
+    await tester.pumpAndSettle();
+
+    final heroRect = tester.getRect(heroCover);
+    expect(anchorRect(), heroRect);
+    expect(anchorRect().height, lessThan(100));
+    expect(anchorRect(), isNot(tester.getRect(albumCover)));
+
+    // 外壳形变层接管封面时，歌词页的小封面也要隐藏。
+    coverHidden = true;
+    setHarnessState(() {});
+    await tester.pump();
+    final hidden = tester.widget<Opacity>(
+      find.ancestor(of: heroCover, matching: find.byType(Opacity)).first,
+    );
+    expect(hidden.opacity, 0);
     expect(tester.takeException(), isNull);
   });
 }

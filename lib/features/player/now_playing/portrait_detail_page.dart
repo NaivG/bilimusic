@@ -1,6 +1,5 @@
 import 'dart:ui' show lerpDouble;
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lyric/flutter_lyric.dart';
@@ -9,12 +8,13 @@ import 'package:bilimusic/shared/widgets/auto_appbar.dart';
 import 'package:bilimusic/features/lyrics/widgets/lyric_section.dart';
 import 'package:bilimusic/features/lyrics/lyric_source.dart';
 import 'package:bilimusic/features/player/now_playing/album_section.dart';
+import 'package:bilimusic/features/player/now_playing/cover_artwork.dart';
+import 'package:bilimusic/features/player/now_playing/detail_expansion_scope.dart';
 import 'package:bilimusic/features/player/now_playing/now_playing_action_bar.dart';
 import 'package:bilimusic/features/player/now_playing/now_playing_playlist_panel.dart';
 import 'package:bilimusic/features/player/long_audio_providers.dart';
 import 'package:bilimusic/features/player/widgets/long_audio_bookmark_manager.dart';
 import 'package:bilimusic/features/player/widgets/long_audio_bookmark_sheet.dart';
-import 'package:bilimusic/domain/bili_image.dart';
 import 'package:bilimusic/domain/detail_background_style.dart';
 import 'package:bilimusic/domain/long_audio.dart';
 import 'package:bilimusic/domain/music.dart' as model;
@@ -47,6 +47,9 @@ class PortraitDetailPage extends ConsumerStatefulWidget {
   final bool isLoadingLyrics;
   final Color? dominantColor;
   final IconData playModeIcon;
+
+  /// 当前封面的测量锚点。
+  final DetailCoverAnchor? coverAnchor;
   final VoidCallback onToggleFavorite;
   final VoidCallback onShare;
   final VoidCallback onTogglePlay;
@@ -76,6 +79,7 @@ class PortraitDetailPage extends ConsumerStatefulWidget {
     required this.isLoadingLyrics,
     required this.dominantColor,
     required this.playModeIcon,
+    this.coverAnchor,
     required this.onToggleFavorite,
     required this.onShare,
     required this.onTogglePlay,
@@ -99,6 +103,9 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
   /// 播放面板与歌词面板始终同时存在于 Stack 中：
   /// 非活动页保留布局，才能在不切页的情况下测量两张封面的位置。
   final GlobalKey _contentStackKey = GlobalKey();
+
+  /// 两张封面各自的固定 key：内部歌词切换形变测量始终用它们，
+  /// 外壳则通过 [DetailCoverAnchor] 指向当前激活的那一张。
   final GlobalKey _albumCoverKey = GlobalKey();
   final GlobalKey _heroCoverKey = GlobalKey();
 
@@ -165,6 +172,10 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
 
   @override
   Widget build(BuildContext context) {
+    // 外壳应追踪当前激活的封面。
+    widget.coverAnchor?.currentKey = _lyricsTarget
+        ? _heroCoverKey
+        : _albumCoverKey;
     final backgroundStyle = ref.watch(
       settingsProvider.select(
         (settings) =>
@@ -304,6 +315,9 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
     final longAudio = isLongAudioDuration(
       widget.duration ?? widget.music.duration,
     );
+    final expansion = DetailExpansionScope.maybeOf(context);
+    final expansionActive = expansion?.active ?? false;
+    final coverTakenOver = (expansion?.coverHidden ?? false) || _overlayReady;
     return SafeArea(
       bottom: false,
       child: AlbumSection(
@@ -316,7 +330,8 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
         isFavorite: widget.isFavorite,
         trackId: widget.music.key,
         coverKey: _albumCoverKey,
-        coverOpacity: _overlayReady ? 0 : 1,
+        coverOpacity: coverTakenOver ? 0 : 1,
+        animateIn: !expansionActive,
         onFavoritePressed: widget.onToggleFavorite,
         onSharePressed: widget.onShare,
         isPlaying: widget.isPlaying,
@@ -333,6 +348,8 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
   }
 
   Widget _buildLyricsView(BuildContext context) {
+    final expansion = DetailExpansionScope.maybeOf(context);
+    final coverTakenOver = (expansion?.coverHidden ?? false) || _overlayReady;
     return LyricSection(
       title: widget.music.title,
       artist: widget.music.artist.displayName,
@@ -342,10 +359,10 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
       selectedLyricId: widget.selectedLyricId,
       isLoadingLyrics: widget.isLoadingLyrics,
       heroCover: Opacity(
-        opacity: _overlayReady ? 0 : 1,
+        opacity: coverTakenOver ? 0 : 1,
         child: KeyedSubtree(
           key: _heroCoverKey,
-          child: _CoverArtwork(
+          child: NowPlayingCoverArtwork(
             coverUrl: widget.music.coverUrl,
             dominantColor: widget.dominantColor,
             size: _heroCoverSize(context),
@@ -444,7 +461,7 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
         return Positioned.fromRect(
           rect: rect,
           child: IgnorePointer(
-            child: _CoverArtwork(
+            child: NowPlayingCoverArtwork(
               coverUrl: widget.music.coverUrl,
               dominantColor: widget.dominantColor,
               size: rect.width,
@@ -617,81 +634,6 @@ class _PortraitDetailPageState extends ConsumerState<PortraitDetailPage>
       artist: widget.music.artist.displayName,
       album: widget.music.album,
       duration: widget.duration ?? Duration.zero,
-    );
-  }
-}
-
-/// 详情页使用的封面。尺寸 / 圆角 / 阴影强度都是参数，供 hero 动画插值。
-class _CoverArtwork extends StatelessWidget {
-  final String coverUrl;
-  final Color? dominantColor;
-  final double size;
-  final double borderRadius;
-  final double shadowStrength;
-
-  const _CoverArtwork({
-    required this.coverUrl,
-    required this.size,
-    required this.borderRadius,
-    required this.shadowStrength,
-    this.dominantColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final strength = shadowStrength.clamp(0.0, 1.0);
-    final shadowColor = dominantColor ?? Colors.pink;
-
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(borderRadius),
-        boxShadow: strength <= 0
-            ? null
-            : [
-                BoxShadow(
-                  color: shadowColor.withValues(alpha: 0.32 * strength),
-                  blurRadius: 12 * strength,
-                  offset: Offset(0, 4 * strength),
-                ),
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.28 * strength),
-                  blurRadius: 10 * strength,
-                  offset: Offset(0, 3 * strength),
-                ),
-              ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(borderRadius),
-        child: _buildCoverImage(),
-      ),
-    );
-  }
-
-  Widget _buildCoverImage() {
-    if (coverUrl.isEmpty) {
-      return _buildPlaceholder();
-    }
-
-    return CachedNetworkImage(
-      imageUrl: biliSquareUrl(coverUrl, 640),
-      memCacheWidth: 640,
-      fit: BoxFit.cover,
-      placeholder: (context, url) => _buildPlaceholder(),
-      errorWidget: (context, url, error) => _buildPlaceholder(),
-    );
-  }
-
-  Widget _buildPlaceholder() {
-    return Container(
-      color: Colors.grey[800],
-      alignment: Alignment.center,
-      child: Icon(
-        Icons.music_note,
-        color: Colors.white.withValues(alpha: 0.5),
-        size: size * 0.4,
-      ),
     );
   }
 }

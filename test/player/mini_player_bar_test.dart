@@ -15,6 +15,7 @@ import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/shared/theme/theme_registry.dart';
 import 'package:bilimusic/shared/ui/chrome/bm_chrome.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
+import 'package:bilimusic/shared/widgets/music_cover.dart';
 
 const _previousIcon = Icons.skip_previous_rounded;
 const _nextIcon = Icons.skip_next_rounded;
@@ -105,6 +106,96 @@ void main() {
 
     await gesture.cancel();
   });
+
+  testWidgets('上滑实时上报累计位移，抬手把速度与位移交给宿主', (tester) async {
+    final updates = <double>[];
+    var starts = 0;
+    double? endVelocity;
+    double? endDragY;
+    var legacyExpand = 0;
+
+    await _pumpBar(
+      tester,
+      onExpand: () => legacyExpand++,
+      onExpandDragStart: () => starts++,
+      onExpandDragUpdate: updates.add,
+      onExpandDragEnd: (velocity, dragY) {
+        endVelocity = velocity;
+        endDragY = dragY;
+      },
+    );
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(MiniPlayerBar)),
+    );
+    await gesture.moveBy(const Offset(0, -20));
+    await gesture.moveBy(const Offset(0, -40));
+    await tester.pump();
+
+    expect(starts, 1);
+    expect(updates, isNotEmpty);
+    expect(updates.last, lessThan(-20), reason: '累计位移应随上滑增长');
+    expect(legacyExpand, 0, reason: '有跟手回调时不能抬手直接触发旧展开');
+
+    await gesture.up();
+    await tester.pump();
+
+    expect(endDragY, updates.last);
+    expect(endVelocity, isNotNull);
+    expect(legacyExpand, 0);
+  });
+
+  testWidgets('未提供跟手回调时保留旧的 60px 上滑阈值', (tester) async {
+    var expanded = 0;
+    await _pumpBar(tester, onExpand: () => expanded++);
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(MiniPlayerBar)),
+    );
+    await gesture.moveBy(const Offset(0, -120));
+    await gesture.moveBy(const Offset(0, -120));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    expect(expanded, 1);
+  });
+
+  testWidgets('上滑中途被系统取消时仍会走结束回调收尾', (tester) async {
+    var starts = 0;
+    var ended = 0;
+    await _pumpBar(
+      tester,
+      onExpandDragStart: () => starts++,
+      onExpandDragUpdate: (_) {},
+      onExpandDragEnd: (_, _) => ended++,
+    );
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(MiniPlayerBar)),
+    );
+    await gesture.moveBy(const Offset(0, -30));
+    await gesture.moveBy(const Offset(0, -30));
+    await tester.pump();
+    await gesture.cancel();
+    await tester.pump();
+
+    expect(starts, 1);
+    expect(ended, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('关闭底板时只保留内容，尺寸不变并交给宿主展开边框', (tester) async {
+    await _pumpBar(tester, showChromeSurface: false);
+
+    expect(find.byType(BmChromeSurface), findsNothing);
+    expect(find.byType(MusicCover), findsOneWidget);
+    expect(
+      tester.getSize(find.byType(MiniPlayerBar)).height,
+      BmTokens.miniPlayerHeight,
+    );
+    expect(tester.takeException(), isNull);
+  });
 }
 
 /// 从 [finder] 到 [MiniPlayerBar] 之间的裁剪层（会裁掉越界绘制的那几类）。
@@ -123,7 +214,16 @@ List<Widget> _clippingAncestors(WidgetTester tester, Finder finder) {
 }
 
 /// 起一个只挂迷你播放器的最小页面。
-Future<void> _pumpBar(WidgetTester tester, {bool withMusic = true}) async {
+Future<void> _pumpBar(
+  WidgetTester tester, {
+  bool withMusic = true,
+  bool showChromeSurface = true,
+  VoidCallback? onExpand,
+  VoidCallback? onExpandDragStart,
+  ValueChanged<double>? onExpandDragUpdate,
+  void Function(double velocity, double dragY)? onExpandDragEnd,
+  VoidCallback? onExpandDragCancel,
+}) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -135,7 +235,15 @@ Future<void> _pumpBar(WidgetTester tester, {bool withMusic = true}) async {
         home: Scaffold(
           body: Padding(
             padding: const EdgeInsets.all(BmTokens.miniPlayerInset),
-            child: MiniPlayerBar(onExpand: () {}, onPlayList: () {}),
+            child: MiniPlayerBar(
+              onExpand: onExpand ?? () {},
+              onPlayList: () {},
+              showChromeSurface: showChromeSurface,
+              onExpandDragStart: onExpandDragStart,
+              onExpandDragUpdate: onExpandDragUpdate,
+              onExpandDragEnd: onExpandDragEnd,
+              onExpandDragCancel: onExpandDragCancel,
+            ),
           ),
         ),
       ),
