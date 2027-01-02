@@ -81,6 +81,19 @@ class PlaybackSourceLoader {
   bool get streamPlaybackEnabled =>
       _audioStreamManager != null && kAudioStreamPlaybackEnabled;
 
+  /// 查询某个当前活跃播放源是否已经可以拿到本地完整文件。
+  ///
+  /// 只有播放源对应当前活跃的流任务、且该流任务已经完整下载并导出成功时
+  /// 才返回本地路径；还在拉起 / 下载中，或源不是当前流时返回 null。
+  Future<String?> queryLocalFileForSource(String source) {
+    final manager = _audioStreamManager;
+    final session = _activeStreamSession;
+    if (manager == null || session == null || session.url != source) {
+      return Future<String?>.value(null);
+    }
+    return manager.queryLocalFile(session.key);
+  }
+
   /// 解析并装载 [music] 的播放源，失败时按降级链回退。
   ///
   /// [intent] 是协调器为本次请求分配的播放意图世代。返回 null 表示本次

@@ -631,13 +631,13 @@ class PlayerCoordinator {
       // 下一首时只剩一首要算，90 秒的预载窗口才够用。分析失败只记日志，
       // 不影响播放；AutoMix 关闭时 automix 为空，整段不存在。
       //
-      // 流任务不做 AutoMix：分析器按本地文件解码，经 loopback 边下边分析会受
-      // task 生命周期影响，而且长音频也不该整份分析。
+      // 后台轮询流服务，等完整文件导出后再交给 AutoMix。
       final currentPath = _audioService.currentAudioUrl ?? audio.path;
       if (_automixOn &&
           currentPath.isNotEmpty &&
-          !DualAudioService.isRemoteSource(currentPath)) {
-        automix?.warmCurrent(currentPath);
+          !(DualAudioService.isRemoteSource(currentPath) &&
+              isLongAudioDuration(detailedMusic.duration))) {
+        unawaited(_warmAutomixCurrent(intent: intent, source: currentPath));
       }
 
       // 实时音质：记录实际命中的流音质（回退后可能与请求的不同）
@@ -1486,6 +1486,77 @@ class PlayerCoordinator {
     }
   }
 
+  /// 轮询流任务是否已导出本地文件的间隔。
+  static const Duration _automixStreamPollInterval = Duration(
+    milliseconds: 200,
+  );
+
+  /// 等待流任务完整下载并导出本地文件的上限。
+  ///
+  /// 超时就放弃本次 AutoMix，回退固定过渡。
+  static const Duration _automixStreamWaitTimeout = Duration(seconds: 45);
+
+  bool _isSourceActive(String source) {
+    final active = _audioService.currentAudioUrl;
+    return active == null || active.isEmpty || active == source;
+  }
+
+  /// 把播放源解析成 AutoMix 可读取的本地文件路径。
+  ///
+  /// 本地路径直接返回；边下边播的 loopback 地址则轮询流服务，等流任务
+  /// 完整下载并导出到音乐缓存后再返回。调用方切歌 / 关闭 AutoMix 时
+  /// [isCurrent] 返回 false，轮询立即中止。
+  Future<String?> _resolveAutomixSourcePath(
+    String source, {
+    required bool Function() isCurrent,
+  }) async {
+    if (source.isEmpty) return null;
+    if (!DualAudioService.isRemoteSource(source)) return source;
+    final deadline = DateTime.now().add(_automixStreamWaitTimeout);
+    while (true) {
+      if (!isCurrent()) return null;
+      String? local;
+      try {
+        local = await _sourceLoader.queryLocalFileForSource(source);
+      } on Object catch (error) {
+        debugPrint('[PlayerCoordinator] 查询流任务本地文件失败: $error');
+        return null;
+      }
+      if (local != null && local.isNotEmpty) {
+        return isCurrent() ? local : null;
+      }
+      if (!isCurrent()) return null;
+      if (!DateTime.now().isBefore(deadline)) {
+        debugPrint('[PlayerCoordinator] AutoMix 等待流任务导出本地文件超时，放弃');
+        return null;
+      }
+      await Future<void>.delayed(_automixStreamPollInterval);
+    }
+  }
+
+  /// 后台预热当前曲目的 AutoMix 分析（流任务完成后才开始）。
+  Future<void> _warmAutomixCurrent({
+    required int intent,
+    required String source,
+  }) async {
+    final service = automix;
+    if (service == null || !_settingsManager.automixEnabled) return;
+    final local = await _resolveAutomixSourcePath(
+      source,
+      isCurrent: () =>
+          _isCurrentIntent(intent) &&
+          _settingsManager.automixEnabled &&
+          _isSourceActive(source),
+    );
+    if (local == null) return;
+    if (!_isCurrentIntent(intent) ||
+        !_settingsManager.automixEnabled ||
+        !_isSourceActive(source)) {
+      return;
+    }
+    service.warmCurrent(local);
+  }
+
   /// 后台为「当前曲 → 下一首」准备 AutoMix 过渡参数。
   ///
   /// 调用方不 await：分析与预载互不阻塞。这里的进度比 [_triggerPreload] 慢
@@ -1510,14 +1581,44 @@ class PlayerCoordinator {
     // 同一首（单曲循环时预载的就是当前曲）没有「A → B」可对齐：跳过 AutoMix，
     // 让原有 loop / 固定 crossfade 语义原样接管，不去猜一个入口点。
     if (fromPath == toPath) return;
+    // 长音频流任务不整份分析；本地长音频保持原有行为。
+    if (DualAudioService.isRemoteSource(fromPath) &&
+        isLongAudioDuration(_playlistService.currentMusic?.duration)) {
+      debugPrint('[PlayerCoordinator] 长音频流任务不做 AutoMix，跳过规划');
+      return;
+    }
 
     // 校验基准：await 之前取一次，回来对比。意图世代已经覆盖大部分切换，
     // 索引再挡一层「同一世代内队列被编辑 / 指针漂移」。
     final currentIndexAtStart = _playlistService.currentIndexSync;
+    bool stillCurrent() =>
+        _isCurrentIntent(intent) &&
+        _settingsManager.automixEnabled &&
+        currentIndexAtStart == _playlistService.currentIndexSync &&
+        _queueEntryMatches(nextIndex, nextMusic);
+
+    // 轮询流服务等任务完成并导出本地文件，再把本地路径交给 AutoMix 分析 / 渲染片段。
+    final fromLocal = await _resolveAutomixSourcePath(
+      fromPath,
+      isCurrent: () => stillCurrent() && _isSourceActive(fromPath),
+    );
+    if (fromLocal == null) return;
+    final toLocal = await _resolveAutomixSourcePath(
+      toPath,
+      isCurrent: stillCurrent,
+    );
+    if (toLocal == null) return;
+    if (!stillCurrent()) {
+      debugPrint('[PlayerCoordinator] AutoMix 计划已过期，丢弃 ${nextMusic.title}');
+      return;
+    }
 
     AutomixCue? cue;
     try {
-      cue = await automix.prepareTransition(fromPath: fromPath, toPath: toPath);
+      cue = await automix.prepareTransition(
+        fromPath: fromLocal,
+        toPath: toLocal,
+      );
     } catch (e) {
       // 接口约定失败返回 null；这里再兜一层，引擎的任何异常都不许冒到播放链路。
       debugPrint('[PlayerCoordinator] AutoMix 规划失败（回退固定 crossfade）: $e');
@@ -1559,8 +1660,8 @@ class PlayerCoordinator {
       _prepareAutomixSegment(
         intent,
         nextIndex,
-        fromPath,
-        toPath,
+        fromLocal,
+        toLocal,
         nextMusic,
         cue,
       ),

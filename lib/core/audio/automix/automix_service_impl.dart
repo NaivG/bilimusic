@@ -104,6 +104,12 @@ class DefaultAutomixService implements AutomixService {
   void warmCurrent(String path) {
     if (_disposed || path.isEmpty) return;
     final norm = _normalize(path);
+    if (norm.isEmpty || _isRemoteSource(norm)) {
+      if (norm.isNotEmpty) {
+        debugPrint('[AutoMix] 非本地文件源（流任务 loopback / URL），跳过分析');
+      }
+      return;
+    }
     if (_memory.containsKey(norm) || _inflight.containsKey(norm)) return;
     unawaited(
       _ensureAnalysis(norm).catchError((Object error, StackTrace stack) {
@@ -121,6 +127,10 @@ class DefaultAutomixService implements AutomixService {
     if (_disposed || fromPath.isEmpty || toPath.isEmpty) return null;
     final from = _normalize(fromPath);
     final to = _normalize(toPath);
+    if (_isRemoteSource(from) || _isRemoteSource(to)) {
+      debugPrint('[AutoMix] 非本地文件源（流任务 loopback / URL），跳过过渡分析');
+      return null;
+    }
     try {
       final a = await _ensureAnalysis(from);
       if (a == null) {
@@ -193,6 +203,10 @@ class DefaultAutomixService implements AutomixService {
     if (_disposed || fromPath.isEmpty || toPath.isEmpty) return null;
     final from = _normalize(fromPath);
     final to = _normalize(toPath);
+    if (_isRemoteSource(from) || _isRemoteSource(to)) {
+      debugPrint('[AutoMix] 非本地文件源（流任务 loopback / URL），跳过片段渲染');
+      return null;
+    }
     try {
       final invalid = _validateCue(cue);
       if (invalid != null) {
@@ -560,7 +574,7 @@ class DefaultAutomixService implements AutomixService {
   ///
   /// 同一路径并发调用共享同一个 Future（单飞），不会重复解码 / 分析。
   Future<automix.TrackAnalysis?> _ensureAnalysis(String norm) {
-    if (_disposed || norm.isEmpty) {
+    if (_disposed || norm.isEmpty || _isRemoteSource(norm)) {
       return Future<automix.TrackAnalysis?>.value(null);
     }
     final cached = _memory[norm];
@@ -677,6 +691,11 @@ class DefaultAutomixService implements AutomixService {
 
   bool _isCurrent(String norm, int epoch) =>
       !_disposed && (_epochs[norm] ?? 0) == epoch;
+
+  /// 是否为流任务 / 网络地址而不是本地文件路径。
+  ///
+  /// AutoMix 的分析 / 片段渲染按本地文件 stat 与生命周期工作，不能把这类地址当文件处理。
+  static bool _isRemoteSource(String path) => path.contains('://');
 
   /// 统一路径形态：绝对路径 + 规范化分隔符，保证 warmCurrent 与
   /// prepareTransition 用同一把键。`content://` 之类非文件路径原样保留。

@@ -82,6 +82,11 @@ final class AudioStreamSession {
   /// 幂等释放。重复调用共享同一次清理。
   Future<void> release() => _releaseFuture ??= _manager._release(this);
 
+  /// 查询这条流是否已完整下载并可导出为本地文件。
+  ///
+  /// 还没下完 / 正在拉起时返回 null；完成后导出到音乐缓存并返回本地路径。
+  Future<String?> queryLocalFile() => _manager.queryLocalFile(key);
+
   /// 离线目录已经拿到完整文件：释放时直接删除分片，不再转正到音乐缓存。
   Future<void> markExternallySaved() async {
     _entry.skipPromotion = true;
@@ -386,6 +391,70 @@ final class AudioStreamManager {
     }
   }
 
+  /// 查询某个流任务 key 是否已完整下载，并在完成后导出成本地文件路径。
+  ///
+  /// 任务还在拉起或下载中时返回 null；完成后导出到音乐缓存并返回路径。查询会先
+  /// 等待 `_opening` 里正在拉起的任务。
+  Future<String?> queryLocalFile(String key) async {
+    if (_disposed || key.isEmpty) return null;
+
+    final opening = _opening[key];
+    if (opening != null) {
+      try {
+        await opening;
+      } on Object {
+        return null;
+      }
+      if (_disposed) return null;
+    }
+
+    final entry = _entries[key];
+    if (entry == null) return null;
+
+    final cachedPath = entry.localFilePath;
+    if (cachedPath != null) {
+      try {
+        if (await File(cachedPath).exists()) return cachedPath;
+      } on FileSystemException {
+        // 当作导出文件已被淘汰，下面尝试从分片重新导出。
+      }
+      entry.localFilePath = null;
+    }
+
+    if (entry.task.state != AudioStreamTaskState.complete) return null;
+
+    final pending = entry.localFileExport;
+    if (pending != null) return pending;
+
+    late final Future<String?> future;
+    future = _exportLocalFile(key, entry).whenComplete(() {
+      if (identical(entry.localFileExport, future)) {
+        entry.localFileExport = null;
+      }
+    });
+    entry.localFileExport = future;
+    return future;
+  }
+
+  Future<String?> _exportLocalFile(String key, _AudioStreamEntry entry) async {
+    if (entry.task.state != AudioStreamTaskState.complete) return null;
+    entry.beginExport();
+    try {
+      final path = await _materializeToCache(key, entry.task.readAllBytes());
+      if (path == null || path.isEmpty) return null;
+      entry.localFilePath = path;
+      // 已经落到音乐缓存：播放结束释放分片时直接删除，不必再转正一次。
+      entry.skipPromotion = true;
+      _log('按需导出本地文件 $key');
+      return path;
+    } on Object catch (error) {
+      _log('按需导出本地文件 $key 失败: $error');
+      return null;
+    } finally {
+      entry.endExport();
+    }
+  }
+
   /// 获取一个不发布 loopback 地址的整份缓存句柄。
   ///
   /// 本地流端点不可用时用它兜底：同一个 task 先 `ensureComplete()`，再
@@ -680,8 +749,15 @@ final class _AudioStreamEntry {
   /// 引用计数：active、standby 与离线下载可以共享同一个 task。
   int refs = 0;
 
-  /// 离线目录已经拿到完整文件：释放时删除分片，不转正到音乐缓存。
+  /// 离线目录已经拿到完整文件 / 已按需导出到音乐缓存：释放时删除分片，
+  /// 不再转正到音乐缓存。
   bool skipPromotion = false;
+
+  /// 完整任务按需导出的本地文件路径（[AudioStreamManager.queryLocalFile]）。
+  String? localFilePath;
+
+  /// 同一条任务的导出单飞。
+  Future<String?>? localFileExport;
 
   int exports = 0;
   Completer<void>? _exportsDrained;

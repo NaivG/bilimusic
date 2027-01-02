@@ -118,6 +118,34 @@ class _FakeRangeDecoder extends AutomixDecoder {
   }
 }
 
+/// 记录整曲 / 切片解码调用次数；用于验证非本地源在解码前就被拦下。
+class _CountingAllDecoder extends AutomixDecoder {
+  int decodeCalls = 0;
+  int rangeCalls = 0;
+
+  @override
+  Future<automix.DecodedAudio?> decode(
+    String path, {
+    int sampleRate = 22050,
+    int channels = 2,
+  }) async {
+    decodeCalls++;
+    return null;
+  }
+
+  @override
+  Future<automix.DecodedAudio?> decodeRange(
+    String path, {
+    required double startSeconds,
+    required double durationSeconds,
+    int sampleRate = 48000,
+    int channels = 2,
+  }) async {
+    rangeCalls++;
+    return null;
+  }
+}
+
 /// 假 worker：渲染永远失败，用于验证 service 的降级路径。
 class _FailingRenderWorker extends AutomixWorker {
   int renderCalls = 0;
@@ -641,6 +669,52 @@ void main() {
       expect(leftovers, isEmpty, reason: '失败路径留下了残文件: $leftovers');
     }
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('边下边播的 loopback 源不进入 AutoMix（不 stat / 不解码 / 不渲染）', () async {
+    const loopback =
+        'http://127.0.0.1:56409/audio/3fba2452d240203d24e3f8f7c297821d';
+    final tempDir = _tempDir('loopback');
+    final local = _writeTrackFixture(tempDir, 'local.wav');
+    final segmentDir = Directory(p.join(tempDir.path, 'segments'));
+    final decoder = _CountingAllDecoder();
+    final service = DefaultAutomixService(
+      kvGet: (_) async => null,
+      kvSet: (_, _) async {},
+      decoder: decoder,
+      segmentDirectory: segmentDir,
+    );
+    addTearDown(service.dispose);
+
+    expect(
+      await service.prepareTransition(fromPath: loopback, toPath: local),
+      isNull,
+    );
+    expect(
+      await service.prepareTransition(fromPath: local, toPath: loopback),
+      isNull,
+    );
+    expect(service.cueFor(loopback, local), isNull);
+
+    service.warmCurrent(loopback);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(
+      await service.prepareSegment(
+        fromPath: loopback,
+        toPath: local,
+        cue: const AutomixCue(
+          exitSeconds: 5,
+          entrySeconds: 2,
+          overlapSeconds: 2,
+          mode: 'filter_swap',
+        ),
+      ),
+      isNull,
+    );
+    expect(decoder.decodeCalls, 0, reason: 'loopback 源不应触发整曲解码');
+    expect(decoder.rangeCalls, 0, reason: 'loopback 源不应触发切片解码');
+    expect(segmentDir.existsSync(), isFalse, reason: '跳过的请求不应创建片段缓存目录');
+  }, timeout: const Timeout(Duration(minutes: 1)));
 
   test('worker render：12 s 片段耗时（桌面 JIT 性能参考）', () async {
     final tempDir = _tempDir('bench');

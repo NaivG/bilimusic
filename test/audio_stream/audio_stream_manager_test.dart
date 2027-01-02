@@ -12,6 +12,7 @@ import 'package:bilimusic/domain/artist.dart';
 import 'package:bilimusic/domain/music.dart';
 
 import 'support/fake_cdn_server.dart';
+import 'support/fake_range_fetcher.dart';
 
 Uint8List _payload(int length) =>
     Uint8List.fromList(List<int>.generate(length, (i) => i % 251));
@@ -116,6 +117,76 @@ void main() {
     expect(cdn.requests.length, requestsBefore);
 
     await again.release();
+  });
+
+  test('queryLocalFile：先等正在拉起的任务，完成后导出本地文件', () async {
+    final gate = Completer<Directory>();
+    final fetchGate = Completer<void>();
+    final materialized = <String, Uint8List>{};
+    late final FakeRangeFetcher fetcher;
+    fetcher = FakeRangeFetcher(bytes, blockSize: 16 * 1024);
+    fetcher.onFetch = (request) async {
+      await fetchGate.future;
+      return fetcher.responseFor(request);
+    };
+    final querying = AudioStreamManager(
+      urlResolver: (music, qualityId, cid) async => cdn.uri.toString(),
+      directoryProvider: () => gate.future,
+      chunkSize: 64 * 1024,
+      fetcherFactory: () => fetcher,
+      adoptToCache: (_, _) async => false,
+      materializeToCache: (key, stream) async {
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in stream) {
+          builder.add(chunk);
+        }
+        final data = builder.takeBytes();
+        materialized[key] = data;
+        final file = File(p.join(root.path, '$key.m4a'));
+        await file.writeAsBytes(data);
+        return file.path;
+      },
+      log: (_) {},
+    );
+    final music = _music();
+    final key = AudioStreamManager.cacheKeyFor(music, resolution);
+
+    try {
+      final opening = querying.open(music: music, resolution: resolution);
+      // 让 _opening 先登记，但目录 provider 还没完成（任务仍在拉起）。
+      await Future<void>.delayed(Duration.zero);
+      var queryDone = false;
+      String? firstQuery;
+      final pending = querying.queryLocalFile(key).then((value) {
+        queryDone = true;
+        firstQuery = value;
+        return value;
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(
+        queryDone,
+        isFalse,
+        reason: '任务正在拉起时应等待 _opening，而不是立即当成不存在返回 null',
+      );
+
+      gate.complete(root);
+      final session = await opening;
+      expect(await pending, isNull, reason: '任务还在下载，查询应返回 null');
+      expect(firstQuery, isNull);
+
+      fetchGate.complete();
+      await session.task.ensureComplete();
+      final path = await querying.queryLocalFile(key);
+      expect(path, isNotNull);
+      expect(materialized[key], bytes);
+      expect(await File(path!).readAsBytes(), bytes);
+
+      // 已经导出到音乐缓存：释放时直接删除分片，不再重复转正。
+      await session.release();
+      expect(Directory(p.join(root.path, key)).existsSync(), isFalse);
+    } finally {
+      await querying.dispose();
+    }
   });
 
   test('acquireDownload 等整首完成并给出本地文件，release 后删除分片', () async {
