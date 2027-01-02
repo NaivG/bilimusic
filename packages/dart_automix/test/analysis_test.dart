@@ -345,7 +345,7 @@ void main() {
       );
 
       expect(out['version'], '2.0');
-      expect(out['engine_version'], '2.1.0-dart2');
+      expect(out['engine_version'], '2.2.0-dart2');
       expect(out['duration_s'] as double, closeTo(dur, 1e-3));
       expect(out['bpm'] as double, greaterThan(60.0));
       expect(out['beat_period_s'] as double, greaterThan(0.2));

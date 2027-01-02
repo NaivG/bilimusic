@@ -6,22 +6,18 @@ import '../core/biquad.dart';
 import '../core/dsp_math.dart';
 import '../core/resample.dart';
 
-/// Alignment helpers ported from `engine/align.py` (the subset the renderer
-/// uses; the tempo/period search lives in `period.dart`, owned by analysis).
+/// 对齐辅助函数（渲染器使用的子集；速度 / 周期搜索见 `period.dart`）。
 ///
-/// Conventions:
-///   * the 30–120 Hz band is filtered **per channel** and then averaged to mono
-///     (same as the Python reference);
-///   * all onsets are 1 ms-hop energy slopes, `onset[i]` at `i * dt` seconds;
-///   * `snapToOnset` / `snapBeats` only use single-track information — never
-///     cross-track waveform correlation.
+/// 约定：
+///   * 30–120 Hz 频段按声道分别滤波后再平均成单声道；
+///   * 所有 onset 都是 1 ms hop 的能量斜率，`onset[i]` 位于 `i * dt` 秒；
+///   * `snapToOnset` / `snapBeats` 只使用单曲信息，不做跨曲波形相关。
 
 const double lowLo = 30.0;
 const double lowHi = 120.0;
 const int lagFs = 1000; // working sample rate of the 1 kHz low band
 
-/// scipy.signal.butter(order, [lo, hi], btype='band', output='sos') +
-/// sosfiltfilt (zero-phase). Returns the same shape as [x].
+/// 零相位带通滤波（Butterworth 带通 SOS 双向滤波），输出形状与 [x] 相同。
 AudioBuffer bandpass(
   AudioBuffer x,
   int sr, {
@@ -39,8 +35,8 @@ AudioBuffer bandpass(
   return AudioBuffer(sr, out);
 }
 
-/// 30–120 Hz band-pass + mono + resample to [targetSr] (1000 Hz by default):
-/// the working signal for fine lag / drift style alignment.
+/// 30–120 Hz 带通 + 单声道 + 重采样到 [targetSr]（默认 1000 Hz），用于
+/// 细粒度延迟 / 漂移对齐。
 Float64List lowMono1k(AudioBuffer x, int sr, {int targetSr = lagFs}) {
   var y = bandpass(x, sr).mono;
   if (sr != targetSr) {
@@ -61,8 +57,8 @@ class LowOnsetSeries {
   int get length => onset.length;
 }
 
-/// `engine/align.py::low_energy_onsets`: band-pass, mono, frame RMS, positive
-/// diff, 3-tap `[0.25, 0.5, 0.25]` smoothing.
+/// 低频能量 onset：带通、单声道、分帧 RMS、正向差分，再做 3 点
+/// `[0.25, 0.5, 0.25]` 平滑。
 LowOnsetSeries lowEnergyOnsets(AudioBuffer x, int sr, {double hopMs = 1.0}) {
   final y = bandpass(x, sr).mono;
   final hop = math.max(1, (hopMs * sr / 1000.0).round());
@@ -81,7 +77,7 @@ LowOnsetSeries lowEnergyOnsets(AudioBuffer x, int sr, {double hopMs = 1.0}) {
     }
     energy[i] = math.sqrt(acc / hop);
   }
-  // np.diff(energy, prepend=energy[0]) -> onset[0] == 0
+  // 前向差分，onset[0] 恒为 0
   final onset = Float64List(n);
   for (var i = 1; i < n; i++) {
     final d = energy[i] - energy[i - 1];
@@ -92,8 +88,7 @@ LowOnsetSeries lowEnergyOnsets(AudioBuffer x, int sr, {double hopMs = 1.0}) {
   return LowOnsetSeries(sm, energy, hop / sr);
 }
 
-/// 30–120 Hz onset envelope with a 5 ms hop (coarse-lag helper; not used by
-/// render, kept for parity with the reference module).
+/// 5 ms hop 的 30–120 Hz onset 包络（粗延迟辅助）。
 Float64List lowOnsetEnvelope(AudioBuffer x, int sr, {double hopMs = 5.0}) {
   final y = bandpass(x, sr).mono;
   final hop = math.max(1, (hopMs * sr / 1000.0).round());
@@ -286,7 +281,7 @@ Map<String, dynamic> phaseLock(
 
   var bestD = 0.0;
   var bestS = -1.0;
-  // np.arange(-search_ms, search_ms + 0.5, 1.0)
+  // 在 ±searchMs 内以 1 ms 步长搜索
   final nSteps = (searchMs * 2.0 + 0.5 + 1e-9).floor();
   for (var i = 0; i <= nSteps; i++) {
     final dMs = -searchMs + i.toDouble();
@@ -344,7 +339,7 @@ Map<String, dynamic> phaseLockSegments(
   };
 }
 
-/// Python/numpy `round` (banker's rounding, ties to even) as an int.
+/// 四舍六入五成双（ties to even）取整。
 int _rint(double v) {
   if (!v.isFinite) return 0;
   final f = v.floorToDouble();

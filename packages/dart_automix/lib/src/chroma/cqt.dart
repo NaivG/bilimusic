@@ -1,25 +1,16 @@
-/// Faithful port of librosa 1.0.1 constant-Q transform (the specification is
-/// `librosa/core/constantq.py::vqt` with `gamma=0`, as called by
-/// `librosa/feature/spectral.py::chroma_cqt` from `chroma_cens`).
+/// 常数 Q 变换（CQT）。
 ///
-/// The Python engine calls:
-/// ```python
-/// librosa.feature.chroma_cens(y, sr, hop_length=max(2048, round(0.25*sr)))
-/// ```
-/// with every other argument default, i.e. `fmin=None` (C1), `tuning=None`
-/// (auto tuning), `n_chroma=12`, `n_octaves=7`, `bins_per_octave=36`,
-/// `cqt_mode='full'`, `filter_scale=1`, `norm=1`, `sparsity=0.01`,
-/// `window='hann'`, `scale=True`, `pad_mode='constant'`,
-/// `res_type='soxr_hq'`.
+/// 参数：自动 tuning、C1（`fmin` 可覆盖）、`n_chroma=12`、`n_octaves=7`、
+/// `bins_per_octave=36`、`filter_scale=1`、L1 归一化、`sparsity=0.01`、
+/// Hann 窗、`pad_mode='constant'`。
 ///
-/// Algorithm (Schörkhuber & Klapuri recursive sub-sampling):
-///   * build the `n_octaves * bins_per_octave` geometric center frequencies,
-///   * estimate tuning from `piptrack` (auto tuning) and shift `fmin`,
-///   * for each octave, build the 36 windowed complex-exponential filters at
-///     the current (downsampled) rate, FFT them, project the rectangular-window
-///     STFT of the octave's signal onto them,
-///   * decimate the signal by 2 between octaves (halving the hop as well),
-///   * |response| / sqrt(filter length) is the CQT magnitude.
+/// 算法（Schörkhuber & Klapuri 递归降采样）：
+///   * 构造 `n_octaves * bins_per_octave` 个几何中心频率；
+///   * 用 `piptrack` 估计 tuning 并平移 `fmin`；
+///   * 每个八度在当前（降采样后的）采样率构造 36 个加窗复指数滤波器，
+///     做 FFT 后与矩形窗 STFT 投影；
+///   * 八度之间按 2 降采样（hop 同步减半）；
+///   * |响应| / sqrt(滤波器长度) 即 CQT 幅值。
 library;
 
 import 'dart:math' as math;
@@ -31,22 +22,22 @@ import '../core/dsp_math.dart';
 import '../core/fft.dart';
 import '../core/resample.dart';
 
-/// `librosa.note_to_hz('C1')` = 440 * 2^((24-69)/12).
+/// 中央 C 下方四个八度的频率：440 * 2^((24-69)/12)。
 const double c1Hz = 32.703195662574829;
 
-/// ENBW of a Hann window (`librosa.filters.WINDOW_BANDWIDTHS['hann']`).
+/// Hann 窗的等效噪声带宽。
 const double _hannEnbw = 1.5;
 
-/// Result of [cqtMagnitude].
+/// [cqtMagnitude] 的结果。
 class CqtResult {
-  /// `nBins x T` magnitudes: `magnitude[b][t]`.
+  /// `nBins x T` 幅值矩阵：`magnitude[b][t]`。
   final List<Float64List> magnitude;
   final int frames;
 
-  /// Auto-estimated tuning (fractions of a CQT bin), or the override.
+  /// 自动估计的 tuning（CQT bin 的小数部分），或调用方覆盖值。
   final double tuning;
 
-  /// Tuned `fmin` in Hz (`C1 * 2^(tuning / bins_per_octave)`).
+  /// 校准后的 `fmin`（Hz）：`C1 * 2^(tuning / bins_per_octave)`。
   final double fmin;
 
   const CqtResult({
@@ -58,13 +49,11 @@ class CqtResult {
 }
 
 // --------------------------------------------------------------------------- //
-// Tuning estimation (librosa.core.pitch.estimate_tuning + piptrack)
+// Tuning 估计
 // --------------------------------------------------------------------------- //
-/// `librosa.estimate_tuning(y=y, sr=sr, bins_per_octave=binsPerOctave)`.
-///
-/// piptrack: Hann-windowed STFT (n_fft=2048, hop=512, centered, zero padded),
-/// local maxima with `S[k] > 0.1 * max_frame`, parabolic interpolation in
-/// magnitude; then the histogram peak of the bin residuals.
+/// 估计 tuning：Hann 窗 STFT（n_fft=2048，hop=512，居中、补零），对
+/// `S[k] > 0.1 * max_frame` 的局部极大值做幅值抛物线插值，再取 bin 残差
+/// 直方图的峰值。
 double estimateTuning(
   Float64List y,
   int sr, {
@@ -142,7 +131,7 @@ double estimateTuning(
   }
   if (residuals.isEmpty) return 0.0;
 
-  // np.histogram(residual, np.linspace(-0.5, 0.5, ceil(1/resolution)+1))
+  // 残差在 [-0.5, 0.5] 上按 resolution 分箱统计直方图
   final nEdges = (1.0 / resolution).ceil() + 1;
   final nHist = nEdges - 1;
   final counts = List<int>.filled(nHist, 0);
@@ -160,15 +149,15 @@ double estimateTuning(
       best = i;
     }
   }
-  // np.linspace(-0.5, 0.5, nEdges)[best] — left edge of the peak bin.
+  // 峰值所在箱的左边界
   final step = 1.0 / (nEdges - 1);
   return -0.5 + step * best;
 }
 
 // --------------------------------------------------------------------------- //
-// Wavelet basis
+// 小波基
 // --------------------------------------------------------------------------- //
-/// librosa `filters._relative_bandwidth` for a geometric frequency set.
+/// 几何频率集合的相对带宽。
 Float64List _relativeBandwidth(Float64List freqs) {
   final n = freqs.length;
   final out = Float64List(n);
@@ -199,7 +188,7 @@ class _WaveletLengths {
   const _WaveletLengths(this.lengths, this.fCutoff);
 }
 
-/// librosa `filters.wavelet_lengths` (gamma = 0).
+/// 各频率的小波长度（gamma = 0）。
 _WaveletLengths _waveletLengths(
   Float64List freqs,
   double sr,
@@ -219,7 +208,7 @@ _WaveletLengths _waveletLengths(
   return _WaveletLengths(lengths, fc);
 }
 
-/// Frequency-domain filter basis for one octave.
+/// 单个八度的频域滤波器基。
 class FilterBasis {
   final int nFft;
   final int nHalf; // nFft ~/ 2 + 1
@@ -227,10 +216,8 @@ class FilterBasis {
   final Float64List re;
   final Float64List im;
 
-  /// Per-filter nonzero span `[spanStart[k], spanEnd[k])` in the half
-  /// spectrum (empty when spanEnd <= spanStart).  After `sparsify_rows` the
-  /// basis rows are confined to a few dozen bins, so the projection only walks
-  /// those.
+  /// 每个滤波器在半谱中的非零范围 `[spanStart[k], spanEnd[k])`（空集时
+  /// spanEnd <= spanStart）。稀疏化后每行只覆盖几十个 bin，投影只遍历这些 bin。
   final Int32List spanStart;
   final Int32List spanEnd;
 
@@ -253,16 +240,12 @@ class FilterBasis {
   }
 }
 
-/// librosa `core.constantq.__vqt_filter_fft` with window='hann', gamma=0.
+/// 构造单个八度的频域滤波器基（Hann 窗，gamma=0）。
 ///
-/// [fftScale] is the `sqrt(sr / my_sr)` downsampling compensation applied by
-/// `vqt` to the finished basis.
+/// [fftScale] 是降采样补偿系数 `sqrt(sr / my_sr)`。
 ///
-/// [sparsity] mirrors `librosa.util.sparsify_rows(quantile=sparsity)`: in each
-/// filter row, coefficients below the magnitude that carries `sparsity` of the
-/// row's total are set to zero.  This is not cosmetic: those coefficients
-/// dominate the far-out-of-window leakage, which sets the CENS values of the
-/// (mostly silent) first/last frames.
+/// [sparsity] 稀疏化：每行把幅值低于累计占比 `sparsity` 阈值的系数置零。
+/// 这些系数决定窗外泄漏，会影响首尾近静音帧的 CENS 值。
 FilterBasis vqtFilterFft(
   Float64List freqs,
   double sr,
@@ -301,13 +284,13 @@ FilterBasis vqtFilterFft(
     final halfLen = len / 2.0;
     final start = -halfLen.ceil();
     final n = halfLen.floor() + halfLen.ceil();
-    // `__float_window('hann')`: periodic Hann of the (integer) filter length.
+    // 周期 Hann 窗，长度取整数滤波器长度。
     final win = n > 1 ? hannPeriodic(n) : Float64List(n);
     var wsum = 0.0;
     for (final v in win) {
       wsum += v;
     }
-    // L1 normalization (norm=1) folded together with `basis *= lengths/n_fft`.
+    // L1 归一化与 `basis *= lengths/n_fft` 合并计算。
     final g = wsum > 0.0 ? (len / nFft) / wsum : 0.0;
     final lpad = (nFft - n) ~/ 2;
     for (var i = 0; i < nFft; i++) {
@@ -327,7 +310,7 @@ FilterBasis vqtFilterFft(
       re[off + f] = c.x * fftScale;
       im[off + f] = c.y * fftScale;
     }
-    // librosa.util.sparsify_rows(quantile=sparsity) on the finished row.
+    // 对完成的行做稀疏化。
     if (sparsity > 0.0) {
       final mags = Float64List(nHalf);
       var total = 0.0;
@@ -341,7 +324,7 @@ FilterBasis vqtFilterFft(
       if (total > 0.0) {
         final sorted = Float64List.fromList(mags)..sort();
         var cumulative = 0.0;
-        var threshIdx = 0; // np.argmin(all-False) == 0
+        var threshIdx = 0;
         for (var f = 0; f < nHalf; f++) {
           cumulative += sorted[f] / total;
           if (cumulative >= sparsity) {
@@ -358,8 +341,7 @@ FilterBasis vqtFilterFft(
         }
       }
     }
-    // Track the first/last nonzero bin of the row so the projection can skip
-    // the (large) empty spectrum outside the filter's support.
+    // 记录行内首尾非零 bin，投影时跳过滤波器支撑外的空白区域。
     var s0 = nHalf;
     var s1 = 0;
     for (var f = 0; f < nHalf; f++) {
@@ -374,8 +356,7 @@ FilterBasis vqtFilterFft(
   return FilterBasis(nFft, nHalf, nf, re, im, spanStart, spanEnd);
 }
 
-/// librosa `core.constantq.__cqt_response`: rectangular-window STFT of [y]
-/// projected onto [basis].  Returns one magnitude row per filter.
+/// 对 [y] 做矩形窗 STFT 并投影到 [basis]，每个滤波器返回一行幅值。
 List<Float64List> cqtResponse(
   Float64List y,
   int hop,
@@ -401,7 +382,7 @@ List<Float64List> cqtResponse(
   final yLen = y.length;
   for (var t = 0; t < nFrames; t++) {
     final start = t * hop - half;
-    // Only fill the overlapping part, zero elsewhere.
+    // 只填充重叠部分，其余置零。
     final from = math.max(0, -start);
     final to = math.min(nFft, yLen - start);
     if (from > 0 || to < nFft) {
@@ -463,8 +444,7 @@ int _earlyDownsampleCount(
   return math.min(count1, count2);
 }
 
-/// Decimate by two exactly like `librosa.resample(..., 2, 1, scale=True)`:
-/// amplitude-preserving anti-aliased decimation times `sqrt(2)`.
+/// 2 倍抗混叠降采样并乘 `sqrt(2)` 保持幅值。
 Float64List _decimate2(Float64List x) {
   final d = resamplePoly(x, 1, 2);
   const sqrt2 = 1.4142135623730951;
@@ -474,8 +454,7 @@ Float64List _decimate2(Float64List x) {
   return d;
 }
 
-/// librosa `cqt(y, sr, hop_length, fmin, bins_per_octave, n_bins, tuning)` →
-/// magnitudes (abs of the complex CQT), as `nBins x T`.
+/// 计算 CQT 幅值（复 CQT 的绝对值），形状为 `nBins x T`。
 CqtResult cqtMagnitude(
   Float64List y,
   int sr, {
@@ -494,7 +473,7 @@ CqtResult cqtMagnitude(
   final fminV = fminBase * math.pow(2.0, tune / binsPerOctave);
   final nBins = nOctaves * binsPerOctave;
 
-  // librosa.interval_frequencies(intervals='equal', tuning=0)
+  // 等间隔（按八度几何分布）频率网格
   final freqs = Float64List(nBins);
   var idx = 0;
   for (var o = 0; o < nOctaves; o++) {
@@ -511,7 +490,7 @@ CqtResult cqtMagnitude(
     filterScale: filterScale,
   );
 
-  // __early_downsample
+  // 提前降采样
   var curY = y;
   var curSr = srOrig;
   var curHop = hop;
@@ -554,8 +533,8 @@ CqtResult cqtMagnitude(
     final subFreqs = Float64List.fromList(freqs.sublist(lo, hi));
     final subAlpha = Float64List.fromList(alpha.sublist(lo, hi));
     final swOct = Stopwatch()..start();
-    // vqt: fft_basis *= sqrt(sr / my_sr) where `sr` is the (possibly early
-    // downsampled) sample rate shared by all octaves.
+    // vqt：fft_basis *= sqrt(sr / my_sr)，sr 为所有八度共享的（可能已提前
+    // 降采样的）采样率。
     final basis = vqtFilterFft(
       subFreqs,
       curSr,
@@ -592,15 +571,13 @@ CqtResult cqtMagnitude(
     }
   }
 
-  // __trim_stack: trim every octave to the shortest column count.
+  // 把所有八度裁剪到最短列数。
   var frames = responses.isEmpty ? 0 : responses.first[0].length;
   for (final r in responses) {
     if (r[0].length < frames) frames = r[0].length;
   }
 
-  // if scale: V /= sqrt(lengths) recomputed at the (post-early-downsample) sr.
-  // vqt divides by sqrt(lengths) with lengths computed at the rate AFTER
-  // early downsampling (sr is not updated by the per-octave loop).
+  // 按提前降采样后的采样率重新计算 lengths，并除以 sqrt(lengths)。
   final lengthsFull = _waveletLengths(
     freqs,
     srPostEarly,

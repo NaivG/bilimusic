@@ -41,7 +41,7 @@ class AutomixWorker {
   /// 渲染器版本号：EQ 渲染实现（DSP / limiter / 参数）一变，PCM 结果就会变，
   /// 此处必须同步 bump，片段缓存键（`rendererVersionTag`）随之失效，旧 WAV
   /// 自然不会再被命中。
-  static const String rendererVersionTag = 'eq-segment-1.0.0';
+  static const String rendererVersionTag = 'eq-segment-1.2.0';
 
   final Duration idleTimeout;
 
@@ -73,7 +73,8 @@ class AutomixWorker {
 
   /// 分析一首已解码的音频，返回 null 表示失败 / 超时。
   ///
-  /// [audio] 应该是解码器给出的 22.05 kHz 单声道；多声道会先混单再交接。
+  /// [audio] 应该是解码器给出的 22.05 kHz PCM；推荐立体声（用于前景/人声
+  /// 估计），单声道同样支持，只是没有立体声前景特征。
   Future<automix.TrackAnalysis?> analyze(
     automix.DecodedAudio audio, {
     String id = '',
@@ -103,13 +104,24 @@ class AutomixWorker {
     required automix.DecodedAudio bHead,
     required automix.AutomixMode mode,
     required String outputPath,
+    double stretchRatio = 1.0,
+    automix.TempoCurve? tempoCurve,
   }) {
     if (_disposed) {
       debugPrint('[AutoMix/Worker] 已释放，忽略渲染请求: $outputPath');
       return Future<AutomixRenderMetadata?>.value(null);
     }
     final future = _serial
-        .then((_) => _renderOnce(aTail, bHead, mode, outputPath))
+        .then(
+          (_) => _renderOnce(
+            aTail,
+            bHead,
+            mode,
+            outputPath,
+            stretchRatio,
+            tempoCurve,
+          ),
+        )
         .catchError((Object error, StackTrace stack) {
           debugPrint('[AutoMix/Worker] 渲染单意外失败（已降级为 null）: $error');
           return null;
@@ -144,11 +156,13 @@ class AutomixWorker {
     _inFlight++;
     try {
       final handle = await _ensureHandle();
-      final pcm = TransferableTypedData.fromList([audio.mono]);
+      final pcmChannels = <TransferableTypedData>[
+        for (final ch in audio.channels) TransferableTypedData.fromList([ch]),
+      ];
       final json = await handle.send(
         (jobId) => _AutomixAnalysisJob(
           id: jobId,
-          pcm: pcm,
+          pcmChannels: pcmChannels,
           sampleRate: audio.sampleRate,
           trackId: id,
         ),
@@ -178,6 +192,8 @@ class AutomixWorker {
     automix.DecodedAudio bHead,
     automix.AutomixMode mode,
     String outputPath,
+    double stretchRatio,
+    automix.TempoCurve? tempoCurve,
   ) async {
     if (_disposed) return null;
     final invalid = _validateRenderInputs(aTail, bHead, outputPath);
@@ -207,6 +223,8 @@ class AutomixWorker {
           channels: aTail.channelCount,
           modeJson: mode.json,
           outputPath: outputPath,
+          stretchRatio: stretchRatio,
+          tempoCurve: tempoCurve?.toJson(),
         ),
         timeout: renderTimeout,
       );
@@ -542,8 +560,10 @@ void _handleAnalysisJob(
 ) {
   try {
     // TransferableTypedData 只能在接收端 materialize 一次。
-    final samples = job.pcm.materialize().asFloat32List();
-    final audio = automix.DecodedAudio.mono(samples, job.sampleRate);
+    final channels = <Float32List>[
+      for (final item in job.pcmChannels) item.materialize().asFloat32List(),
+    ];
+    final audio = automix.DecodedAudio(job.sampleRate, channels);
     final analysis = engine.analyze(audio, id: job.trackId);
     bootstrap.parent.send(
       _AutomixWorkerResponse(id: job.id, json: jsonEncode(analysis.toJson())),
@@ -574,6 +594,10 @@ void _handleRenderJob(
       aTail: aTail,
       bHead: bHead,
       mode: automix.AutomixMode.parse(job.modeJson),
+      aStretchRatio: job.stretchRatio,
+      tempoCurve: job.tempoCurve == null
+          ? null
+          : automix.TempoCurve.fromJson(job.tempoCurve!),
     );
     // WAV 由 isolate 直接写盘，主 isolate 只收元数据。
     automix.writeDecodedWav(job.outputPath, result.audio);
@@ -625,13 +649,13 @@ automix.DecodedAudio _materializePlanar(
 class _AutomixAnalysisJob {
   const _AutomixAnalysisJob({
     required this.id,
-    required this.pcm,
+    required this.pcmChannels,
     required this.sampleRate,
     required this.trackId,
   });
 
   final int id;
-  final TransferableTypedData pcm;
+  final List<TransferableTypedData> pcmChannels;
   final int sampleRate;
   final String trackId;
 }
@@ -646,6 +670,8 @@ class _AutomixRenderJob {
     required this.channels,
     required this.modeJson,
     required this.outputPath,
+    required this.stretchRatio,
+    this.tempoCurve,
   });
 
   final int id;
@@ -655,6 +681,8 @@ class _AutomixRenderJob {
   final int channels;
   final String modeJson;
   final String outputPath;
+  final double stretchRatio;
+  final Map<String, dynamic>? tempoCurve;
 }
 
 class _AutomixWorkerResponse {

@@ -49,7 +49,7 @@ class DefaultAutomixService implements AutomixService {
   /// 与 `packages/dart_automix/lib/src/analysis/analyze.dart::engineVersion`
   /// 保持一致。引擎升级（分析结果可能变化）时必须同步改这里，缓存键会
   /// 自动变化，旧缓存自然失效。
-  static const String engineVersionTag = '2.1.0-dart2';
+  static const String engineVersionTag = '2.2.0-dart2';
 
   /// 分析缓存键前缀。
   static const String cacheKeyPrefix = 'automix.a.';
@@ -157,6 +157,8 @@ class DefaultAutomixService implements AutomixService {
         mode: plan.mode.json,
         bpmA: a.bpm,
         bpmB: b.bpm,
+        stretchRatio: plan.stretchRatio,
+        tempoCurve: plan.tempoCurve,
       );
       _cues[_pairKey(from, to)] = cue;
       debugPrint(
@@ -324,6 +326,8 @@ class DefaultAutomixService implements AutomixService {
         cue.entrySeconds.toStringAsFixed(6),
         cue.overlapSeconds.toStringAsFixed(6),
         cue.mode,
+        cue.stretchRatio.toStringAsFixed(6),
+        cue.tempoCurve?.cacheTag ?? '',
         '$segmentSampleRate',
         engineVersionTag,
         AutomixWorker.rendererVersionTag,
@@ -362,7 +366,7 @@ class DefaultAutomixService implements AutomixService {
         path: file.path,
         overlapMs: cue.overlapMs,
         entryMs: cue.entryMs,
-        continueMs: cue.entryMs + cue.overlapMs,
+        continueMs: cue.entryMs + (cue.bContinueSeconds * 1000).round(),
         mode: cue.mode,
         frames: frames,
         sampleRate: segmentSampleRate,
@@ -391,10 +395,23 @@ class DefaultAutomixService implements AutomixService {
     final part = File('${file.path}.$pid.part');
     try {
       final overlap = cue.overlapSeconds;
+      final stretchRatio =
+          cue.mode == 'beatmatch_blend' &&
+              cue.stretchRatio.isFinite &&
+              cue.stretchRatio > 0
+          ? cue.stretchRatio
+          : 1.0;
+      final tempoCurve = cue.usesTempoCurve ? cue.tempoCurve : null;
+      // 共享 tempo curve：A/B 分别解码各自原生覆盖时长（a_source_s /
+      // b_source_s），渲染器按逐拍时间映射把两者拉到同一条 output 时间线。
+      // 无 curve 时：A 按匀速 stretchRatio 多解码，B 原速解码。
+      final aDecodeSeconds =
+          tempoCurve?.aSourceSeconds ?? overlap * stretchRatio;
+      final bDecodeSeconds = tempoCurve?.bSourceSeconds ?? overlap;
       final aTail = await _decoder.decodeRange(
         from,
         startSeconds: cue.exitSeconds,
-        durationSeconds: overlap,
+        durationSeconds: aDecodeSeconds,
         sampleRate: segmentSampleRate,
         channels: segmentChannels,
       );
@@ -407,7 +424,7 @@ class DefaultAutomixService implements AutomixService {
       final bHead = await _decoder.decodeRange(
         to,
         startSeconds: cue.entrySeconds,
-        durationSeconds: overlap,
+        durationSeconds: bDecodeSeconds,
         sampleRate: segmentSampleRate,
         channels: segmentChannels,
       );
@@ -422,6 +439,8 @@ class DefaultAutomixService implements AutomixService {
         bHead: bHead,
         mode: automix.AutomixMode.parse(cue.mode),
         outputPath: part.path,
+        stretchRatio: stretchRatio,
+        tempoCurve: tempoCurve,
       );
       if (metadata == null) {
         debugPrint('[AutoMix] 片段渲染失败，回落固定 crossfade: $from → $to');
@@ -461,7 +480,7 @@ class DefaultAutomixService implements AutomixService {
         path: file.path,
         overlapMs: cue.overlapMs,
         entryMs: cue.entryMs,
-        continueMs: cue.entryMs + cue.overlapMs,
+        continueMs: cue.entryMs + (cue.bContinueSeconds * 1000).round(),
         mode: cue.mode,
         frames: metadata.frames,
         sampleRate: metadata.sampleRate,

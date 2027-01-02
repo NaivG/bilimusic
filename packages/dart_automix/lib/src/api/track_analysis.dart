@@ -2,8 +2,8 @@ import '../analysis/analyze.dart' show engineVersion;
 
 /// 单曲分析结果：`analyzePcm` 输出的 JSON 结构 + 调用方给的稳定 id。
 ///
-/// 内部仍是 `Map<String, dynamic>`（与 Python 引擎的 JSON 完全同构），这里
-/// 只暴露表现层和 planner 真正用得到的少量字段；需要更多细节时读 [raw]。
+/// 内部仍是 `Map<String, dynamic>`，这里只暴露界面和 planner 真正用得到
+/// 的少量字段；需要更多细节时读 [raw]。
 ///
 /// 可 JSON 往返（[toJson] / [fromJson]），可直接落库当缓存。
 class TrackAnalysis {

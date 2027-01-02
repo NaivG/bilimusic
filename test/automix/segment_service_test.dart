@@ -128,6 +128,8 @@ class _FailingRenderWorker extends AutomixWorker {
     required automix.DecodedAudio bHead,
     required automix.AutomixMode mode,
     required String outputPath,
+    double stretchRatio = 1.0,
+    automix.TempoCurve? tempoCurve,
   }) async {
     renderCalls++;
     return null;
@@ -311,6 +313,104 @@ void main() {
     expect(second.key, segment.key);
     expect(second.frames, segment.frames);
     expect(decoder.calls.length, 2, reason: '缓存命中不应重新解码');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('prepareSegment：beatmatch 变速比例驱动 A 解码时长与片段长度', () async {
+    final tempDir = _tempDir('stretch');
+    final from = _writeTrackFixture(tempDir, 'from_track.wav');
+    final to = _writeTrackFixture(tempDir, 'to_track.wav', frequencyHz: 660);
+    final segmentDir = Directory(p.join(tempDir.path, 'segments'));
+
+    final decoder = _FakeRangeDecoder();
+    final worker = AutomixWorker();
+    final service = DefaultAutomixService(
+      kvGet: (_) async => null,
+      kvSet: (_, _) async {},
+      decoder: decoder,
+      worker: worker,
+      segmentDirectory: segmentDir,
+    );
+    addTearDown(service.dispose);
+
+    const cue = AutomixCue(
+      exitSeconds: 20,
+      entrySeconds: 10,
+      overlapSeconds: 2,
+      mode: 'beatmatch_blend',
+      stretchRatio: 1.05,
+    );
+    final segment = await service.prepareSegment(
+      fromPath: from,
+      toPath: to,
+      cue: cue,
+    );
+    expect(segment, isNotNull, reason: '变速片段渲染失败，见日志');
+    expect(decoder.calls.length, 2);
+    // A 按 ratio 多解码 5% 的源时长，B 仍按 overlap 解码。
+    expect(decoder.calls[0].durationSeconds, closeTo(2.1, 1e-9));
+    expect(decoder.calls[1].durationSeconds, closeTo(2.0, 1e-9));
+    expect(segment!.overlapMs, 2000);
+    expect(segment.frames, 2 * _sampleRate);
+    final wav = automix.readDecodedWav(segment.path);
+    expect(wav.frames, 2 * _sampleRate);
+    expect(wav.channelCount, 2);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('prepareSegment：共享 tempo curve 驱动两侧解码时长、片段长度与 B 接续点', () async {
+    final tempDir = _tempDir('curve');
+    final from = _writeTrackFixture(tempDir, 'from_track.wav');
+    final to = _writeTrackFixture(tempDir, 'to_track.wav', frequencyHz: 660);
+    final segmentDir = Directory(p.join(tempDir.path, 'segments'));
+
+    final decoder = _FakeRangeDecoder();
+    final worker = AutomixWorker();
+    final service = DefaultAutomixService(
+      kvGet: (_) async => null,
+      kvSet: (_, _) async {},
+      decoder: decoder,
+      worker: worker,
+      segmentDirectory: segmentDir,
+    );
+    addTearDown(service.dispose);
+
+    final curve = automix.TempoCurve.propose(
+      aPeriodSeconds: 0.5,
+      bPeriodSeconds: 0.6,
+      beats: 8,
+    );
+    final cue = AutomixCue(
+      exitSeconds: 20,
+      entrySeconds: 10,
+      overlapSeconds: curve.durationSeconds,
+      mode: 'beatmatch_blend',
+      stretchRatio: curve.aPeriodSeconds / curve.bPeriodSeconds,
+      tempoCurve: curve,
+    );
+    final segment = await service.prepareSegment(
+      fromPath: from,
+      toPath: to,
+      cue: cue,
+    );
+    expect(segment, isNotNull, reason: 'tempo curve 片段渲染失败，见日志');
+    expect(decoder.calls.length, 2);
+    expect(
+      decoder.calls[0].durationSeconds,
+      closeTo(curve.aSourceSeconds, 1e-9),
+    );
+    expect(
+      decoder.calls[1].durationSeconds,
+      closeTo(curve.bSourceSeconds, 1e-9),
+    );
+    expect(segment!.overlapMs, (curve.durationSeconds * 1000).round());
+    expect(
+      segment.continueMs,
+      cue.entryMs + (curve.bSourceSeconds * 1000).round(),
+    );
+    final expectedFrames = (curve.durationSeconds * _sampleRate).round();
+    expect(segment.frames, closeTo(expectedFrames, 48));
+    final wav = automix.readDecodedWav(segment.path);
+    expect(wav.frames, segment.frames);
+    expect(wav.channelCount, 2);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('prepareSegment：并发调用同一片段只解码 / 渲染一次（单飞）', () async {
@@ -568,7 +668,7 @@ void main() {
       '（worker ${metadata.elapsedMs}ms），峰值 ${peakDbfs.toStringAsFixed(2)}dBFS，'
       '文件 ${File(output).lengthSync()} 字节',
     );
-    // 宽松上限：只防性能回归（契约 §1.4 的 12s < 5s 由引擎测试卡）。
+    // 宽松上限：只防性能回归。
     expect(watch.elapsedMilliseconds, lessThan(30000));
   }, timeout: const Timeout(Duration(minutes: 2)));
 }

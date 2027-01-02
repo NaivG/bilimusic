@@ -38,7 +38,7 @@ const double _fixtureSeconds = 12.0;
 const double _freqA = 440.0;
 const double _freqB = 880.0;
 
-/// 切片窗口的期望采样率（契约默认值）。
+/// 切片窗口的期望采样率（默认值）。
 const int _rangeSampleRate = 48000;
 
 String _f(double v, [int digits = 3]) => v.toStringAsFixed(digits);
@@ -389,7 +389,7 @@ void main() {
       final analysisAudio = await decoder.decode(mp3Path);
       expect(analysisAudio, isNotNull);
       expect(analysisAudio!.sampleRate, kAnalysisSampleRate);
-      expect(analysisAudio.channelCount, 1);
+      expect(analysisAudio.channelCount, 2);
 
       final slice = await decoder.decodeRange(
         mp3Path,

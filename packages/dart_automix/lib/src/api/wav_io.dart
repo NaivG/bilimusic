@@ -23,10 +23,8 @@ DecodedAudio readDecodedWav(String path) {
   for (var i = 0; i < frames; i++) {
     final base = i * channels;
     for (var c = 0; c < channels; c++) {
-      // 不要裁到 ±1：libmpv 的 `ao=pcm` 写的是**未限幅**的 float，母带
-      // 响度大的曲子（综合 LUFS > -6）峰值经常超过 1.0。裁掉会把鼓点瞬态
-      // 削平，起音包络随之变形——实测会让节拍网格整体错位半个拍，
-      // 进而把出口选点从 94% 拉到 70%（KiLLKiSS 案例）。
+      // 不要裁到 ±1：libmpv 的 `ao=pcm` 写的是未限幅的 float，母带响度
+      // 大的曲子峰值经常超过 1.0；裁掉会削平鼓点瞬态并影响拍点检测。
       planar[c][i] = interleaved[base + c];
     }
   }
@@ -36,7 +34,7 @@ DecodedAudio readDecodedWav(String path) {
 /// 把 [DecodedAudio] 写回 WAV（32 位 float，**不做 ±1 裁剪**）。
 ///
 /// 32 位 float 保留 libmpv 解码出的原始电平；片段流水线在 worker isolate
-/// 里用它把 EQ 过渡片段落盘，测试 / 调试也复用它。
+/// 里用它把 EQ 过渡片段落盘。
 void writeDecodedWav(String path, DecodedAudio audio, {int bits = 32}) {
   final frames = audio.frames;
   final channels = audio.channelCount;

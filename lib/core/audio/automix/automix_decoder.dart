@@ -10,7 +10,8 @@ import 'package:path/path.dart' as p;
 /// 解成 float32 的 WAV，再交给引擎的 `readDecodedWav`。
 ///
 /// 两种用法：
-///   * [decode]：整曲 22.05 kHz / 单声道，给分析链路；
+///   * [decode]：整曲 22.05 kHz / 立体声（默认），给分析链路；左右声道
+///     用于前景/人声估计，单声道输入可显式传 `channels: 1`；
 ///   * [decodeRange]：按时间窗切片 48 kHz / 立体声，给 EQ 过渡的
 ///     「A 尾 + B 头」。
 ///
@@ -71,18 +72,27 @@ class AutomixDecoder {
 
   /// 解码一个本地音频文件。
   ///
-  /// [sampleRate] 默认 22050（引擎的分析采样率）；解码出来的 WAV 用
-  /// [automix.readDecodedWav] 读成 [automix.DecodedAudio]。
+  /// [sampleRate] 默认 22050（引擎的分析采样率），[channels] 默认 2
+  /// （立体声，供前景/人声估计；单声道输入会自动复制成双声道）。解码出来
+  /// 的 WAV 用 [automix.readDecodedWav] 读成 [automix.DecodedAudio]。
   ///
   /// 文件不存在、mpv 属性不可写、AO 未生效、超时、WAV 不可读……一律返回
   /// null，不抛异常。
-  Future<automix.DecodedAudio?> decode(String path, {int sampleRate = 22050}) {
+  Future<automix.DecodedAudio?> decode(
+    String path, {
+    int sampleRate = 22050,
+    int channels = 2,
+  }) {
     if (_disposed) {
       debugPrint('[AutoMix/Decoder] 已释放，忽略解码请求: $path');
       return Future<automix.DecodedAudio?>.value(null);
     }
+    if (channels != 1 && channels != 2) {
+      debugPrint('[AutoMix/Decoder] 声道数只支持 1 / 2，收到 $channels: $path');
+      return Future<automix.DecodedAudio?>.value(null);
+    }
     final future = _serial
-        .then((_) => _decodeOnce(path, sampleRate))
+        .then((_) => _decodeOnce(path, sampleRate, channels))
         .catchError((Object error, StackTrace stack) {
           debugPrint('[AutoMix/Decoder] 解码单意外失败（已降级为 null）: $error');
           return null;
@@ -160,12 +170,16 @@ class AutomixDecoder {
     if (player != null) unawaited(_disposePlayer(player));
   }
 
-  Future<automix.DecodedAudio?> _decodeOnce(String path, int sampleRate) {
-    // 整曲 22.05 kHz / 单声道（分析链路）：沿用原来的 open + play。
+  Future<automix.DecodedAudio?> _decodeOnce(
+    String path,
+    int sampleRate,
+    int channels,
+  ) {
+    // 整曲 22.05 kHz / 立体声（分析链路）：保留左右声道供前景/人声估计。
     return _captureToWav(
       path: path,
       sampleRate: sampleRate,
-      channels: 1,
+      channels: channels,
       description: path,
       startPlayback: (player) async {
         await player.open(mpv.Media(path));

@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:dart_automix/dart_automix.dart' show TempoCurve;
 import 'package:flutter/foundation.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart' as mpv;
 import 'package:rxdart/rxdart.dart';
@@ -62,7 +63,8 @@ class _AutomixTxn {
   /// （例如 playActive）等待它，避免并发收尾把新装载的流停掉。
   Future<void>? cleanupFuture;
 
-  /// B 的接续点（`entry + overlap`）：暂停时把它当作交接完成的位置。
+  /// B 的接续点（无曲线时 `entry + overlap`；有共享 tempo curve 时
+  /// `entry + b_source_s`）：暂停时把它当作交接完成的位置。
   final Duration continueAt;
 
   _AutomixTxn(this.continueAt);
@@ -1339,6 +1341,8 @@ class DualAudioService {
     required int overlapMs,
     required Duration exitAt,
     required Duration continueAt,
+    Duration? entryAt,
+    TempoCurve? tempoCurve,
     int handoffMs = _automixTailFadeMs,
   }) async {
     if (!_hasPlayer || _disposed) return false;
@@ -1373,7 +1377,7 @@ class DualAudioService {
     final segmentDuration = segment.player.state.duration > Duration.zero
         ? segment.player.state.duration
         : Duration(milliseconds: overlapMs);
-    final entry = continueAt - Duration(milliseconds: overlapMs);
+    final entry = entryAt ?? (continueAt - Duration(milliseconds: overlapMs));
     // 片段必须留出 handoff 的尾部与一点余量，对齐目标不能贴到片段末尾。
     final maxContent =
         segmentDuration -
@@ -1440,7 +1444,12 @@ class DualAudioService {
       }
       var activeAligned = false;
       if (activeLive) {
-        activeAligned = await _alignActiveToSegment(txn, entry);
+        activeAligned = await _alignActiveToSegment(
+          txn,
+          entry,
+          tempoCurve,
+          segmentDuration,
+        );
       }
       if (txn.aborted) {
         await _settleAbortedAutomix(txn);
@@ -1472,7 +1481,14 @@ class DualAudioService {
         );
       } else {
         debugPrint('[DualAudioService] 下一首未预卷对齐，退回 seek+play 交接');
-        await _handoffSegmentToActiveLegacy(txn, continueAt, handoffMs);
+        await _handoffSegmentToActiveLegacy(
+          txn,
+          continueAt,
+          handoffMs,
+          entryAt: entry,
+          segmentDuration: segmentDuration,
+          tempoCurve: tempoCurve,
+        );
       }
       if (txn.aborted) {
         await _settleAbortedAutomix(txn);
@@ -1742,14 +1758,21 @@ class DualAudioService {
     return next;
   }
 
-  /// 尾部静音对齐：B 的内容目标 = `entry + 片段的实时位置`。
+  /// 尾部静音对齐：B 的内容目标 = `entry + 片段的实时位置`（无 tempo curve）。
   ///
   /// 关键点：用片段的**实时**位置算目标，而不是固定的 `continueAt-handoff`。
   /// 轮询/seek 每迟到一毫秒，目标就跟着走一毫秒，不会累积成内容错位。
+  /// 有共享 tempo curve 时 B 在片段里被逐拍拉伸，目标改为按
+  /// [_alignTarget] 从片段结束接续点反推，保证交接点上两路内容一致。
   ///
   /// 这个函数在交接点之前 [_automixTailAlignLead] 就被调用，所以 seek 与
   /// 回填窗口都发生在片段还满音量的时候，交接点只剩纯增益交叉。
-  Future<bool> _alignActiveToSegment(_AutomixTxn txn, Duration entry) async {
+  Future<bool> _alignActiveToSegment(
+    _AutomixTxn txn,
+    Duration entry,
+    TempoCurve? tempoCurve,
+    Duration segmentDuration,
+  ) async {
     final active = _activePlayer;
     final segment = _segmentPlayer!;
     final activeDuration = active.player.state.duration;
@@ -1758,7 +1781,9 @@ class DualAudioService {
     for (var attempt = 0; attempt < 3; attempt++) {
       if (txn.aborted) return false;
       final segmentPosition = segment.player.state.position;
-      var target = entry + segmentPosition + lead;
+      var target =
+          _alignTarget(entry, segmentPosition, segmentDuration, tempoCurve) +
+          lead;
       if (target < Duration.zero) target = Duration.zero;
       if (activeDuration > Duration.zero) {
         final max = activeDuration - const Duration(milliseconds: 500);
@@ -1772,9 +1797,13 @@ class DualAudioService {
       }
       await _settleIncoming(txn, active);
       if (txn.aborted) return false;
-      lastError =
-          active.player.state.position -
-          (entry + segment.player.state.position);
+      final expected = _alignTarget(
+        entry,
+        segment.player.state.position,
+        segmentDuration,
+        tempoCurve,
+      );
+      lastError = active.player.state.position - expected;
       if (lastError.abs() <= _automixAlignTolerance) {
         debugPrint(
           '[DualAudioService] 下一首对齐完成: 误差 ${lastError.inMilliseconds}ms '
@@ -1930,6 +1959,27 @@ class DualAudioService {
     );
   }
 
+  /// 尾部对齐目标（B 的绝对位置）。
+  ///
+  /// 没有共享 tempo curve 时 B 内容与片段位置线性相等，目标就是
+  /// `entry + segmentPosition`。有曲线时 B 在片段里被逐拍拉伸，而尾部 B
+  /// 实时播放器始终按 1x 走：按「片段结束时 B 正好落在接续点
+  /// `entry + b_source_s`」反推当前位置，交接点（片段最后 80 ms，最后一拍
+  /// 已回到 B 原速）上两路内容一致。
+  Duration _alignTarget(
+    Duration entry,
+    Duration segmentPosition,
+    Duration segmentDuration,
+    TempoCurve? curve,
+  ) {
+    if (curve == null) return entry + segmentPosition;
+    final remainingUs = (segmentDuration - segmentPosition).inMicroseconds;
+    final endUs = (curve.bSourceSeconds * 1000000.0).round();
+    final targetUs = endUs - remainingUs;
+    final target = Duration(microseconds: targetUs);
+    return target < Duration.zero ? entry : entry + target;
+  }
+
   /// 旧的尾部交接（seek + play + 立刻淡出），只作为「B 没热起来」的兜底。
   ///
   /// 它仍有静音洞风险（seek+起播可能超过 250ms），所以正常路径不再走它；
@@ -1937,13 +1987,26 @@ class DualAudioService {
   Future<void> _handoffSegmentToActiveLegacy(
     _AutomixTxn txn,
     Duration continueAt,
-    int handoffMs,
-  ) async {
+    int handoffMs, {
+    Duration? entryAt,
+    Duration? segmentDuration,
+    TempoCurve? tempoCurve,
+  }) async {
     final segment = _segmentPlayer!;
     final active = _activePlayer;
     final userVolume = _numericalValue.value;
     final seed = (_standbyVolume * userVolume).clamp(0.0, userVolume);
-    var target = continueAt - Duration(milliseconds: handoffMs);
+    Duration target;
+    if (tempoCurve != null &&
+        entryAt != null &&
+        segmentDuration != null &&
+        segmentDuration > Duration.zero) {
+      var handoffPos = segmentDuration - Duration(milliseconds: handoffMs);
+      if (handoffPos < Duration.zero) handoffPos = Duration.zero;
+      target = _alignTarget(entryAt, handoffPos, segmentDuration, tempoCurve);
+    } else {
+      target = continueAt - Duration(milliseconds: handoffMs);
+    }
     if (target < Duration.zero) target = Duration.zero;
 
     await active.player.setVolume(_toMpvVolume(seed));

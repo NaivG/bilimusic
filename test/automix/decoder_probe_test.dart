@@ -110,7 +110,7 @@ void main() {
   });
 
   test(
-    'decoder: mp3 → 22.05 kHz mono PCM，时长与 BPM 与参考值一致',
+    'decoder: mp3 → 22.05 kHz stereo PCM，时长与 BPM 与参考值一致',
     () async {
       final rssBefore = ProcessInfo.currentRss;
       MpvAudioKit.ensureInitialized(libmpv: _libmpv, hotRestartCleanup: false);
@@ -134,7 +134,7 @@ void main() {
       );
 
       expect(audio.sampleRate, kAnalysisSampleRate);
-      expect(audio.channelCount, 1);
+      expect(audio.channelCount, 2);
 
       final durationError = (audio.durationSeconds - referenceDuration).abs();
       print(

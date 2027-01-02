@@ -5,7 +5,7 @@ import '../core/biquad.dart';
 import '../core/dsp_math.dart';
 import '../core/fft.dart';
 
-/// numpy `np.rint` (round half to even).
+/// 四舍六入五成双（half to even）取整。
 int _rintHalfEven(double v) {
   final f = v.floorToDouble();
   final diff = v - f;
@@ -15,7 +15,7 @@ int _rintHalfEven(double v) {
   return fi.isEven ? fi : fi + 1;
 }
 
-/// Symmetric Kaiser window, matching `np.kaiser(n, beta)`.
+/// 对称 Kaiser 窗。
 Float64List _kaiserWindow(int n, double beta) {
   final w = Float64List(n);
   if (n == 1) {
@@ -44,8 +44,7 @@ double _besselI0(double x) {
   return sum;
 }
 
-/// `scipy.signal.firwin(numTaps, cutoff, window=('kaiser', 5.0), scale=True)`
-/// for a low-pass filter (`cutoff` normalised to the Nyquist frequency).
+/// 低通 FIR（Kaiser β=5），`cutoff` 按 Nyquist 频率归一化。
 Float64List _firwinLowpass(int numTaps, double cutoff) {
   final win = _kaiserWindow(numTaps, 5.0);
   final h = Float64List(numTaps);
@@ -66,12 +65,10 @@ Float64List _firwinLowpass(int numTaps, double cutoff) {
   return h;
 }
 
-/// Exact port of `scipy.signal.resample_poly(x, up, 1, window=('kaiser', 5.0),
-/// padtype='constant')` (the call `engine/align.py::period_by_ac` makes).
+/// 整数倍上采样（Kaiser β=5，161 抽头，constant 填充）。
 ///
-/// A generic windowed-sinc resampler is *not* good enough here: the AC of the
-/// up-sampled onset envelope is smoothed by the filter's own autocorrelation,
-/// and the engine's numbers depend on the exact 161-tap Kaiser(beta=5) kernel.
+/// 这里不能换成通用 windowed-sinc 重采样：上采样 onset 包络的自相关会被
+/// 滤波器自身的自相关平滑，结果依赖精确的 161 抽头 Kaiser(β=5) 核。
 Float64List resamplePolyUp(Float64List x, int up) {
   final n = x.length;
   if (up <= 1 || n == 0) return Float64List.fromList(x);
@@ -104,19 +101,15 @@ Float64List resamplePolyUp(Float64List x, int up) {
   return out;
 }
 
-/// scipy.signal.resample_poly(x, up, 1) replacement (only the integer
-/// up-sampling case is needed by `periodByAc`).
+/// 仅支持整数倍上采样的重采样入口（`periodByAc` 只需要这一种）。
 Float64List _resampleUp(Float64List x, int up) {
   if (up <= 1 || x.isEmpty) return Float64List.fromList(x);
   return resamplePolyUp(x, up);
 }
 
-/// Port of `engine/align.py::period_by_ac`.
-///
-/// Autocorrelation period estimate on an 8x up-sampled onset envelope
-/// (23 ms frame quantization would otherwise snap the AC peak to whole
-/// frames, i.e. +-2.4 BPM), refined by parabolic interpolation. Also checks
-/// the 2x lag for a half-tempo subharmonic.
+/// 基于 8 倍上采样 onset 包络的自相关周期估计（23 ms 帧量化会让 AC 峰值
+/// 吸附到整帧，约 ±2.4 BPM），再用抛物线插值细化，并检查 2 倍滞后处的
+/// 半速次谐波。
 Map<String, dynamic> periodByAc(
   Float64List onset,
   double dt,
@@ -201,10 +194,7 @@ Map<String, dynamic> periodByAc(
   };
 }
 
-/// Port of `engine/align.py::robust_period`.
-///
-/// Median period across the whole song plus 20 s windows (step 10 s), with a
-/// spread test that flags genuine tempo drift.
+/// 全曲与 20 s 滑窗（步长 10 s）周期中位数，并用离散度检测真实的速度漂移。
 Map<String, dynamic> robustPeriod(
   Float64List env,
   int sr,
@@ -281,14 +271,13 @@ Map<String, dynamic> robustPeriod(
 }
 
 // --------------------------------------------------------------------------- //
-// comb search (engine/align.py::measure_local_period + low_energy_onsets)
+// 梳状搜索（局部周期测量 + 低频 onset）
 // --------------------------------------------------------------------------- //
 
 const double _lowLo = 30.0;
 const double _lowHi = 120.0;
 
-/// `engine/align.py::bandpass` for a planar channel list: 30-120 Hz
-/// zero-phase Butterworth order 4, then channel mean.
+/// 对 planar 声道列表做 30–120 Hz 四阶零相位 Butterworth 带通，再取声道均值。
 Float64List _bandpassMono(List<Float64List> channels, int sr) {
   final nyq = sr / 2.0;
   final hi = math.min(_lowHi, nyq * 0.99);
@@ -311,8 +300,7 @@ Float64List _bandpassMono(List<Float64List> channels, int sr) {
   return out;
 }
 
-/// `engine/align.py::low_onset_envelope` with hop_ms=1: RMS energy per 1 ms
-/// frame, half-wave rectified first difference, 5-tap boxcar smoothing.
+/// 1 ms 帧 RMS 能量、半波整流一阶差分，再做 5 点滑动平均。
 ({Float64List onset, double dt, Float64List energy}) _lowEnergyOnsets(
   List<Float64List> channels,
   int sr, {
@@ -353,12 +341,9 @@ Float64List _bandpassMono(List<Float64List> channels, int sr) {
   return (onset: env, dt: dt, energy: energy);
 }
 
-/// Port of `engine/align.py::measure_local_period`.
-///
-/// Comb search for the most likely beat period inside
-/// `tCenter +- halfWindowS`: for each candidate period P and phase phi,
-/// average the 1 ms low-band onset envelope at `phi + k*P`; keep the best.
-/// Much finer than the `60*sr/(hop*lag)` BPM grid.
+/// 在 `tCenter ± halfWindowS` 内做梳状搜索找最可能的拍周期：对每个候选
+/// 周期 P 与相位 phi，在 `phi + k*P` 处取 1 ms 低频 onset 包络均值，保留
+/// 最优值。精度高于 `60*sr/(hop*lag)` 的 BPM 网格。
 Map<String, dynamic> measureLocalPeriod(
   List<Float64List> x,
   int sr,

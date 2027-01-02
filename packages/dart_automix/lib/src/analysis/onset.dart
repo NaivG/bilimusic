@@ -9,7 +9,7 @@ const int hopAnalysis = 512;
 const int nFftAnalysis = 2048;
 const int nMelsAnalysis = 128;
 
-/// Slaney mel scale, matching `librosa.hz_to_mel(htk=False)`.
+/// Slaney 刻度 Hz → mel。
 double hzToMel(double hz) {
   const fSp = 200.0 / 3.0;
   const minLogHz = 1000.0;
@@ -29,8 +29,7 @@ double melToHz(double mel) {
   return minLogHz * math.exp(logStep * (mel - minLogMel));
 }
 
-/// Sparse triangular mel filterbank, built exactly like
-/// `librosa.filters.mel(norm='slaney', htk=False)`.
+/// 稀疏三角 mel 滤波器组（Slaney 归一化）。
 class MelBank {
   final int nMels;
   final int nBins;
@@ -101,18 +100,16 @@ class OnsetFeatures {
   });
 }
 
-/// The engine front end (`engine/analysis.py::onset_envelope` +
-/// `linear_band_energies`), computed in a single STFT pass.
+/// 分析前端：一次 STFT 同时计算 onset 包络与频段能量包络。
 ///
-/// * mel power (n_fft=2048, hop=512, n_mels=128, Slaney norm) ->
+/// * mel 功率（n_fft=2048，hop=512，n_mels=128，Slaney 归一化）→
 ///   `power_to_db(ref=max, top_db=80)`
-/// * librosa `onset_strength(S=S_db, aggregate=median, detrend=False)`:
-///   `median_m max(0, S[m, t-2] - S[m, t-3])` (lag=1 plus the
-///   `n_fft//(2*hop)=2` frame centring offset, zero padded at the front)
-/// * 1 s median-filter normalisation:
-///   `env / (median_filter(env, win) + 1e-3*max(env) + 1e-9)`,
+/// * onset 强度：`median_m max(0, S[m, t-2] - S[m, t-3])`（lag=1 加上
+///   `n_fft//(2*hop)=2` 的帧居中偏移，前部补零）
+/// * 1 s 中值滤波归一化：
+///   `env / (median_filter(env, win) + 1e-3*max(env) + 1e-9)`，
 ///   `win = max(3, round(sr/hop) | 1)`
-/// * linear band RMS envelopes: `sqrt(sum_bins |STFT|^2)` per band.
+/// * 线性频段 RMS 包络：每频段 `sqrt(sum_bins |STFT|^2)`。
 OnsetFeatures computeOnsetFeatures(
   Float64List samples,
   int sampleRate, {
@@ -136,7 +133,7 @@ OnsetFeatures computeOnsetFeatures(
   final high = Float64List(frames);
   final full = Float64List(frames);
 
-  // band masks from librosa.fft_frequencies(sr, n_fft)
+  // 各频段的频点范围
   final binHz = sampleRate / nFft;
   final lowLo = (30.0 / binHz).ceil(); // first bin with f >= 30
   var lowHi = 0; // last bin with f < 150

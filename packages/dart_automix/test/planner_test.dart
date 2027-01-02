@@ -4,7 +4,7 @@ library;
 
 import 'dart:convert';
 
-import 'package:dart_automix/dart_automix.dart' show AutomixMode;
+import 'package:dart_automix/dart_automix.dart' show AutomixMode, AutomixPlan;
 import 'package:dart_automix/src/planner/planner.dart';
 import 'package:test/test.dart';
 
@@ -123,9 +123,9 @@ void main() {
       expect(p.containsKey('echo'), isFalse);
       expect(p['bars'], isNull);
       expect(p['mode'], isNull);
-      expect(p['min_exit_frac'], 0.93);
+      expect(p['min_exit_frac'], 0.80);
       expect(p['min_exit_rms_rel'], 0.12);
-      expect(p['max_entry_frac'], 0.19);
+      expect(p['max_entry_frac'], 0.20);
       expect(p['half_double'], true);
       expect(p['filter_swap'], isA<Map>());
       expect((p['bass_swap'] as Map)['b_in_end'], 0.70);
@@ -308,7 +308,7 @@ void main() {
     test('AutomixMode.parse：crossfade 的 JSON 名与旧 hard_cut 别名', () {
       expect(AutomixMode.parse('crossfade'), AutomixMode.crossfade);
       expect(AutomixMode.crossfade.json, 'crossfade');
-      // 旧计划 JSON / 旧缓存里的 hard_cut 仍能解析，语义是交叉淡化。
+      // hard_cut 兼容解析为交叉淡化。
       expect(AutomixMode.parse('hard_cut'), AutomixMode.crossfade);
       // 未知值按最保守的交叉淡化处理。
       expect(AutomixMode.parse('nope'), AutomixMode.crossfade);
@@ -433,7 +433,7 @@ void main() {
       expect(kd4['mode'], 'filter_swap');
       expect((kd4['key'] as Map)['action'], 'shorten_overlap');
 
-      // kd=4 能量低 → crossfade（原来 echo_out / 硬切）
+      // kd=4 能量低 → crossfade
       final loA = synthAnalysis(camelot: '1A', rmsMedian: 0.01);
       final loB = synthB(camelot: '5A');
       (loB['energy'] as Map)['rms_median'] = 0.01;
@@ -445,7 +445,7 @@ void main() {
         contains('echo_out_removed:camelot=4'),
       );
 
-      // kd>=5 → crossfade（原来 echo_out / 硬切）
+      // kd>=5 → crossfade
       final kd6 = buildPlan(
         synthAnalysis(camelot: '1A'),
         synthB(camelot: '7A'),
@@ -795,6 +795,127 @@ void main() {
           ((base['b'] as Map)['entry_s'] as num);
       expect(dExit, closeTo(-4.0, 1e-6)); // 2 bars × 2 s
       expect(dEntry, closeTo(2.0, 1e-6));
+    });
+  });
+
+  group('shared tempo curve', () {
+    test('plan carries per-beat boundaries from A tempo to B tempo', () {
+      final plan = buildPlan(synthAnalysis(bpm: 120), synthB(bpm: 114));
+      expect(plan['mode'], 'beatmatch_blend');
+      final stretch = plan['stretch'] as Map;
+      final curve = stretch['curve'] as Map;
+      final overlap = plan['overlap'] as Map;
+      final beats = overlap['beats'] as int;
+      expect(beats, greaterThan(0));
+      expect(curve['beats'], beats);
+      final boundaries = (curve['boundaries_s'] as List).cast<num>();
+      expect(boundaries.length, beats + 1);
+      expect(boundaries.first, 0.0);
+      final periods = curve['beat_periods_s'] as List;
+      expect(periods.length, beats);
+      // 首拍保持 A 的原生速度，末拍到达 B 的原生速度。
+      final beatA = 60.0 / 120;
+      final beatB = 60.0 / 114;
+      expect((periods.first as num).toDouble(), closeTo(beatA, 1e-5));
+      expect((periods.last as num).toDouble(), closeTo(beatB, 1e-5));
+      final stretchA = (curve['stretch_a'] as List).cast<num>();
+      final stretchB = (curve['stretch_b'] as List).cast<num>();
+      expect(stretchA.first, closeTo(1.0, 1e-9));
+      expect(stretchB.last, closeTo(1.0, 1e-9));
+      for (var i = 0; i < beats; i++) {
+        expect(
+          stretchA[i].toDouble() * beatA,
+          closeTo(stretchB[i].toDouble() * beatB, 1e-5),
+        );
+      }
+      // 重叠输出时长是共享曲线总长；A 消耗的原生尾部为 beats × A 拍周期。
+      final curveDuration = (curve['duration_s'] as num).toDouble();
+      expect(curveDuration, greaterThan(beats * beatA - 1e-3));
+      expect(curveDuration, lessThan(beats * beatB + 1e-3));
+      expect(
+        (overlap['duration_s'] as num).toDouble(),
+        closeTo(curveDuration, 1e-3),
+      );
+      expect(
+        (overlap['original_a_s'] as num).toDouble(),
+        closeTo(beats * beatA, 1e-3),
+      );
+      expect(
+        (overlap['original_b_s'] as num).toDouble(),
+        closeTo(beats * beatB, 1e-3),
+      );
+
+      // AutomixPlan 暴露曲线并能经 JSON 往返。
+      final wrapper = AutomixPlan.fromJson(
+        jsonDecode(jsonEncode(plan)) as Map<String, dynamic>,
+      );
+      final parsed = wrapper.tempoCurve;
+      expect(parsed, isNotNull);
+      expect(parsed!.beats, beats);
+      expect(parsed.durationSeconds, closeTo(curveDuration, 1e-3));
+      expect(parsed.stretchA.first, closeTo(1.0, 1e-6));
+      expect(parsed.stretchB.last, closeTo(1.0, 1e-6));
+    });
+
+    test('non-beatmatch and no-stretch plans do not carry a curve', () {
+      final filter = buildPlan(synthAnalysis(bpm: 120), synthB(bpm: 105));
+      expect(filter['mode'], 'filter_swap');
+      expect((filter['stretch'] as Map)['curve'], isNull);
+      final cross = buildPlan(synthAnalysis(bpm: 120), synthB(bpm: 90));
+      expect(cross['mode'], 'crossfade');
+      expect((cross['stretch'] as Map)['curve'], isNull);
+      final none = buildPlan(
+        synthAnalysis(bpm: 120),
+        synthB(bpm: 114),
+        params: resolveParams(
+          params: <String, dynamic>{'stretch_source': 'none'},
+        ),
+      );
+      expect((none['stretch'] as Map)['curve'], isNull);
+    });
+
+    test('vocal lines and shared accents get lower tempo flexibility', () {
+      final a = synthAnalysis(bpm: 120);
+      final b = synthB(bpm: 114);
+      final nBars = 60;
+      final vocal = List<double>.filled(nBars, 0.0);
+      // 选中的出口在 96 s（第 48 小节）；48–49 小节有人声。
+      vocal[48] = 0.9;
+      vocal[49] = 0.9;
+      final energyA = a['energy'] as Map;
+      final energyB = b['energy'] as Map;
+      energyA['bar_vocal'] = vocal;
+      energyA['bar_vocal_max'] = vocal;
+      // 排除 bar_on 重音回退对这一断言的影响。
+      energyA['bar_on'] = List<double>.filled(nBars, 0.0);
+      energyB['bar_on'] = List<double>.filled(nBars, 0.0);
+      final p = resolveParams(
+        params: <String, dynamic>{'exit_s': 96.0, 'entry_s': 0.0, 'bars': 4},
+      );
+      final plan = buildPlan(a, b, params: p);
+      expect(plan['mode'], 'beatmatch_blend');
+      final curve = (plan['stretch'] as Map)['curve'] as Map;
+      final flex = (curve['flexibility'] as List).cast<num>();
+      expect(flex.length, 16);
+      // 前两小节（8 拍）有人声，之后无遮挡。
+      for (var i = 0; i < 8; i++) {
+        expect(flex[i], lessThan(0.75));
+        expect(flex[8 + i], greaterThan(flex[i]));
+      }
+      // 共同强重音同样会降低灵活性。
+      final accentA = List<double>.filled(nBars * 4, 0.0);
+      final accentB = List<double>.filled(nBars * 4, 0.0);
+      for (var k = 0; k < 4; k++) {
+        accentA[48 * 4 + k] = 0.9;
+        accentB[k] = 0.9;
+      }
+      energyA['beat_accent'] = accentA;
+      energyB['beat_accent'] = accentB;
+      final plan2 = buildPlan(a, b, params: p);
+      final flex2 =
+          (((plan2['stretch'] as Map)['curve'] as Map)['flexibility'] as List)
+              .cast<num>();
+      expect(flex2[0], lessThan(flex[0]));
     });
   });
 }

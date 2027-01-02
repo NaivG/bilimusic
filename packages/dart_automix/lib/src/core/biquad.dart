@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-/// Second-order section, scipy `sos` row: [b0, b1, b2, a0, a1, a2].
+/// 二阶节（SOS）系数：[b0, b1, b2, a0, a1, a2]。
 class SosSection {
   final double b0, b1, b2, a0, a1, a2;
 
@@ -15,10 +15,9 @@ class SosSection {
   List<double> toList() => [b0, b1, b2, a0, a1, a2];
 }
 
-/// scipy.signal.butter(order, wn, btype='lowpass'|'highpass', fs=2) as SOS.
+/// Butterworth 低通 / 高通 SOS。
 ///
-/// `wn` is normalised to Nyquist (0..1), i.e. `fc / (fs/2)`.
-/// Only order 2 is implemented (that is all the engine uses for LR4 splits).
+/// `wn` 按 Nyquist 归一化（0..1），即 `fc / (fs/2)`；只实现二阶。
 List<SosSection> butterSos(int order, double wn, String type) {
   if (order != 2) {
     throw ArgumentError('butterSos: only order=2 is implemented (got $order)');
@@ -44,12 +43,10 @@ List<SosSection> butterSos(int order, double wn, String type) {
   throw ArgumentError('butterSos: unsupported type $type');
 }
 
-/// scipy.signal.butter(order, [lo, hi], btype='band', fs=2) as SOS.
+/// Butterworth 带通 SOS。
 ///
-/// Pole/zero design: analog Butterworth LP prototype -> analog bandpass
-/// (s -> (s^2 + W0^2) / (BW s)) -> bilinear transform. Overall gain is
-/// normalised to 1 at the geometric centre frequency (the engine only uses
-/// this for onset envelopes, where a global scale cancels out anyway).
+/// 零极点设计：模拟 Butterworth 低通原型 → 模拟带通
+/// （s → (s² + W0²) / (BW·s)）→ 双线性变换；总增益在几何中心频率处归一化为 1。
 List<SosSection> butterBandSos(int order, double wnLo, double wnHi) {
   final w1 = math.tan(math.pi * wnLo.clamp(1e-9, 0.999999) / 2.0);
   final w2 = math.tan(math.pi * wnHi.clamp(1e-9, 0.999999) / 2.0);
@@ -182,7 +179,7 @@ double _cascadeMag(List<SosSection> sos, double w) {
   return mag;
 }
 
-/// scipy.signal.sosfilt(sos, x), zero initial state.
+/// SOS 级联滤波，零初始状态。
 Float64List sosFilt(List<SosSection> sos, Float64List x) {
   var y = Float64List.fromList(x);
   for (final s in sos) {
@@ -204,8 +201,7 @@ Float64List sosFilt(List<SosSection> sos, Float64List x) {
   return y;
 }
 
-/// scipy.signal.sosfiltfilt(sos, x, padlen=...). Odd-reflection padding, then
-/// forward + backward pass, exactly like scipy's implementation.
+/// 零相位 SOS 滤波：奇对称反射填充后正向 + 反向各滤一次。
 Float64List sosFiltFilt(List<SosSection> sos, Float64List x, {int? padlen}) {
   final n = x.length;
   if (n == 0) return Float64List(0);
@@ -241,7 +237,7 @@ Float64List _reverse(Float64List x) {
   return out;
 }
 
-/// scipy.signal.lfilter(b, a, x), zero initial state.
+/// 直接型 II 滤波，零初始状态。
 Float64List lfilter(List<double> b, List<double> a, Float64List x) {
   final out = Float64List(x.length);
   final nb = b.length;

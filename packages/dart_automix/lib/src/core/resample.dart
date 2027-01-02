@@ -1,19 +1,15 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-/// Rational polyphase resampler (windowed-sinc lowpass), a port of
-/// `scipy.signal.resample_poly(x, up, down)` with scipy's defaults:
+/// 有理数比多相重采样（加窗 sinc 低通）：
 ///
-///   * low-pass cutoff `1 / max(up, down)` (relative to the upsampled Nyquist)
-///   * Kaiser window, beta = 5
-///   * half-length `10 * max(up, down)` samples in the upsampled domain
-///   * output length `ceil(x.length * up / down)`
+///   * 低通截止 `1 / max(up, down)`（相对上采样后的 Nyquist）
+///   * Kaiser 窗，beta = 5
+///   * 上采样域半长 `10 * max(up, down)` 个样本
+///   * 输出长度 `ceil(x.length * up / down)`
 ///
-/// This matters for parity with the Python engine: `audio_io.true_peak_db`
-/// and the look-ahead limiter both use `resample_poly(..., 4, 1)` defaults.
-///
-/// Also used for 48 kHz -> 22.05 kHz analysis audio, 30–120 Hz alignment
-/// working signal at 1 kHz, and CQT octave downsampling.
+/// 用作真峰检测 / limiter 的 4 倍上采样、分析音频重采样、1 kHz 对齐工作
+/// 信号以及 CQT 八度降采样。
 Float64List resamplePoly(Float64List x, int up, int down, {int halfTaps = 10}) {
   if (up <= 0 || down <= 0) {
     throw ArgumentError('resamplePoly: up/down must be positive');

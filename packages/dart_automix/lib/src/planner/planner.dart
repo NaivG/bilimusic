@@ -1,47 +1,28 @@
-/// 配对规划（移植自 Python 参考实现 `engine/planner.py`）。
+/// 配对规划：输入两份 `Analysis`，输出过渡 `Plan`。
 ///
-/// 输入两份 `Analysis`，输出 `Plan`：
+/// 流程：
 ///   * 速度兼容 → mode（beatmatch_blend / filter_swap / crossfade）
 ///   * 调性距离（Camelot 数字环形距离）→ overlap 上限
 ///   * 出口（A 的 downbeat）打分 + 假结尾否决
 ///   * 入口（B 的 downbeat）打分 + 弱 intro / 假入口保护
 ///   * overlap 夹取链 + 整小节取整
-///   * Fallback 阶梯 L0–L4（L3 = echo_out 已废弃，直接 L4 crossfade）
-///
-/// **echo_out 已废弃**（听感差）。engine 里所有会自动选到 echo_out
-/// 的分支在 Dart 侧一律落到 `crossfade`/`filter_swap` 等可听模式，并在
-/// `mode_reason` 里写明、在 `fallback.warnings` 里追加
-/// `echo_out_removed:<原因>`：
-///   * `|r-1|>0.20`            → `echo_out_removed:speed_diff>0.20`
-///   * Camelot 距离 >= 5       → `echo_out_removed:camelot>=5`
-///   * Camelot 距离 == 4（非 filter_swap 情况）→ `echo_out_removed:camelot=4`
-///   * fallback 阶梯 L3（echo_out 1 小节）→ `echo_out_removed:fallback_L3`
-///
-/// **hard_cut 已废弃**（硬切听感太差）。原来会落
-/// `hard_cut` 的三类情形（`|r-1|>0.20`、Camelot 距离 >= 4、选不出合法
-/// 出口/入口）现在一律落到 `crossfade`：
-/// crossfade 语义：overlap = `crossfade_s`（默认 3 s，夹在 1.5–12 s，并且
-/// 不越过 A 尾 / B 头的可用余量）、stretch none（ratio 1.0）、出口与入口仍走
-/// 正常的打分选点（`selectExit` 的 overlap 估计取 `crossfade_s`），
-/// fallback.level = `L4`，渲染侧做全频等功率交叉。
-///
-/// 除 echo / hard_cut 映射外，所有阈值、权重、夹取链、round 口径与 Python
-/// 完全一致。
+///   * Fallback 阶梯 L0–L4（L3 直接落到 crossfade）
 library;
 
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../core/dsp_math.dart';
+import '../core/tempo_curve.dart';
 import 'presets.dart';
 
 export 'presets.dart';
 
-/// `engine/planner.py::ALIGN_HZ`（对齐带通范围，planner 自身不用，留给 render）。
+/// 对齐带通范围（planner 自身不用，留给渲染侧）。
 const List<double> alignHz = <double>[30.0, 120.0];
 
 // --------------------------------------------------------------------------- #
-// 基础工具（Python 语义）
+// 基础工具
 // --------------------------------------------------------------------------- #
 bool _truthy(Object? v) {
   if (v == null) return false;
@@ -93,7 +74,7 @@ Float64List _f64Of(List<double> v) => Float64List.fromList(v);
 String _f4(double v) => v.toStringAsFixed(4);
 String _f2(double v) => v.toStringAsFixed(2);
 
-/// Python `repr(float)` 足够接近的版本（只用在失败重试的 reason 文本里）。
+/// 浮点数转字符串（用于失败重试的 reason 文本）。
 String _pyRepr(Object? v) {
   if (v is double) {
     if (v.isNaN) return 'nan';
@@ -147,7 +128,7 @@ Float64List _repeat2(Float64List x) {
   return out;
 }
 
-/// Python `list.sort(key=score, reverse=True)` 的稳定等价（同分时保持 index 升序）。
+/// 按 score 稳定降序排序（同分时保持 index 升序）。
 void _sortCandidatesDesc(List<Map<String, dynamic>> cands) {
   cands.sort((x, y) {
     final sx = (x['score'] as num).toDouble();
@@ -163,7 +144,7 @@ void _sortCandidatesDesc(List<Map<String, dynamic>> cands) {
 int camelotNumber(Object? camelot) {
   try {
     var s = '${camelot ?? ''}'.trim().toUpperCase();
-    // Python: .rstrip("AB")
+    // 去掉末尾的 A / B 后缀
     while (s.isNotEmpty && (s.endsWith('A') || s.endsWith('B'))) {
       s = s.substring(0, s.length - 1);
     }
@@ -300,7 +281,8 @@ bool _exitVetoed(int i, Float64List barRms) {
   return before > 0.5 * med && after < 0.12 * med && later > 0.4 * med;
 }
 
-Map<String, dynamic>? selectExit(
+/// 出口候选池（按 score 降序）。仅在严格窗口没有候选时才放宽到 0.60x 时长。
+List<Map<String, dynamic>> exitCandidates(
   Map<String, dynamic> a,
   double overlapS,
   double ratioA,
@@ -309,7 +291,7 @@ Map<String, dynamic>? selectExit(
 ) {
   final dur = _dur(a);
   final gridFull = _downbeats(a, params);
-  if (gridFull.length < 2) return null;
+  if (gridFull.length < 2) return <Map<String, dynamic>>[];
   var barRms = _arr(a, 'bar_rms');
   var barLow = _arr(a, 'bar_low');
   var barOn = _arr(a, 'bar_on');
@@ -327,7 +309,7 @@ Map<String, dynamic>? selectExit(
 
   final beat = _beat(a);
   final tailNeed = overlapS * math.max(ratioA, 1e-6);
-  final minExit = _f(params['min_exit_frac'], 0.85) * dur;
+  final minExit = _f(params['min_exit_frac'], 0.80) * dur;
   final maxExit = dur - 0.3 - tailNeed;
   final minRmsRel = _f(params['min_exit_rms_rel'], 0.12);
 
@@ -342,7 +324,7 @@ Map<String, dynamic>? selectExit(
       if (_exitVetoed(i, barRms)) continue;
       final eRel = _at(barRms, i) / medRms;
       final lowRel = _at(barLow, i) / medLow;
-      if (eRel < minRmsRel) continue; // 切在近静音/淡出尾：接缝会塌
+      if (eRel < minRmsRel) continue;
       final nxt = i + 1 < n ? _meanRange(barRms, i + 1, i + 5) : _at(barRms, i);
       final trend = _clip01(1.0 - nxt / (_at(barRms, i) + 1e-9));
       final late = _clip01(
@@ -368,6 +350,7 @@ Map<String, dynamic>? selectExit(
         'lateness': late,
         'downbeat_strength': dbS,
         'retention': roundN(1.0 - t / dur, 4),
+        'relaxed_tier': relaxed,
       });
     }
     if (cands.isNotEmpty) {
@@ -377,34 +360,48 @@ Map<String, dynamic>? selectExit(
         );
       }
       _sortCandidatesDesc(cands);
-      return cands.first;
+      return cands;
     }
   }
-  // 退化：把 exit 前移，用 dur - tail 对齐到最近 downbeat
   final tTarget = math.max(minExit, dur - 0.3 - tailNeed);
   final j = _argminAbs(grid, tTarget);
   warnings.add('exit_no_candidate:fallback_nearest_downbeat');
-  return <String, dynamic>{
-    'index': j,
-    'time_s': grid[j],
-    'score': 0.0,
-    'score_base': 0.0,
-    'phrase_bonus': 0.0,
-    'energy_rel': 1.0,
-    'low_rel': 1.0,
-    'post_trend': 0.0,
-    'lateness': 0.0,
-    'downbeat_strength': 0.0,
-    'fallback': true,
-  };
+  return <Map<String, dynamic>>[
+    <String, dynamic>{
+      'index': j,
+      'time_s': grid[j],
+      'score': 0.0,
+      'score_base': 0.0,
+      'phrase_bonus': 0.0,
+      'energy_rel': 1.0,
+      'low_rel': 1.0,
+      'post_trend': 0.0,
+      'lateness': 0.0,
+      'downbeat_strength': 0.0,
+      'fallback': true,
+      'relaxed_tier': false,
+    },
+  ];
+}
+
+Map<String, dynamic>? selectExit(
+  Map<String, dynamic> a,
+  double overlapS,
+  double ratioA,
+  Map<String, dynamic> params,
+  List<String> warnings,
+) {
+  final cands = exitCandidates(a, overlapS, ratioA, params, warnings);
+  return cands.isEmpty ? null : cands.first;
 }
 
 double _at(Float64List x, int i) => (i >= 0 && i < x.length) ? x[i] : 0.0;
 
 // --------------------------------------------------------------------------- #
-// 入口
+// 入口候选
 // --------------------------------------------------------------------------- #
-Map<String, dynamic>? selectEntry(
+/// 入口候选池（按 score 降序）。仅在严格窗口没有候选时才放宽到 0.30x 时长。
+List<Map<String, dynamic>> entryCandidates(
   Map<String, dynamic> b,
   Map<String, dynamic> params,
   List<String> warnings,
@@ -417,7 +414,7 @@ Map<String, dynamic>? selectEntry(
   final half = _isHalfGrid(b, params);
   final div = half ? 2 : 1;
   final n = math.min(gridFull.length, barRms.length * div);
-  if (n < 3) return null;
+  if (n < 3) return <Map<String, dynamic>>[];
   final grid = gridFull.sublist(0, n);
   if (half) {
     barRms = _repeat2(barRms);
@@ -429,7 +426,7 @@ Map<String, dynamic>? selectEntry(
   final onP95 = percentileOf(barOn, 95.0) + 1e-9;
 
   final loT = 0.02 * dur;
-  final maxFrac = _f(params['max_entry_frac'], 0.19);
+  final maxFrac = _f(params['max_entry_frac'], 0.20);
   var cands = <Map<String, dynamic>>[];
   for (final hiFrac in <double>[maxFrac, 0.30]) {
     final relaxed = hiFrac > maxFrac + 1e-9;
@@ -460,6 +457,7 @@ Map<String, dynamic>? selectEntry(
         'sustained': sustained,
         'downbeat_strength': dbS,
         'earliness': early,
+        'relaxed_tier': relaxed,
       });
     }
     if (cands.isNotEmpty) {
@@ -467,14 +465,22 @@ Map<String, dynamic>? selectEntry(
         warnings.add('entry_relaxed_to:${hiFrac.toStringAsFixed(2)}x_dur');
       }
       _sortCandidatesDesc(cands);
-      return cands.first;
+      return cands;
     }
   }
   warnings.add('entry_no_candidate');
-  return null;
+  return <Map<String, dynamic>>[];
 }
 
-/// 弱 intro 裁剪 + 假入口保护。
+Map<String, dynamic>? selectEntry(
+  Map<String, dynamic> b,
+  Map<String, dynamic> params,
+  List<String> warnings,
+) {
+  final cands = entryCandidates(b, params, warnings);
+  return cands.isEmpty ? null : cands.first;
+}
+
 double entryProtection(
   Map<String, dynamic> b,
   double entryS,
@@ -520,16 +526,19 @@ Map<String, dynamic> clampOverlap(
   Map<String, dynamic> b,
   double exitS,
   double entryS,
-  double ratioA,
-) {
+  double ratioA, {
+  double maxOverlapS = 16.0,
+}) {
   final durA = _dur(a);
   final durB = _dur(b);
   final beatB = _beat(b);
   final barB = 4.0 * beatB;
   var bars = math.max(1, barsTarget);
   final dur0 = bars * barB;
+  final hardCap = math.max(1.0, math.min(16.0, maxOverlapS));
   final limits = <String, double>{
     '16s': 16.0,
+    'max_overlap_s': hardCap,
     '0.25min_dur': 0.25 * math.min(durA, durB),
     'durA_exit': (durA - 0.3 - exitS) / math.max(ratioA, 1e-6),
     'durB_entry': durB - entryS - 4.0 * beatB,
@@ -566,8 +575,8 @@ Map<String, dynamic> clampOverlap(
     }
   }
   var dur = bars * barB;
-  if (dur > 16.0) {
-    bars = math.max(1, (16.0 / barB).floor());
+  if (dur > hardCap + 1e-9) {
+    bars = math.max(1, (hardCap / barB + 1e-9).floor());
     dur = bars * barB;
   }
   return <String, dynamic>{
@@ -585,7 +594,7 @@ Map<String, dynamic> clampOverlap(
 }
 
 // --------------------------------------------------------------------------- #
-// crossfade 窗口（替代已废弃的 hard_cut）
+// crossfade 窗口
 // --------------------------------------------------------------------------- #
 /// crossfade 模式的最短可用窗口：再短就又回到「硬切」听感了。
 const double _minCrossfadeS = 1.5;
@@ -646,7 +655,7 @@ Map<String, dynamic> _crossfadeOverlap(
 /// 吸附到不晚于 [target] 的最近 downbeat（网格为空时原样返回 [target]）。
 ///
 /// 出口尾巴不够时用这个夹取：取最近的 downbeat 但**不允许超过**可用上限，
-/// 否则吸附一次就可能又把 A 的尾巴吃掉（旧实现只取最近点，存在这个风险）。
+/// 否则吸附后可能再一次吃掉 A 的尾巴。
 double _snapDownbeatNotAfter(
   Map<String, dynamic> a,
   Map<String, dynamic> p,
@@ -667,6 +676,764 @@ double _snapDownbeatNotAfter(
 // --------------------------------------------------------------------------- #
 // 主入口
 // --------------------------------------------------------------------------- #
+// --------------------------------------------------------------------------- #
+// 出口 / 入口联合打分
+// --------------------------------------------------------------------------- #
+class _CharProfile {
+  final double lowRel;
+  final double midRel;
+  final double highRel;
+  final double attack;
+  final double level;
+  final double? width;
+
+  const _CharProfile(
+    this.lowRel,
+    this.midRel,
+    this.highRel,
+    this.attack,
+    this.level,
+    this.width,
+  );
+}
+
+class _TrackView {
+  final Map<String, dynamic> raw;
+  final Float64List barRms;
+  final Float64List barLow;
+  final Float64List barMid;
+  final Float64List barHigh;
+  final Float64List barOn;
+  final List<Float64List?> barChroma;
+  final Float64List? barVocal;
+  final Float64List? barVocalMax;
+  final Float64List? beatVocal;
+  final Float64List? barWidth;
+  final Float64List? beatStrength;
+  final Float64List? beatAccent;
+  final List<double> sectionTimes;
+  final List<double> sectionStrengths;
+  final List<double> downbeats4;
+  final int barPhase;
+  final double beatPeriod;
+
+  _TrackView._(
+    this.raw,
+    this.barRms,
+    this.barLow,
+    this.barMid,
+    this.barHigh,
+    this.barOn,
+    this.barChroma,
+    this.barVocal,
+    this.barVocalMax,
+    this.beatVocal,
+    this.barWidth,
+    this.beatStrength,
+    this.beatAccent,
+    this.sectionTimes,
+    this.sectionStrengths,
+    this.downbeats4,
+    this.barPhase,
+    this.beatPeriod,
+  );
+
+  factory _TrackView(Map<String, dynamic> raw) {
+    final energy = _map(raw['energy']);
+    final chroma = <Float64List?>[];
+    final rawChroma = energy['bar_chroma'];
+    if (rawChroma is List) {
+      for (final row in rawChroma) {
+        if (row is List && row.length >= 12) {
+          final vec = Float64List(12);
+          var n2 = 0.0;
+          for (var c = 0; c < 12; c++) {
+            final v = row[c] is num ? (row[c] as num).toDouble() : 0.0;
+            vec[c] = v;
+            n2 += v * v;
+          }
+          if (n2 > 1e-12) {
+            final inv = 1.0 / math.sqrt(n2);
+            for (var c = 0; c < 12; c++) {
+              vec[c] *= inv;
+            }
+            chroma.add(vec);
+          } else {
+            chroma.add(null);
+          }
+        } else {
+          chroma.add(null);
+        }
+      }
+    }
+    Float64List? optArr(String key) {
+      final v = energy[key];
+      if (v is! List || v.isEmpty) return null;
+      final out = _doubleList(v);
+      return out.isEmpty ? null : _f64Of(out);
+    }
+
+    final secT = <double>[];
+    final secS = <double>[];
+    final rawSections = raw['sections'];
+    if (rawSections is List) {
+      for (final sec in rawSections) {
+        if (sec is Map) {
+          final t = _f(sec['time_s'], double.nan);
+          final st = _f(sec['strength'], 0.0);
+          if (t.isFinite) {
+            secT.add(t);
+            secS.add(st);
+          }
+        }
+      }
+    }
+    final beatStrength = () {
+      final v = raw['downbeat_strength'];
+      if (v is! List || v.isEmpty) return null;
+      return _f64Of(_doubleList(v));
+    }();
+    final phaseRaw = raw['bar_phase'];
+    final phase = phaseRaw is num ? phaseRaw.toInt() : -1;
+    return _TrackView._(
+      raw,
+      _arr(raw, 'bar_rms'),
+      _arr(raw, 'bar_low'),
+      _arr(raw, 'bar_mid'),
+      _arr(raw, 'bar_high'),
+      _arr(raw, 'bar_on'),
+      chroma,
+      optArr('bar_vocal'),
+      optArr('bar_vocal_max'),
+      optArr('beat_vocal'),
+      optArr('bar_width'),
+      beatStrength,
+      optArr('beat_accent'),
+      secT,
+      secS,
+      _doubleList(raw['downbeats_s']),
+      phase,
+      _beat(raw),
+    );
+  }
+
+  int get nBars => barRms.length;
+  double get barPeriod => 4.0 * beatPeriod;
+
+  bool get hasVocal =>
+      (barVocalMax != null && barVocalMax!.isNotEmpty) ||
+      (barVocal != null && barVocal!.isNotEmpty);
+
+  int barIndexAt(double t) {
+    if (nBars <= 0) return 0;
+    final start = downbeats4.isNotEmpty ? downbeats4.first : 0.0;
+    final idx = ((t - start) / math.max(barPeriod, 1e-6) + 1e-6).floor();
+    return idx.clamp(0, nBars - 1);
+  }
+
+  double vocalAtBar(int idx) {
+    if (btn(idx) < 0) return 0.0;
+    if (barVocalMax != null && barVocalMax!.isNotEmpty) {
+      return _at(barVocalMax!, idx);
+    }
+    if (barVocal != null && barVocal!.isNotEmpty) {
+      return _at(barVocal!, idx);
+    }
+    return 0.0;
+  }
+
+  /// 从 [startTime] 起的共享第 [beatIdx] 拍对应的展平拍索引（每小节 4 拍）；
+  /// 越界时返回 -1。
+  int _flatBeatIndex(double startTime, int beatIdx) {
+    final barIdx = barIndexAt(startTime) + beatIdx ~/ 4;
+    if (barIdx < 0 || barIdx >= nBars) return -1;
+    return barIdx * 4 + (beatIdx % 4);
+  }
+
+  /// [startTime] 之后第 [beatIdx] 拍的逐拍人声概率；缺少逐拍数据时退回
+  /// 小节级人声分数。
+  double vocalAtBeat(double startTime, int beatIdx) {
+    final flat = _flatBeatIndex(startTime, beatIdx);
+    if (flat >= 0 && beatVocal != null && flat < beatVocal!.length) {
+      return _at(beatVocal!, flat);
+    }
+    final barIdx = barIndexAt(startTime) + beatIdx ~/ 4;
+    return vocalAtBar(barIdx);
+  }
+
+  /// [startTime] 之后第 [beatIdx] 拍的重音强度。优先使用对齐后的
+  /// `energy.beat_accent`，否则由 `downbeat_strength`（结合小节相位）或
+  /// `bar_on` 推导。
+  double accentAtBeat(double startTime, int beatIdx) {
+    final flat = _flatBeatIndex(startTime, beatIdx);
+    if (flat >= 0 && beatAccent != null && flat < beatAccent!.length) {
+      return _at(beatAccent!, flat);
+    }
+    if (beatStrength != null && beatStrength!.isNotEmpty) {
+      final barIdx = barIndexAt(startTime) + beatIdx ~/ 4;
+      final phase = barPhase >= 0 ? barPhase : 0;
+      final idx = phase + barIdx * 4 + (beatIdx % 4);
+      if (idx >= 0 && idx < beatStrength!.length) {
+        return _at(beatStrength!, idx);
+      }
+    }
+    final barIdx = barIndexAt(startTime) + beatIdx ~/ 4;
+    return _at(barOn, barIdx);
+  }
+
+  int btn(int idx) => (idx >= 0 && idx < nBars) ? idx : -1;
+
+  double sectionAt(double t) {
+    if (sectionTimes.isEmpty) return 0.0;
+    final tol = math.min(0.75 * barPeriod, 2.0);
+    var best = 0.0;
+    for (var i = 0; i < sectionTimes.length; i++) {
+      if ((sectionTimes[i] - t).abs() <= tol + 1e-6) {
+        final s = sectionStrengths[i].clamp(0.0, 1.0).toDouble();
+        if (s > best) best = s;
+      }
+    }
+    return best;
+  }
+
+  Float64List? accentWindow(double startTime, int countBars) {
+    final bs = beatStrength;
+    if (bs == null || barPhase < 0 || countBars <= 0) return null;
+    final b0 = barIndexAt(startTime);
+    final start = barPhase + 4 * b0;
+    final len = 4 * countBars;
+    if (start < 0 || start + len > bs.length) return null;
+    return Float64List.sublistView(bs, start, start + len);
+  }
+
+  Float64List? chromaAt(int idx) {
+    if (idx < 0 || idx >= barChroma.length) return null;
+    return barChroma[idx];
+  }
+}
+
+_CharProfile? _characterWindow(
+  _TrackView v,
+  double startTime,
+  int count, {
+  bool endingAt = false,
+}) {
+  if (v.nBars < 2) return null;
+  final barDur = v.barPeriod;
+  final rawStart = endingAt ? startTime - count * barDur : startTime;
+  final i0 = v.barIndexAt(rawStart);
+  final idxs = <int>[];
+  for (var k = 0; k < count; k++) {
+    final idx = i0 + k;
+    if (idx >= 0 && idx < v.nBars) idxs.add(idx);
+  }
+  if (idxs.isEmpty) return null;
+  double med(Float64List x) {
+    final vals = Float64List.fromList([for (final i in idxs) _at(x, i)]);
+    return medianOf(vals);
+  }
+
+  final rms = med(v.barRms);
+  if (rms <= 1e-7) return null;
+  final low = med(v.barLow);
+  final mid = med(v.barMid);
+  final high = med(v.barHigh);
+  final on = med(v.barOn);
+  final ref = percentileOf(v.barRms, 80.0) + 1e-9;
+  final onP95 = percentileOf(v.barOn, 95.0) + 1e-9;
+  double db(double x) => 20.0 * math.log(math.max(x, 1e-7)) / math.ln10;
+  final lowRel = clipNum(db(low / rms), -30.0, 12.0);
+  final midRel = clipNum(db(mid / rms), -30.0, 12.0);
+  final highRel = clipNum(db(high / rms), -30.0, 12.0);
+  final attack = clipNum(on / onP95, 0.0, 2.5);
+  final level = clipNum(db(rms / ref), -20.0, 12.0);
+  double? width;
+  if (v.barWidth != null && v.barWidth!.isNotEmpty) {
+    width = med(v.barWidth!);
+  }
+  return _CharProfile(lowRel, midRel, highRel, attack, level, width);
+}
+
+double _centeredCosine(Float64List a, Float64List b) {
+  var ma = 0.0, mb = 0.0;
+  for (var i = 0; i < 12; i++) {
+    ma += a[i];
+    mb += b[i];
+  }
+  ma /= 12.0;
+  mb /= 12.0;
+  var dot = 0.0, da = 0.0, db = 0.0, na = 0.0, nb = 0.0;
+  for (var i = 0; i < 12; i++) {
+    final x = a[i] - ma;
+    final y = b[i] - mb;
+    dot += x * y;
+    da += x * x;
+    db += y * y;
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  // 平坦的打击乐能量没有音高证据：不做无意义的相似 / 冲突判断。
+  if (da <= 0.18 * 0.18 * na || db <= 0.18 * 0.18 * nb) return 0.0;
+  if (da <= 1e-12 || db <= 1e-12) return 0.0;
+  return dot / math.sqrt(da * db);
+}
+
+Map<String, double> _jointScore(
+  _TrackView va,
+  _TrackView vb,
+  double exitT,
+  double entryT,
+  double ovDur, {
+  double aScale = 1.0,
+}) {
+  var delta = 0.0;
+  var harmony = 0.0;
+  var clash = 0.0;
+  var phraseA = 0.0;
+  var phraseB = 0.0;
+  var toneGap = 0.0;
+  var energyGap = 0.0;
+  var attackGap = 0.0;
+  var groove = 0.5;
+  var vocalOverlap = 0.0;
+  var vocalPeak = 0.0;
+  var midPhraseA = 0.0;
+  var midPhraseB = 0.0;
+  final barA = math.max(va.barPeriod, 1e-6);
+  final barB = math.max(vb.barPeriod, 1e-6);
+  // A 被拉伸到 B 的速度时，其源时间线以共享输出时钟的 `aScale` 倍推进。
+  final aOvDur = ovDur * aScale;
+  final ovBarsA = math.max(1, (aOvDur / barA).round());
+  final ovBarsB = math.max(1, (ovDur / barB).round());
+
+  // 1) 对齐后的重叠小节局部和声一致性。
+  if (va.barChroma.isNotEmpty && vb.barChroma.isNotEmpty) {
+    final ai = va.barIndexAt(exitT);
+    final bi = vb.barIndexAt(entryT);
+    final nCmp = math.min(4, math.min(ovBarsA, ovBarsB));
+    final sumA = Float64List(12);
+    final sumB = Float64List(12);
+    var used = 0;
+    var compared = 0;
+    var clashCount = 0;
+    for (var k = 0; k < nCmp; k++) {
+      final ra = va.chromaAt(ai + k);
+      final rb = vb.chromaAt(bi + k);
+      if (ra == null || rb == null) continue;
+      for (var c = 0; c < 12; c++) {
+        sumA[c] += ra[c];
+        sumB[c] += rb[c];
+      }
+      used++;
+      // 单音主导且相差半音 / 三全音 / 大七度时记为冲突。
+      var maxA = 0.0, secondA = 0.0, argA = 0;
+      var maxB = 0.0, secondB = 0.0, argB = 0;
+      for (var c = 0; c < 12; c++) {
+        if (ra[c] > maxA) {
+          secondA = maxA;
+          maxA = ra[c];
+          argA = c;
+        } else if (ra[c] > secondA) {
+          secondA = ra[c];
+        }
+        if (rb[c] > maxB) {
+          secondB = maxB;
+          maxB = rb[c];
+          argB = c;
+        } else if (rb[c] > secondB) {
+          secondB = rb[c];
+        }
+      }
+      if (maxA >= 0.32 &&
+          maxA >= 1.15 * secondA &&
+          maxB >= 0.32 &&
+          maxB >= 1.15 * secondB) {
+        compared++;
+        final interval = (argA - argB) % 12;
+        if (interval == 1 || interval == 6 || interval == 11) clashCount++;
+      }
+    }
+    if (used > 0) {
+      harmony = _centeredCosine(sumA, sumB);
+      clash = compared > 0 ? clashCount / compared : 0.0;
+      delta += 0.42 * harmony - 0.28 * clash;
+    }
+  }
+
+  // 2) 两端乐句 / 段边界加分。
+  phraseA = va.sectionAt(exitT);
+  phraseB = vb.sectionAt(entryT);
+  delta += 0.30 * phraseA + 0.30 * phraseB;
+
+  // 3) 交接前后的编排连续性：比较重叠结束后 A 最后两小节与 B 最先两小节。
+  final ca = _characterWindow(va, exitT + aOvDur, 2, endingAt: true);
+  final cb = _characterWindow(vb, entryT + ovDur, 2);
+  if (ca != null && cb != null) {
+    toneGap =
+        ((ca.lowRel - cb.lowRel).abs() +
+            (ca.midRel - cb.midRel).abs() +
+            (ca.highRel - cb.highRel).abs()) /
+        3.0;
+    energyGap = (ca.level - cb.level).abs();
+    attackGap = (ca.attack - cb.attack).abs();
+    final widthGap = (ca.width != null && cb.width != null)
+        ? (ca.width! - cb.width!).abs()
+        : 0.0;
+    final toneN = _clip01(toneGap / 12.0);
+    final energyN = _clip01(energyGap / 12.0);
+    final attackN = _clip01(attackGap / 1.2);
+    final widthN = _clip01(widthGap / 0.35);
+    delta -= 0.24 * toneN + 0.20 * energyN + 0.12 * attackN + 0.08 * widthN;
+  }
+
+  // 4) 重叠段重音 / groove 相似度。
+  final ga = va.accentWindow(exitT, math.min(ovBarsA, 4));
+  final gb = vb.accentWindow(entryT, math.min(ovBarsB, 4));
+  if (ga != null && gb != null && ga.isNotEmpty && gb.isNotEmpty) {
+    final n = math.min(ga.length, gb.length);
+    var dot = 0.0, na = 0.0, nb = 0.0;
+    for (var i = 0; i < n; i++) {
+      dot += ga[i] * gb[i];
+      na += ga[i] * ga[i];
+      nb += gb[i] * gb[i];
+    }
+    if (na > 1e-12 && nb > 1e-12) {
+      groove = dot / math.sqrt(na * nb);
+      delta += 0.14 * (groove - 0.5);
+    }
+  }
+
+  // 5) 前景 / 人声重叠保护。
+  if (va.hasVocal && vb.hasVocal) {
+    final samples = math.max(1, math.min(8, (ovDur / barB).round()));
+    var ovSum = 0.0, peak = 0.0, covA = 0.0, covB = 0.0;
+    for (var j = 0; j < samples; j++) {
+      final u = (j + 0.5) / samples;
+      final aBar = va.barIndexAt(exitT + u * aOvDur);
+      final bBar = vb.barIndexAt(entryT + u * ovDur);
+      final vA = va.vocalAtBar(aBar);
+      final vB = vb.vocalAtBar(bBar);
+      ovSum += vA * vB;
+      final mn = vA < vB ? vA : vB;
+      if (mn > peak) peak = mn;
+      covA += vA;
+      covB += vB;
+    }
+    vocalOverlap = ovSum / samples;
+    vocalPeak = peak;
+    final presence = (covA / samples) * (covB / samples);
+    final aEnd = va.barIndexAt(exitT + aOvDur - 1e-3);
+    if (aEnd + 1 < va.nBars &&
+        va.vocalAtBar(aEnd) > 0.55 &&
+        va.vocalAtBar(aEnd + 1) > 0.50) {
+      midPhraseA = 1.0;
+    }
+    final bStart = vb.barIndexAt(entryT);
+    if (bStart > 0 &&
+        vb.vocalAtBar(bStart - 1) > 0.55 &&
+        vb.vocalAtBar(bStart) > 0.50) {
+      midPhraseB = 1.0;
+    }
+    delta -=
+        1.15 * vocalOverlap +
+        0.35 * vocalPeak +
+        0.18 * presence +
+        0.15 * midPhraseA +
+        0.20 * midPhraseB;
+  }
+  return <String, double>{
+    'delta': delta,
+    'harmony': harmony,
+    'clash': clash,
+    'phrase_a': phraseA,
+    'phrase_b': phraseB,
+    'tone_gap': toneGap,
+    'energy_gap': energyGap,
+    'attack_gap': attackGap,
+    'groove': groove,
+    'vocal_overlap': vocalOverlap,
+    'vocal_peak': vocalPeak,
+    'mid_phrase_a': midPhraseA,
+    'mid_phrase_b': midPhraseB,
+  };
+}
+
+double _maxOverlapS(Map<String, dynamic> p) =>
+    math.max(1.0, _f(p['max_overlap_s'], 16.0));
+
+/// 计算共享 tempo curve 的逐拍灵活性。
+///
+/// 唱句与共同重音处权重更低，变速更多落在空隙里。
+List<double> _tempoFlexibility(
+  _TrackView va,
+  _TrackView vb,
+  double exitT,
+  double entryT,
+  int beats,
+) {
+  final out = List<double>.filled(beats, 1.0);
+  for (var k = 0; k < beats; k++) {
+    final vaBeat = va.vocalAtBeat(exitT, k);
+    final vbBeat = vb.vocalAtBeat(entryT, k);
+    var voice = vaBeat > vbBeat ? vaBeat : vbBeat;
+    voice = clipNum(voice, 0.0, 1.0).toDouble();
+    final accA = clipNum(va.accentAtBeat(exitT, k), 0.0, 1.0).toDouble();
+    final accB = clipNum(vb.accentAtBeat(entryT, k), 0.0, 1.0).toDouble();
+    final hits = accA < accB ? accA : accB;
+    out[k] = clipNum(1.0 - 0.65 * voice - 0.25 * hits, 0.10, 1.0).toDouble();
+  }
+  return out;
+}
+
+/// 为 beatmatch 重叠段构建共享 tempo curve，返回曲线与（可能缩短的）小节数，
+/// 保证最后一拍仍落在 overlap 时长上限内。
+({TempoCurve curve, int bars}) _sharedTempoCurve({
+  required _TrackView va,
+  required _TrackView vb,
+  required double exitT,
+  required double entryT,
+  required double aPeriod,
+  required double bPeriod,
+  required int bars,
+  required double maxOverlapS,
+}) {
+  var barsOut = bars;
+  while (barsOut >= 1) {
+    final beats = barsOut * 4;
+    final flex = _tempoFlexibility(va, vb, exitT, entryT, beats);
+    final curve = TempoCurve.propose(
+      aPeriodSeconds: aPeriod,
+      bPeriodSeconds: bPeriod,
+      beats: beats,
+      flexibility: flex,
+    );
+    if (curve.durationSeconds <= maxOverlapS + 1e-6 || barsOut == 1) {
+      return (curve: curve, bars: barsOut);
+    }
+    barsOut--;
+  }
+  final beats = 4;
+  return (
+    curve: TempoCurve.propose(
+      aPeriodSeconds: aPeriod,
+      bPeriodSeconds: bPeriod,
+      beats: beats,
+      flexibility: _tempoFlexibility(va, vb, exitT, entryT, beats),
+    ),
+    bars: 1,
+  );
+}
+
+bool _jointAutoEligible(
+  Map<String, dynamic> p,
+  String? modeOverride,
+  int? barsOverride,
+  int exitShift,
+  int entryShift,
+) {
+  if (modeOverride != null &&
+      modeOverride.isNotEmpty &&
+      modeOverride != 'auto') {
+    return false;
+  }
+  if (barsOverride != null) return false;
+  if (p['exit_s'] != null || p['entry_s'] != null) return false;
+  if (exitShift != 0 || entryShift != 0) return false;
+  if (_truthy(p['bars'])) return false;
+  final pm = p['mode'];
+  if (_truthy(pm) && '$pm' != 'auto') return false;
+  return true;
+}
+
+Map<String, dynamic>? _jointSelect({
+  required Map<String, dynamic> a,
+  required Map<String, dynamic> b,
+  required Map<String, dynamic> p,
+  required String mode,
+  required double durA,
+  required double durB,
+  required double ratioA,
+  required double crossfadeS,
+  required int baseBars,
+  required List<String> warnings,
+}) {
+  final isCrossfade = mode == 'crossfade';
+  final maxOverlapS = _maxOverlapS(p);
+  final beatB = _beat(b);
+  final barB = 4.0 * beatB;
+  final maxBarsCap = math.max(
+    1,
+    (maxOverlapS / math.max(barB, 1e-6) + 1e-9).floor(),
+  );
+  final targetBars = math.max(1, math.min(baseBars, maxBarsCap));
+  final exitRatio = isCrossfade ? 1.0 : ratioA;
+  final aScale = mode == 'beatmatch_blend' ? ratioA : 1.0;
+
+  final entries = entryCandidates(b, p, warnings);
+  if (entries.isEmpty) return null;
+  final va = _TrackView(a);
+  final vb = _TrackView(b);
+
+  final protectedEntry = <int, ({double time, List<String> extraWarns})>{};
+  ({double time, List<String> extraWarns}) protect(int idx) {
+    final cached = protectedEntry[idx];
+    if (cached != null) return cached;
+    final en = entries[idx];
+    final temp = <String>[];
+    final t = entryProtection(b, _f(en['time_s']), p, temp);
+    final res = (time: t, extraWarns: temp);
+    protectedEntry[idx] = res;
+    return res;
+  }
+
+  final exitSide = <int>[if (isCrossfade) 0 else targetBars];
+  if (!isCrossfade) {
+    for (var bars = targetBars - 1; bars >= 1; bars--) {
+      exitSide.add(bars);
+    }
+  }
+
+  for (final barsT in exitSide) {
+    // 各长度档位沿用该小节数对应的出口窗口估计，严格 / 放宽两档的窗口
+    // 语义保持不变，同时所有出口 / 入口组合都参与联合打分。
+    double estS;
+    if (isCrossfade) {
+      estS = crossfadeS;
+    } else {
+      final est = clampOverlap(
+        barsT,
+        a,
+        b,
+        0.55 * durA,
+        0.02 * durB,
+        ratioA,
+        maxOverlapS: maxOverlapS,
+      );
+      estS = _truthy(est['duration_s'])
+          ? _f(est['duration_s'])
+          : barsT * 4.0 * beatB;
+    }
+    final tierWarnings = <String>[];
+    final exits = exitCandidates(a, estS, exitRatio, p, tierWarnings);
+    if (exits.isEmpty) continue;
+
+    Map<String, dynamic>? bestCombo;
+    double bestScore = double.negativeInfinity;
+
+    for (var ei = 0; ei < exits.length; ei++) {
+      final ex = exits[ei];
+      final exitT = _f(ex['time_s']);
+      for (var ni = 0; ni < entries.length; ni++) {
+        final en = entries[ni];
+        final prot = protect(ni);
+        final entryT = prot.time;
+        final baseScore = _f(ex['score']) + _f(en['score']);
+
+        if (isCrossfade) {
+          final ov = _crossfadeOverlap(
+            crossfadeS,
+            a,
+            b,
+            exitT,
+            entryT,
+            exitRatio,
+          );
+          if (ov['ok'] != true) continue;
+          final ovDur = _f(ov['duration_s']);
+          final js = _jointScore(va, vb, exitT, entryT, ovDur, aScale: aScale);
+          final score = baseScore + js['delta']!;
+          if (score > bestScore + 1e-12) {
+            bestScore = score;
+            bestCombo = <String, dynamic>{
+              ..._candidatePair(ex, en, entryT, js, prot.extraWarns),
+              'overlap': ov,
+              'warnings': [...prot.extraWarns],
+            };
+          }
+          continue;
+        }
+
+        final phraseA = va.sectionAt(exitT);
+        final phraseB = vb.sectionAt(entryT);
+        final canonical =
+            barsT == targetBars || barsT == 2 || barsT == 4 || barsT == 8;
+        final phraseOpening =
+            canonical ||
+            phraseA >= 0.45 ||
+            phraseB >= 0.45 ||
+            entryT <= 0.02 * durB;
+        if (!phraseOpening) continue;
+        final ov = clampOverlap(
+          barsT,
+          a,
+          b,
+          exitT,
+          entryT,
+          ratioA,
+          maxOverlapS: maxOverlapS,
+        );
+        if (ov['ok'] != true) continue;
+        final actualBars = _i(ov['bars']);
+        final ovDur = _f(ov['duration_s']);
+        if (ovDur <= 0) continue;
+        final js = _jointScore(va, vb, exitT, entryT, ovDur, aScale: aScale);
+        final lengthBonus =
+            (barsT == targetBars ? 0.12 : (canonical ? 0.03 : 0.0)) +
+            0.01 * math.min(actualBars / targetBars, 1.0);
+        final score = baseScore + js['delta']! + lengthBonus;
+        if (score > bestScore + 1e-12) {
+          bestScore = score;
+          final pair = _candidatePair(ex, en, entryT, js, prot.extraWarns);
+          pair['overlap'] = ov;
+          bestCombo = pair;
+        }
+      }
+    }
+    if (bestCombo != null) {
+      warnings.addAll(tierWarnings);
+      return bestCombo;
+    }
+  }
+  return null;
+}
+
+Map<String, dynamic> _candidatePair(
+  Map<String, dynamic> ex,
+  Map<String, dynamic> en,
+  double entryT,
+  Map<String, double> js,
+  List<String> extraWarns,
+) {
+  return <String, dynamic>{
+    'exit_candidate': <String, dynamic>{
+      ...ex,
+      'joint_score': roundN(js['delta']!, 4),
+      'joint_harmony': roundN(js['harmony']!, 4),
+      'joint_clash': roundN(js['clash']!, 4),
+      'joint_phrase_a': roundN(js['phrase_a']!, 4),
+      'joint_tone_gap_db': roundN(js['tone_gap']!, 3),
+      'joint_energy_gap_db': roundN(js['energy_gap']!, 3),
+      'joint_groove': roundN(js['groove']!, 4),
+      'joint_vocal_overlap': roundN(js['vocal_overlap']!, 4),
+    },
+    'entry_candidate': <String, dynamic>{
+      ...en,
+      'time_s': entryT,
+      'joint_score': roundN(js['delta']!, 4),
+      'joint_harmony': roundN(js['harmony']!, 4),
+      'joint_clash': roundN(js['clash']!, 4),
+      'joint_phrase_b': roundN(js['phrase_b']!, 4),
+      'joint_energy_gap_db': roundN(js['energy_gap']!, 3),
+      'joint_groove': roundN(js['groove']!, 4),
+      'joint_vocal_overlap': roundN(js['vocal_overlap']!, 4),
+      'joint_vocal_peak': roundN(js['vocal_peak']!, 4),
+      'joint_mid_phrase_a': roundN(js['mid_phrase_a']!, 3),
+      'joint_mid_phrase_b': roundN(js['mid_phrase_b']!, 3),
+    },
+    'warnings': extraWarns,
+  };
+}
+
 Map<String, dynamic> buildPlan(
   Map<String, dynamic> a,
   Map<String, dynamic> b, {
@@ -679,8 +1446,7 @@ Map<String, dynamic> buildPlan(
   validateModeValue(p['mode']);
   final warnings = <String>[];
   final reasons = <String>[];
-  // echo_out 已废弃：先记下"本应走 echo_out"的警告，等最终 mode 定稿后只在
-  // 真正落到 crossfade 时输出（预设强制 filter_swap 等情况下不该警告）。
+  // 先记录 echo_out 的迁移提示，等最终 mode 定稿后只在落到 crossfade 时输出。
   final echoRemovedWarnings = <String>[];
   // crossfade 模式的固定秒数（mode 决策与 overlap 计算共用同一个值）。
   final crossfadeS = _crossfadeSeconds(p);
@@ -745,8 +1511,7 @@ Map<String, dynamic> buildPlan(
       baseBars = 4;
       reasons.add('0.10<|r-1|=${_f4(dGen)}<=0.20 → filter_swap(4 bars)');
     } else {
-      // engine 这里选 echo_out（1 小节）。echo 与硬切都已废弃 →
-      // crossfade：固定秒数的全频等功率交叉，不做硬切。
+      // 统一落到 crossfade：固定秒数的全频等功率交叉。
       mode = 'crossfade';
       baseBars = 1;
       reasons.add(
@@ -779,7 +1544,7 @@ Map<String, dynamic> buildPlan(
       _f(energyA['rms_median'], 0.0) > 0.08 &&
       _f(energyB['rms_median'], 0.0) > 0.08;
   if (kd >= 5) {
-    // engine: echo_out（1 小节）→ crossfade（固定秒数等功率交叉）
+    // crossfade（固定秒数等功率交叉）
     mode = 'crossfade';
     baseBars = 1;
     reasons.add('调性距离 $kd>=5 → crossfade (echo_out removed: camelot>=5)');
@@ -790,7 +1555,7 @@ Map<String, dynamic> buildPlan(
       baseBars = 4;
       reasons.add('调性距离 4 但 |r-1|<0.02 且能量高 → filter_swap(4 bars)');
     } else {
-      // engine: echo_out（1 小节）→ crossfade（固定秒数等功率交叉）
+      // crossfade（固定秒数等功率交叉）
       mode = 'crossfade';
       baseBars = 1;
       reasons.add('调性距离 4 → crossfade (echo_out removed: camelot=4)');
@@ -840,7 +1605,7 @@ Map<String, dynamic> buildPlan(
   }
   final pm = p['mode'];
   if (_truthy(pm) && '$pm' != 'auto') {
-    // params 里显式给 mode（auto 视为"自动"，engine 在这里会崩，故按语义忽略）
+    // params 里显式给 mode（`auto` 视为自动，忽略）
     mode = '$pm';
     reasons.add('mode 由 preset/params 设为 $mode');
   }
@@ -872,83 +1637,131 @@ Map<String, dynamic> buildPlan(
     _truthy(p['entry_shift_bars']) ? p['entry_shift_bars'] : 0,
   );
 
-  for (final barsT in barsTry) {
-    // crossfade 的窗口是固定秒数，不参与「按小节缩短重试」；它也不变速，
-    // 所以出口估计的 ratio 固定为 1.0。其它模式照旧。
-    final isCrossfade = mode == 'crossfade';
-    final exitRatio = isCrossfade ? 1.0 : ratioA;
-    var estS = crossfadeS;
-    if (!isCrossfade) {
-      final est = clampOverlap(barsT, a, b, 0.55 * durA, 0.02 * durB, ratioA);
-      estS = _truthy(est['duration_s'])
-          ? _f(est['duration_s'])
-          : barsT * 4.0 * beatB;
+  if (_jointAutoEligible(
+    p,
+    modeOverride,
+    barsOverride,
+    exitShift,
+    entryShift,
+  )) {
+    final joint = _jointSelect(
+      a: a,
+      b: b,
+      p: p,
+      mode: mode,
+      durA: durA,
+      durB: durB,
+      ratioA: ratioA,
+      crossfadeS: crossfadeS,
+      baseBars: baseBars,
+      warnings: warnings,
+    );
+    if (joint != null) {
+      exitSel = Map<String, dynamic>.from(joint['exit_candidate'] as Map);
+      entrySel = Map<String, dynamic>.from(joint['entry_candidate'] as Map);
+      final ovRaw = joint['overlap'] ?? joint['ov'];
+      ov = ovRaw is Map ? Map<String, dynamic>.from(ovRaw) : null;
+      final extra = joint['warnings'];
+      if (extra is List) {
+        for (final w in extra) {
+          if (w is String) warnings.add(w);
+        }
+      }
     }
-    var ex = selectExit(a, estS, exitRatio, p, warnings);
-    if (ex == null) continue;
-    if (p['exit_s'] != null) {
-      // 显式指定出口时间（吸附到最近的 cue 网格点）
-      final tgt = _f(p['exit_s']);
-      final grid = _downbeats(a, p);
-      final j = _argminAbs(grid, tgt);
-      ex = <String, dynamic>{
-        ...ex,
-        'index': j,
-        'time_s': grid[j],
-        'explicit': true,
-      };
+  } else {
+    for (final barsT in barsTry) {
+      // crossfade 的窗口是固定秒数，不参与「按小节缩短重试」；它也不变速，
+      // 因此出口估计的 ratio 固定为 1.0。
+      final isCrossfade = mode == 'crossfade';
+      final exitRatio = isCrossfade ? 1.0 : ratioA;
+      var estS = crossfadeS;
+      if (!isCrossfade) {
+        final est = clampOverlap(
+          barsT,
+          a,
+          b,
+          0.55 * durA,
+          0.02 * durB,
+          ratioA,
+          maxOverlapS: _maxOverlapS(p),
+        );
+        estS = _truthy(est['duration_s'])
+            ? _f(est['duration_s'])
+            : barsT * 4.0 * beatB;
+      }
+      var ex = selectExit(a, estS, exitRatio, p, warnings);
+      if (ex == null) continue;
+      if (p['exit_s'] != null) {
+        // 显式指定出口时间（吸附到最近的 cue 网格点）
+        final tgt = _f(p['exit_s']);
+        final grid = _downbeats(a, p);
+        final j = _argminAbs(grid, tgt);
+        ex = <String, dynamic>{
+          ...ex,
+          'index': j,
+          'time_s': grid[j],
+          'explicit': true,
+        };
+      }
+      if (exitShift != 0) {
+        final grid = _downbeats(a, p);
+        final steps = exitShift * (_isHalfGrid(a, p) ? 2 : 1);
+        final j = (_i(ex['index']) + steps).clamp(0, grid.length - 1);
+        ex = <String, dynamic>{...ex, 'index': j, 'time_s': grid[j]};
+      }
+      var en = selectEntry(b, p, warnings);
+      if (en == null) continue;
+      if (p['entry_s'] != null) {
+        final tgt = _f(p['entry_s']);
+        final grid = _downbeats(b, p);
+        final j = _argminAbs(grid, tgt);
+        en = <String, dynamic>{
+          ...en,
+          'index': j,
+          'time_s': grid[j],
+          'explicit': true,
+        };
+      }
+      if (entryShift != 0) {
+        final grid = _downbeats(b, p);
+        final steps = entryShift * (_isHalfGrid(b, p) ? 2 : 1);
+        final j = (_i(en['index']) + steps).clamp(0, grid.length - 1);
+        en = <String, dynamic>{...en, 'index': j, 'time_s': grid[j]};
+      }
+      final entryS = entryProtection(b, _f(en['time_s']), p, warnings);
+      en = <String, dynamic>{...en, 'time_s': entryS};
+      if (mode == 'crossfade') {
+        // crossfade：固定秒数、全频等功率，不按小节对齐。
+        ov = _crossfadeOverlap(
+          crossfadeS,
+          a,
+          b,
+          _f(ex['time_s']),
+          entryS,
+          exitRatio,
+        );
+      } else {
+        ov = clampOverlap(
+          barsT,
+          a,
+          b,
+          _f(ex['time_s']),
+          entryS,
+          ratioA,
+          maxOverlapS: _maxOverlapS(p),
+        );
+      }
+      if (ov['ok'] == true) {
+        exitSel = ex;
+        entrySel = en;
+        break;
+      }
+      reasons.add('bars=$barsT 夹取后无效（cap=${_pyRepr(ov['cap'])}）→ 缩短重试');
     }
-    if (exitShift != 0) {
-      final grid = _downbeats(a, p);
-      final steps = exitShift * (_isHalfGrid(a, p) ? 2 : 1);
-      final j = (_i(ex['index']) + steps).clamp(0, grid.length - 1);
-      ex = <String, dynamic>{...ex, 'index': j, 'time_s': grid[j]};
-    }
-    var en = selectEntry(b, p, warnings);
-    if (en == null) continue;
-    if (p['entry_s'] != null) {
-      final tgt = _f(p['entry_s']);
-      final grid = _downbeats(b, p);
-      final j = _argminAbs(grid, tgt);
-      en = <String, dynamic>{
-        ...en,
-        'index': j,
-        'time_s': grid[j],
-        'explicit': true,
-      };
-    }
-    if (entryShift != 0) {
-      final grid = _downbeats(b, p);
-      final steps = entryShift * (_isHalfGrid(b, p) ? 2 : 1);
-      final j = (_i(en['index']) + steps).clamp(0, grid.length - 1);
-      en = <String, dynamic>{...en, 'index': j, 'time_s': grid[j]};
-    }
-    final entryS = entryProtection(b, _f(en['time_s']), p, warnings);
-    en = <String, dynamic>{...en, 'time_s': entryS};
-    if (mode == 'crossfade') {
-      // crossfade：固定秒数、全频等功率，不按小节对齐（engine 的 echo_out
-      // 分支与旧的硬切分支都已废弃）。
-      ov = _crossfadeOverlap(
-        crossfadeS,
-        a,
-        b,
-        _f(ex['time_s']),
-        entryS,
-        exitRatio,
-      );
-    } else {
-      ov = clampOverlap(barsT, a, b, _f(ex['time_s']), entryS, ratioA);
-    }
-    if (ov['ok'] == true) {
-      exitSel = ex;
-      entrySel = en;
-      break;
-    }
-    reasons.add('bars=$barsT 夹取后无效（cap=${_pyRepr(ov['cap'])}）→ 缩短重试');
   }
 
   if (exitSel == null || entrySel == null || ov == null || ov['ok'] != true) {
-    // L0→L1→L2→L4（engine 的 L3 = echo_out 已废弃）
+    // L0 → L1 → L2 → L4
     warnings.add('fallback_reason:no_valid_exit_entry_L4');
     warnings.add('echo_out_removed:fallback_L3');
     reasons.add('找不到合法 exit/entry → L4 crossfade');
@@ -1007,13 +1820,48 @@ Map<String, dynamic> buildPlan(
 
   var exitS = _f(exitSel['time_s']);
   var entryS = _f(entrySel['time_s']);
-  final overlapS = _f(ov['duration_s']);
+  var overlapS = _f(ov['duration_s']);
   if (mode == 'filter_swap' || mode == 'crossfade') {
     ratioA = 1.0;
     stretchOn = false;
   }
   if (!stretchOn) ratioA = 1.0;
-  final originalAS = overlapS * ratioA;
+
+  // 共享逐拍 tempo curve：从首拍 A 的原生拍周期过渡到末拍 B 的原生拍周期。
+  // 仅 beatmatch_blend 且变速源为 A 时启用；filter_swap / crossfade 保持原速。
+  final curveEligible =
+      mode == 'beatmatch_blend' &&
+      '${p['stretch_source'] ?? 'a'}'.toLowerCase() == 'a';
+  TempoCurve? tempoCurve;
+  final aPeriodEff = beatB * ratioA; // A 的有效拍周期（含半 / 倍拍）
+  final curveCap = math.min(16.0, _maxOverlapS(p));
+  if (curveEligible && _i(ov['bars']) > 0) {
+    final va = _TrackView(a);
+    final vb = _TrackView(b);
+    final originalBars = _i(ov['bars']);
+    final built = _sharedTempoCurve(
+      va: va,
+      vb: vb,
+      exitT: exitS,
+      entryT: entryS,
+      aPeriod: aPeriodEff,
+      bPeriod: beatB,
+      bars: originalBars,
+      maxOverlapS: curveCap,
+    );
+    tempoCurve = built.curve;
+    if (built.bars != originalBars) {
+      ov = <String, dynamic>{
+        ...ov,
+        'bars': built.bars,
+        'beats': built.bars * 4,
+        'duration_s': roundN(tempoCurve.durationSeconds, 6),
+      };
+      warnings.add('tempo_curve_trimmed:bars=${built.bars}');
+    }
+    overlapS = tempoCurve.durationSeconds;
+  }
+  final originalAS = tempoCurve?.aSourceSeconds ?? overlapS * ratioA;
 
   // 出口约束复核（A 尾段原速时长必须够）。crossfade 的尾巴就是交叉淡化
   // 窗口本身，所以所有模式都要过这一关。
@@ -1021,10 +1869,27 @@ Map<String, dynamic> buildPlan(
     warnings.add('exit_tail_too_short:clamped');
     final target = math.max(0.0, durA - 0.3 - originalAS);
     exitS = _snapDownbeatNotAfter(a, p, target);
+    if (tempoCurve != null) {
+      // 出口移到了更早的小节，重新计算其唱句 / 重音权重。
+      final built = _sharedTempoCurve(
+        va: _TrackView(a),
+        vb: _TrackView(b),
+        exitT: exitS,
+        entryT: entryS,
+        aPeriod: aPeriodEff,
+        bPeriod: beatB,
+        bars: _i(ov['bars']),
+        maxOverlapS: curveCap,
+      );
+      tempoCurve = built.curve;
+      overlapS = tempoCurve.durationSeconds;
+      ov['bars'] = built.bars;
+      ov['beats'] = built.bars * 4;
+      ov['duration_s'] = roundN(overlapS, 6);
+    }
   }
 
-  // echo_out 已废弃：只有最终确实落到 crossfade 时才提示
-  // （预设强制 filter_swap 等情况下不要把"本应 echo"的警告塞进非 echo 计划）。
+  // 只有最终确实落到 crossfade 时才输出 echo_out 迁移提示。
   if (mode == 'crossfade') warnings.addAll(echoRemovedWarnings);
 
   final fallbackLevel = switch (mode) {
@@ -1040,7 +1905,7 @@ Map<String, dynamic> buildPlan(
     'crossfade' => 'crossfade',
     _ => throw ArgumentError('unknown mode $mode'),
   };
-  // engine: kd>=4 且 mode==echo_out → "echo_out"；echo 已废弃 → 一律 shorten_overlap
+  // 调性距离 ≥ 2 时一律缩短 overlap
   final String keyAction;
   if (kd >= 2) {
     keyAction = 'shorten_overlap';
@@ -1107,6 +1972,7 @@ Map<String, dynamic> buildPlan(
       'ratio': roundN(ratioA, 6),
       'half_double': halfDouble,
       'skip': !stretchOn,
+      'curve': tempoCurve?.toJson(),
     },
     'overlap': <String, dynamic>{
       'bars': _i(ov['bars']),
@@ -1117,6 +1983,7 @@ Map<String, dynamic> buildPlan(
         6,
       ),
       'original_a_s': roundN(originalAS, 6),
+      'original_b_s': roundN(tempoCurve?.bSourceSeconds ?? overlapS, 6),
       'cap_limits': ov['limits'] ?? <String, dynamic>{},
       'cap': ov['cap'] ?? 0.0,
     },

@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'biquad.dart';
 import 'resample.dart';
 
-// BS.1770-4 K-weighting (48 kHz coefficients, as in engine/metrics.py).
+// BS.1770-4 K 加权（48 kHz 系数）。
 const List<double> _kShelfB = [
   1.53512485958697,
   -2.69169618940638,
@@ -24,7 +24,7 @@ List<Float64List> _kWeightChannels(List<Float64List> channels, int sr) {
   return out;
 }
 
-/// BS.1770 integrated loudness in LUFS (pyloudnorm-compatible gating).
+/// BS.1770 综合响度（LUFS，含绝对 / 相对门限）。
 double measureLufs(List<Float64List> channels, int sr) {
   if (channels.isEmpty || channels.first.isEmpty) return -70.0;
   final n = channels.first.length;
@@ -75,8 +75,7 @@ double _lufsOfChannels(List<Float64List> channels, int sr, int start, int end) {
   return -0.691 + 10.0 * math.log(acc + 1e-300) / math.ln10;
 }
 
-/// 400 ms short-term LUFS, 100 ms hop (no gating). Matches
-/// `engine.metrics.short_term_lufs` at 48 kHz.
+/// 400 ms 短时 LUFS，100 ms hop（无门限，48 kHz 口径）。
 Float64List shortTermLufs(
   List<Float64List> channels,
   int sr, {

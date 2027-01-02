@@ -1146,6 +1146,8 @@ class PlayerCoordinator {
         overlapMs: segment.overlapMs,
         exitAt: Duration(milliseconds: cue.exitMs),
         continueAt: Duration(milliseconds: segment.continueMs),
+        entryAt: Duration(milliseconds: cue.entryMs),
+        tempoCurve: cue.tempoCurve,
       );
       _announceTransitionTrack();
       ok = await transition;

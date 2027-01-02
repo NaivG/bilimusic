@@ -381,6 +381,7 @@ flutter run                           # 调试运行
 - iOS风味组件设计参考：[prism_ui](https://github.com/chen08209/prism_ui)
 - 基于 Binder 的歌词模块与API：[SuperLyric](https://github.com/HChenX/SuperLyric)
 - KaiOS端实现的部分参考：[bilibili_kaios](https://github.com/openGiraffes/bilibili_kaios)
+- AutoMix 原型引擎：详见 [`packages/dart_automix/README.md`](packages/dart_automix/README.md#致谢)）
 
 ---
 

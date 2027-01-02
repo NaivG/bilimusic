@@ -1,9 +1,8 @@
 import 'dart:typed_data';
 
-/// Planar audio buffer: `channels[ch][i]`, always `Float64List`.
+/// 平面音频缓冲：`channels[ch][i]`，统一为 `Float64List`。
 ///
-/// Mirrors the numpy arrays used by the Python engine: mono is
-/// `channels.length == 1`, stereo is 2. Sample rate is stored alongside.
+/// 单声道 `channels.length == 1`，立体声为 2；采样率一并保存。
 class AudioBuffer {
   final int sampleRate;
   final List<Float64List> channels;
@@ -41,7 +40,7 @@ class AudioBuffer {
 
   bool get isMono => channels.length == 1;
 
-  /// Channel mean (allocates a new array).
+  /// 声道均值（分配新数组）。
   Float64List get mono {
     if (channels.length == 1) return channels[0];
     final n = length;

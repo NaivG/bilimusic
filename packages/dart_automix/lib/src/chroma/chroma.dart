@@ -1,11 +1,10 @@
-/// Chroma + key analysis (port of `engine/analysis.py` key section and
-/// librosa 1.0.1 `feature.chroma_cens`).
+/// 色度与调性分析。
 ///
-/// Public interface:
-///   * [ChromaFeatures]        — 12 x T chroma, frame novelty, hop
-///   * [computeChromaCens]     — CQT -> chroma -> CENS pipeline
-///   * [estimateKeyFields]     — Krumhansl-Kessler key estimation JSON fields
-///   * [keyProfileOf], [camelotOf], [keyName], [relativeKey]
+/// 公开接口：
+///   * [ChromaFeatures]        — 12 x T 色度、帧新颖度、hop
+///   * [computeChromaCens]     — CQT → chroma → CENS 管线
+///   * [estimateKeyFields]     — Krumhansl-Kessler 调性估计 JSON 字段
+///   * [keyProfileOf]、[camelotOf]、[keyName]、[relativeKey]
 library;
 
 import 'dart:math' as math;
@@ -14,17 +13,16 @@ import 'dart:typed_data';
 import '../core/dsp_math.dart';
 import 'cqt.dart';
 
-/// CENS chroma and frame-level chroma novelty.
+/// CENS 色度与帧级色度新颖度。
 class ChromaFeatures {
-  /// 12 rows x T columns: `chroma[c][t]` is the CENS energy of pitch class
-  /// `c` (0 = C) at frame `t`.
+  /// 12 行 × T 列：`chroma[c][t]` 为第 `t` 帧音级 `c`（0 = C）的 CENS 能量。
   final List<Float64List> chroma;
 
-  /// Length T: `1 - cos(chroma[:, t], chroma[:, t-1])`, clipped at 0,
-  /// `novelty[0] = 0`.
+  /// 长度 T：`1 - cos(chroma[:, t], chroma[:, t-1])`，截断到非负，
+  /// `novelty[0] = 0`。
   final Float64List novelty;
 
-  /// Analysis hop in samples (`max(2048, round(0.25 * sr))` for the engine).
+  /// 分析 hop 的采样点数（`max(2048, round(0.25 * sr))`）。
   final int hop;
 
   const ChromaFeatures({
@@ -37,7 +35,7 @@ class ChromaFeatures {
 }
 
 // --------------------------------------------------------------------------- //
-// Tuning tables (copied from engine/analysis.py)
+// 调性查表
 // --------------------------------------------------------------------------- //
 const List<String> pcNames = [
   'C',
@@ -84,16 +82,13 @@ const List<double> kkMinor = [
   3.17,
 ];
 
-/// Camelot wheel: pitch class -> number, major keys (B side).
+/// Camelot 轮：音级 → 编号，大调（B 侧）。
 const List<int> majorCamelot = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1];
 
-/// Camelot wheel: pitch class -> number, minor keys (A side).
+/// Camelot 轮：音级 → 编号，小调（A 侧）。
 const List<int> minorCamelot = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10];
 
-/// Krumhansl-Kessler profile for `tonicPc`/`mode` (`np.roll` of the base).
-///
-/// Returns the 12-element template vector, which is the value the planner
-/// actually needs (and what `engine/analysis.py::key_profile` returns).
+/// 返回 `tonicPc` / `mode` 对应的 12 维 Krumhansl-Kessler 模板。
 Float64List keyProfileOf(int tonicPc, String mode) {
   final base = mode == 'major' ? kkMajor : kkMinor;
   final pc = ((tonicPc % 12) + 12) % 12;
@@ -104,20 +99,20 @@ Float64List keyProfileOf(int tonicPc, String mode) {
   return out;
 }
 
-/// Camelot notation of a key, e.g. `D major -> "10B"`, `B minor -> "10A"`.
+/// 调性的 Camelot 记法，如 `D major -> "10B"`、`B minor -> "10A"`。
 String camelotOf(int tonicPc, String mode) {
   final pc = ((tonicPc % 12) + 12) % 12;
   final n = mode == 'major' ? majorCamelot[pc] : minorCamelot[pc];
   return mode == 'major' ? '${n}B' : '${n}A';
 }
 
-/// Human-readable key name, e.g. `"D major"`.
+/// 可读调性名，如 `"D major"`。
 String keyName(int tonicPc, String mode) {
   final pc = ((tonicPc % 12) + 12) % 12;
   return '${pcNames[pc]} $mode';
 }
 
-/// Relative major/minor of a key (same Camelot number, other letter).
+/// 关系大 / 小调（相同 Camelot 编号、另一侧字母）。
 Map<String, dynamic> relativeKey(int tonicPc, String mode) {
   final int pc;
   final String m;
@@ -156,9 +151,7 @@ class _KeyScore {
   }
 }
 
-/// Krumhansl-Kessler template correlation over the mean CENS profile.
-///
-/// Returns the exact JSON fields used by `engine/analysis.py::analyze_file`.
+/// 对平均 CENS 轮廓做 Krumhansl-Kessler 模板相关，返回调性估计 JSON 字段。
 Map<String, dynamic> estimateKeyFields(ChromaFeatures f) {
   final n = f.chroma.length;
   final t = f.frames;
@@ -213,8 +206,7 @@ Map<String, dynamic> estimateKeyFields(ChromaFeatures f) {
       );
     }
   }
-  // Stable descending sort (Python's sorted(..., reverse=True) keeps ties in
-  // the original pc-major/minor order).
+  // 稳定降序排序（同分保持原 pc-major/minor 顺序）。
   final idx = List<int>.generate(scored.length, (i) => i);
   idx.sort((a, b) {
     final d = scored[b].corr.compareTo(scored[a].corr);
@@ -249,12 +241,12 @@ const List<double> censQuantSteps = [0.4, 0.2, 0.1, 0.05];
 const double censQuantWeight = 0.25;
 const int censWinLenSmooth = 41;
 
-/// librosa.feature.chroma_cens: L1 -> quantize -> temporal smooth -> L2.
+/// CENS：L1 归一化 → 量化 → 时间平滑 → L2 归一化。
 List<Float64List> censFromChroma(List<Float64List> chroma) {
   final n = chroma.length;
   if (n == 0) return const [];
   final t = chroma[0].length;
-  // 1. L1 normalization per column (librosa.util.normalize(norm=1, axis=-2)).
+  // 1. 按列做 L1 归一化。
   final l1 = List<Float64List>.generate(n, (_) => Float64List(t));
   for (var i = 0; i < t; i++) {
     var s = 0.0;
@@ -266,7 +258,7 @@ List<Float64List> censFromChroma(List<Float64List> chroma) {
       l1[c][i] = chroma[c][i] / s;
     }
   }
-  // 2. Quantize amplitudes (strict > thresholds, +0.25 each).
+  // 2. 幅值量化（严格大于阈值则加 0.25）。
   final quant = List<Float64List>.generate(n, (_) => Float64List(t));
   for (var c = 0; c < n; c++) {
     final src = l1[c];
@@ -280,8 +272,7 @@ List<Float64List> censFromChroma(List<Float64List> chroma) {
       dst[i] = q;
     }
   }
-  // 3. Temporal smoothing: symmetric Hann(win_len+2)/sum, scipy.ndimage
-  //    convolve mode='constant' (zero outside, kernel centered).
+  // 3. 时间平滑：对称 Hann(win_len+2) 归一化卷积，边界外补零、核居中。
   final win = hannSymmetric(censWinLenSmooth + 2);
   var wsum = 0.0;
   for (final v in win) {
@@ -302,7 +293,7 @@ List<Float64List> censFromChroma(List<Float64List> chroma) {
       dst[i] = acc / wsum;
     }
   }
-  // 4. L2 normalization per column.
+  // 4. 按列做 L2 归一化。
   final out = List<Float64List>.generate(n, (_) => Float64List(t));
   for (var i = 0; i < t; i++) {
     var s = 0.0;
@@ -318,7 +309,8 @@ List<Float64List> censFromChroma(List<Float64List> chroma) {
   return out;
 }
 
-/// `1 - cosine(chroma[:, t], chroma[:, t-1])`, clipped at 0, first frame 0.
+/// 逐帧色度新颖度：`1 - cosine(chroma[:, t], chroma[:, t-1])`，截断到非负，
+/// 首帧为 0。
 Float64List chromaNovelty(List<Float64List> chroma) {
   final n = chroma.length;
   if (n == 0) return Float64List(0);
@@ -342,12 +334,8 @@ Float64List chromaNovelty(List<Float64List> chroma) {
   return out;
 }
 
-/// Analysis hop used by `engine/analysis.py::chroma_features`:
-/// `hop_c = max(HOP * 4, int(round(0.25 * sr)))`.
-///
-/// Python's `round()` is half-to-even, so 22.05 kHz gives **5512**, not 5513
-/// (Dart's `double.round()` rounds halves away from zero).  Getting this wrong
-/// makes the hop odd and disables librosa's octave decimation entirely.
+/// 色度分析的 hop：`max(HOP * 4, round(0.25 * sr))`（采用 half-to-even 舍入，
+/// 22.05 kHz 下为 5512 而非 5513；奇数 hop 会关闭 CQT 的八度降采样）。
 int chromaHopFor(int sr) {
   final x = 0.25 * sr;
   final f = x.floor();
@@ -363,11 +351,10 @@ int chromaHopFor(int sr) {
   return math.max(2048, r);
 }
 
-/// Compute CENS chroma (12 x T) for `y` at sample rate `sr`.
+/// 计算 `y` 的 CENS 色度（12 x T）。
 ///
-/// Faithful port of `librosa.feature.chroma_cens(y, sr, hop_length=hop)` with
-/// every other argument at its default (auto tuning, C1, 36 bins/octave,
-/// 7 octaves, `win_len_smooth=41`, `smoothing_window='hann'`).
+/// 默认参数：自动 tuning、C1、每八度 36 个 bin、7 个八度、
+/// `win_len_smooth=41`、Hann 平滑窗。
 ChromaFeatures computeChromaCens(
   Float64List y,
   int sr, {
@@ -389,11 +376,8 @@ ChromaFeatures computeChromaCens(
   return ChromaFeatures(chroma: cens, novelty: chromaNovelty(cens), hop: hop);
 }
 
-/// librosa `filters.cq_to_chroma` bin -> chroma index map for a 0/1 matrix.
-///
-/// The transformation matrix has exactly one non-zero per CQT bin, so the
-/// (n_chroma x n_input) sparse matrix is equivalent to this per-bin index list
-/// (`-1` when a bin maps to nothing, which cannot happen here).
+/// CQT bin → 色度索引映射。变换矩阵每个 CQT bin 只有一个非零项，因此等价于
+/// 这份逐 bin 索引表（映射不到时返回 `-1`）。
 List<int> cqToChromaMap(
   int nInput, {
   int binsPerOctave = 36,
@@ -402,7 +386,7 @@ List<int> cqToChromaMap(
 }) {
   final nMerge = binsPerOctave ~/ nChroma;
   final shift = nMerge ~/ 2;
-  // midi_0 = np.mod(hz_to_midi(fmin), 12); roll = round(midi_0 * 12/12)
+  // 起始音级的 MIDI 偏移（mod 12 后取整）
   final midi0 = (69.0 + 12.0 * math.log(fmin / 440.0) / math.ln2) % 12.0;
   final roll = midi0.round();
   final map = List<int>.filled(nInput, -1);
@@ -413,8 +397,7 @@ List<int> cqToChromaMap(
   return map;
 }
 
-/// `librosa.feature.chroma_cqt` chroma (before CENS): sum of |CQT| magnitudes
-/// that fall in each pitch class.
+/// CQT 色度（CENS 之前）：把落入各音级的 |CQT| 幅值求和。
 List<Float64List> chromaCqtFromMagnitude(
   List<Float64List> magnitude, {
   int binsPerOctave = 36,

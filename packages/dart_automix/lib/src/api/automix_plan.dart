@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
-/// 过渡模式。`echo_out` 与 `hard_cut` 都已被产品决策废弃（见 presets.dart）。
+import '../core/tempo_curve.dart';
+
+/// 过渡模式。
 enum AutomixMode {
   /// 变速对齐后整段交叉淡化（默认、听感最好）。
   beatmatchBlend('beatmatch_blend'),
@@ -10,8 +12,7 @@ enum AutomixMode {
 
   /// 交叉淡化：固定秒数的全频等功率混合（不做分频段 EQ / 变速）。
   ///
-  /// 它取代了原来的 `hard_cut`（硬切听感太差）：速度比或调性差太大、
-  /// 或者选不出合法出口/入口时，宁可叠一小段等功率淡入淡出，也不直接换曲。
+  /// 速度比或调性差太大、或者选不出合法出口/入口时使用。
   crossfade('crossfade');
 
   const AutomixMode(this.json);
@@ -19,7 +20,7 @@ enum AutomixMode {
   /// 与引擎 JSON 一致的字符串值。
   final String json;
 
-  /// `hard_cut` 是旧名字，语义与 [crossfade] 相同，这里按别名接受。
+  /// `hard_cut` 作为 [crossfade] 的兼容别名接受。
   static AutomixMode parse(String? raw) => switch (raw) {
     'beatmatch_blend' => AutomixMode.beatmatchBlend,
     'filter_swap' => AutomixMode.filterSwap,
@@ -66,8 +67,24 @@ class AutomixPlan {
   /// 过渡模式。
   AutomixMode get mode => AutomixMode.parse(raw['mode'] as String?);
 
-  /// A 的变速比（1.0 = 不变速）。
+  /// A 的标称变速比（1.0 = 不变速）。
+  ///
+  /// 这是 A 与 B 的原始拍周期之比，也是没有 tempo curve 时的常数拉伸比。
+  /// `beatmatch_blend` 下通常还带有逐拍共享 tempo curve（见 [tempoCurve]），
+  /// 渲染时应以该曲线为准。
   double get stretchRatio => _num((raw['stretch'] as Map?)?['ratio']);
+
+  /// 共享逐拍 tempo curve；非 beatmatch 计划或缺少曲线数据时为 null。
+  ///
+  /// 首拍保持 A 的原速，末拍到达 B 的原速；唱句 / 重音处权重更低。渲染器
+  /// 通过它把 A 尾与 B 头都映射到同一条 output 时间线上。
+  TempoCurve? get tempoCurve {
+    final curve = (raw['stretch'] as Map?)?['curve'];
+    if (curve is Map) {
+      return TempoCurve.fromJson(curve.cast<String, dynamic>());
+    }
+    return null;
+  }
 
   /// 使用的预设名。
   String get preset => (raw['preset'] as String?) ?? 'default';
@@ -93,7 +110,7 @@ class AutomixPlan {
       if (w is String) w,
   ];
 
-  /// 决策理由（调试用）。
+  /// 决策理由。
   List<String> get modeReason => [
     for (final w in (raw['mode_reason'] as List?) ?? const [])
       if (w is String) w,
@@ -102,8 +119,8 @@ class AutomixPlan {
   /// 这个计划能不能直接拿去驱动播放器。
   ///
   /// 只要求时间点自洽：出口落在 A 内、入口落在 B 内、重叠非负。
-  /// 正常计划（含 [crossfade]）的 overlap 都大于 0；这里允许 0 只是为了
-  /// 兼容历史上 `hard_cut` 的旧 JSON（播放器侧会夹到最短淡出）。
+  /// 正常计划（含 [crossfade]）的 overlap 都大于 0；允许 0 是为了兼容
+  /// 可能缺少 overlap 的计划 JSON（播放器侧会夹到最短淡出）。
   bool get isUsable {
     final durA = _num(_a['duration_s']);
     final durB = _num(_b['duration_s']);
@@ -121,7 +138,7 @@ class AutomixPlan {
   /// 给播放器用的过渡时长：异常值（0 / 超界）时夹到 1.5–12 秒。
   ///
   /// `crossfade` 计划的时长已经在 planner 里按 `crossfade_s`（默认 3 s）定好，
-  /// 这里只做兜底，不再依赖「硬切 + 最短淡出」那套旧语义。
+  /// 这里只做兜底夹取。
   double get playerOverlapSeconds =>
       math.min(12.0, math.max(1.5, overlapSeconds));
 

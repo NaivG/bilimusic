@@ -1,24 +1,17 @@
-/// 参数与预设（移植自 Python 参考实现 `engine/presets.py`）。
+/// 参数与预设。
 ///
-/// 与 Python 原实现的差异：
-///   * `echo_out` 模式被放弃（听感差），因此 DEFAULTS 里不再有 `echo` 参数块，
-///     PRESETS 里不再有 `echo1`；任何地方出现 `echo_out` 都抛 [ArgumentError]。
-///   * `hard_cut` 模式被放弃（硬切听感差）：原 `hard_cut`
-///     的兜底语义改为 [crossfade]——固定 `crossfade_s`（默认 3 s）的全频等功率
-///     交叉淡化；任何地方出现 `hard_cut` 都抛 [ArgumentError]。
-///   * `mode` 合法值：`beatmatch_blend` / `filter_swap` / `crossfade` / `auto`。
-///
-/// 其余合并顺序、参数名、默认值、round 口径与 `engine/presets.py` 完全一致。
+/// 模式只支持 `beatmatch_blend` / `filter_swap` / `crossfade`（外加输入用的
+/// `auto`）；`echo_out` 与 `hard_cut` 不再支持，出现时抛 [ArgumentError]。
 library;
 
 import 'dart:convert';
 
-/// echo 模式/preset 已废弃。所有入口用这条消息拒绝。
+/// 传入 echo_out 时的拒绝消息。
 const String echoOutRemovedMessage =
     'echo_out has been removed (echo preset/mode abandoned, sounds bad); '
     'use crossfade instead';
 
-/// 硬切听感太差，`hard_cut` 模式已被 `crossfade` 取代。
+/// 传入 hard_cut 时的拒绝消息。
 const String hardCutRemovedMessage =
     'hard_cut has been removed (abrupt cut sounds bad); use crossfade instead';
 
@@ -33,22 +26,23 @@ const List<String> allowedModes = <String>[
 // --------------------------------------------------------------------------- #
 // 默认参数
 // --------------------------------------------------------------------------- #
-/// `engine/presets.py::DEFAULTS`（去掉 `echo` 块）。
+/// 默认参数。
 ///
-/// 用函数返回字面量：每次调用都得到独立的嵌套 Map，天然是深拷贝。
+/// 每次返回新的字面量，天然是深拷贝。
 Map<String, dynamic> defaultParams() => <String, dynamic>{
   // 结构
   'bars': null, // None = 由 planner 规则决定；否则强制小节数
   'mode': null, // None = 自动；可强制 beatmatch_blend / filter_swap / crossfade
   // crossfade 模式的固定交叉淡化秒数（不按小节对齐，夹在 1.5–12 s）
-  'crossfade_s': 8.0,
+  'crossfade_s': 3.0,
   'exit_shift_bars': 0, // 出口在自动选点基础上前后挪几小节（正=更晚）
   'exit_s': null, // 显式覆盖出口时间（秒，None=自动）
   'entry_s': null, // 显式覆盖入口时间（秒）
   'entry_shift_bars': 0, // 入口偏移（正=更晚）
-  'min_exit_frac': 0.90, // 出口默认不早于 A 的 90%
+  'min_exit_frac': 0.80, // 出口默认不早于 A 的 80%
   'min_exit_rms_rel': 0.12, // 出口处 RMS 至少为全曲中位数的 12%
-  'max_entry_frac': 0.19, // 入口默认不晚于 B 的 19%
+  'max_entry_frac': 0.20, // 入口默认不晚于 B 的 20%
+  'max_overlap_s': 16.0, // 过渡窗口硬上限（播放器片段路径 preset 设为 12 s）
   'stretch_source': 'a', // "a"（A 尾段变速）/ "none"
   'period_measure_window_s': 12.0,
   'half_double': true, // 允许半/倍拍速度匹配
@@ -92,9 +86,9 @@ Map<String, dynamic> defaultParams() => <String, dynamic>{
   'seam_fade_ms': 20.0,
 };
 
-/// `engine/presets.py::PRESETS`（去掉 `echo1`）。
+/// 预设表。
 ///
-/// 每次调用返回独立字面量，避免被调用方改坏。
+/// 每次返回独立字面量，避免被调用方改坏。
 Map<String, Map<String, dynamic>> presetDefs() =>
     <String, Map<String, dynamic>>{
       'default': <String, dynamic>{},
@@ -184,7 +178,7 @@ Object? deepCopyAny(Object? v) {
   return v;
 }
 
-/// `engine/presets.py::_deep_merge`：dict 递归合并，其它类型直接覆盖。
+/// Map 递归合并，其它类型直接覆盖。
 Map<String, dynamic> deepMerge(
   Map<String, dynamic> base,
   Map<String, dynamic> patch,
@@ -203,7 +197,7 @@ Map<String, dynamic> deepMerge(
 }
 
 // --------------------------------------------------------------------------- #
-// mode 校验（echo_out / hard_cut 已废弃）
+// mode 校验
 // --------------------------------------------------------------------------- #
 /// 拒绝 `echo_out` / `hard_cut`；未知 mode 抛 [ArgumentError]。
 /// `null` 表示"自动"。
@@ -241,8 +235,7 @@ void _validateModeDeep(Object? v) {
 // --------------------------------------------------------------------------- #
 // resolve_params
 // --------------------------------------------------------------------------- #
-/// 合并 DEFAULTS → preset → `--params` JSON → 显式 CLI 覆盖
-/// （`engine/presets.py::resolve_params`）。
+/// 合并默认值 → preset → `--params` JSON → 显式覆盖。
 ///
 /// [params] 可以是 JSON 字符串、`@file.json`，或已解析的 Map。
 /// 结果里带 `preset` 键；`echo_out` / `hard_cut` 出现在任何 mode 位置都抛
@@ -269,8 +262,7 @@ Map<String, dynamic> resolveParams({
 
   var patch = <String, dynamic>{};
   if (params is String && params.trim().isNotEmpty) {
-    // 库版本只接受内联 JSON（CLI 时代的 `@file.json` 分支已裁掉：那是给
-    // dart run 用的，库调用方直接传 Map）。
+    // 只接受内联 JSON 字符串或 Map。
     final decoded = jsonDecode(params.trim());
     if (decoded is Map) {
       patch = _asStringMap(decoded);
@@ -299,7 +291,7 @@ Map<String, dynamic> resolveParams({
   return out;
 }
 
-/// `engine/presets.py::list_presets`：预设表（深拷贝，调用方可随意改）。
+/// 预设表（深拷贝，调用方可随意改）。
 Map<String, Map<String, dynamic>> presetTable() {
   final defs = presetDefs();
   return <String, Map<String, dynamic>>{

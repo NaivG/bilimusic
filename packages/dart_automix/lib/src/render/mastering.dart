@@ -6,7 +6,7 @@ import '../core/dsp_math.dart';
 import '../core/loudness.dart';
 import '../core/resample.dart';
 
-// look-ahead true-peak limiter（对应 Python `engine/render.py::limiter`）。
+// look-ahead true-peak limiter。
 // 这里**不含** `normalize_lufs`：EQ 过渡片段必须与 A/B 两端保持同电平，
 // 片段路径不做 LUFS 归一。
 //
@@ -19,7 +19,7 @@ class LimiterResult {
   final AudioBuffer audio;
   final Map<String, dynamic> info;
 
-  /// 未四舍五入的真峰（dBTP），供调试/报告复用。
+  /// 未四舍五入的真峰（dBTP）。
   final double truePeakDbtp;
 
   const LimiterResult(this.audio, this.info, this.truePeakDbtp);
@@ -27,8 +27,7 @@ class LimiterResult {
 
 double _dbToLin(double db) => math.pow(10.0, db / 20.0).toDouble();
 
-/// 4 倍过采样的逐样本峰值包络（跨声道取最大值），即 limiter 增益计算机
-/// 使用的信号（对应 `scipy.signal.resample_poly` 4 倍上采样）。
+/// 4 倍过采样的逐样本峰值包络（跨声道取最大值）。
 Float64List truePeakEnvelope(AudioBuffer x, {int oversample = 4}) {
   final n = x.length;
   final env = Float64List(n); // 跨声道最大值
@@ -55,8 +54,7 @@ Float64List truePeakEnvelope(AudioBuffer x, {int oversample = 4}) {
   return env;
 }
 
-/// `scipy.ndimage.minimum_filter1d(x, size, mode='nearest')`，用单调队列实现
-/// 的 O(n) 滑动最小值（scipy 内部也是同样的策略）。
+/// O(n) 滑动最小值（单调队列，边缘按最近值延拓）。
 Float64List minimumFilter1d(Float64List x, int size) {
   final n = x.length;
   if (n == 0 || size <= 1) return Float64List.fromList(x);
@@ -88,9 +86,8 @@ Float64List minimumFilter1d(Float64List x, int size) {
   return out;
 }
 
-/// `scipy.ndimage.gaussian_filter1d(x, sigma, mode='nearest')`，采用 scipy
-/// 默认的 `truncate=4.0`：半径 = int(4*sigma + 0.5)，权重
-/// exp(-0.5*(i/sigma)^2) 在截断核内归一化，边缘按最近值延拓。
+/// 一维高斯平滑（`truncate=4.0`）：半径 = int(4*sigma + 0.5)，权重
+/// exp(-0.5*(i/sigma)²) 在截断核内归一化，边缘按最近值延拓。
 Float64List gaussianFilter1d(
   Float64List x,
   double sigma, {
@@ -137,7 +134,7 @@ Float64List gaussianFilter1d(
   return out;
 }
 
-/// `engine/render.py::limiter`（算法见本文件顶部说明）。
+/// look-ahead true-peak limiter（算法见本文件顶部说明）。
 ///
 /// - [ceilingDbtp]：真峰上限（dBTP），默认 -1.0；
 /// - [lookaheadMs] / [releaseMs]：look-ahead 与释放时间；

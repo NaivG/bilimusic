@@ -88,7 +88,7 @@ void main() {
   });
 
   group('analysis hop', () {
-    test('22.05 kHz uses Python round() half-to-even => 5512', () {
+    test('22.05 kHz 使用 half-to-even 舍入得到 5512', () {
       expect(chromaHopFor(22050), 5512); // 0.25*22050 = 5512.5 -> 5512
       expect(chromaHopFor(48000), 12000);
       expect(chromaHopFor(8000), 2048); // 2000 < HOP*4
@@ -258,9 +258,8 @@ void main() {
 
   group('CQT', () {
     test('click CQT matches the librosa reference column energies', () {
-      // Python: librosa.cqt(impulse at sample 30547, sr=22050, hop=5512,
-      // n_bins=252, bins_per_octave=36, tuning=0.1) -> sum of the lowest
-      // octave (rows 0..35) per frame (float32 reference CQT).
+      // 参考 CQT：冲激位于样本 30547，sr=22050，hop=5512，n_bins=252，
+      // bins_per_octave=36，tuning=0.1；每帧取最低八度（行 0..35）之和。
       const reference = [
         0.000707706535421094,
         0.000749866250780872,
@@ -395,10 +394,8 @@ void main() {
     });
 
     test('flat profile has corr 0 everywhere and no relative pair', () {
-      // All-zero (or uniform) chroma => zero mean-centred profile => every
-      // template correlates 0.  Python's stable sort then picks the first
-      // candidate (C major) and its runner-up C minor: |pc diff| = 0, so
-      // `key_relative_pair_top2` must be null.
+      // 全零或均匀色度去均值后为零，所有模板相关为 0；稳定排序选中第一个
+      // 候选（C major）及次选 C minor，两者音级差为 0，因此相对调对为 null。
       final chroma = List<Float64List>.generate(12, (_) => Float64List(6));
       for (var c = 0; c < 12; c++) {
         for (var t = 0; t < 6; t++) {

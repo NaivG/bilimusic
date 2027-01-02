@@ -7,26 +7,22 @@ import '../core/dsp_math.dart';
 import '../core/loudness.dart';
 import '../align/period.dart';
 import 'features.dart';
+import 'foreground.dart';
 import 'mathx.dart';
 import 'onset.dart';
 import 'tempo.dart';
 
-/// Engine version written into every analysis JSON (and validated on cache
-/// hits). The Python engine writes `2.1.0`; the Dart port is distinguishable.
-const String engineVersion = '2.1.0-dart2';
+/// 写入每份分析 JSON 的引擎版本号，缓存命中时校验；分析算法变化时同步递增。
+const String engineVersion = '2.2.0-dart2';
 
 const int hop = hopAnalysis;
 const int nFft = nFftAnalysis;
 
-/// Same shape as `engine/analysis.py::analyze_file`'s JSON.
+/// 分析结果 JSON。
 ///
-/// [mono22k] is the 22.05 kHz mono analysis audio. [lufs] optionally supplies
-/// an already-measured integrated loudness (e.g. from the player's loudness
-/// scanner); when null it is measured from [mono22k] itself — the original
-/// engine measured it on the 48 kHz stereo render, which this library build
-/// deliberately does not carry (it cost 184 MB per track and changed the
-/// result by < 0.5 LU). [chromaFn] is injectable for tests; it defaults to
-/// [computeChromaCens].
+/// [mono22k] 是 22.05 kHz 单声道分析音频；[lufs] 可传入已测好的综合响度，
+/// 为 null 时从 [mono22k] 自行测量（与 48 kHz 立体声渲染的差异小于 0.5 LU）。
+/// [chromaFn] 可注入用于测试，默认 [computeChromaCens]。
 typedef ChromaComputer = ChromaFeatures Function(
   Float64List y,
   int sr, {
@@ -40,6 +36,7 @@ Map<String, dynamic> analyzePcm(
   String sha1 = '',
   ChromaComputer? chromaFn,
   DateTime? startedAt,
+  ForegroundResult? foreground,
 }) {
   final tStart = startedAt ?? DateTime.now();
   final y = mono22k.channels.isEmpty ? Float64List(0) : mono22k.channels[0];
@@ -50,9 +47,8 @@ Map<String, dynamic> analyzePcm(
   final env = onsetFeat.env;
   final bands = onsetFeat.bands;
 
-  // chroma_cens (hop = max(HOP*4, round(0.25*sr)) with Python half-to-even
-  // rounding -> 5512 at 22.05 kHz; an odd hop would disable librosa's octave
-  // decimation in the CQT path)
+  // chroma_cens 的 hop = max(HOP*4, round(0.25*sr))；22.05 kHz 下为 5512
+  // （half-to-even），奇数 hop 会关闭 CQT 的八度降采样。
   final hopC = chromaHopFor(sr);
   final chroma = (chromaFn ?? computeChromaCens)(y, sr, hop: hopC);
   final novelty = resampleFrames(chroma.novelty, chroma.hop, hop, env.length);
@@ -209,6 +205,82 @@ Map<String, dynamic> analyzePcm(
   final barMid = _select(feats['mid'] as Float64List, barIdx);
   final barOn = _select(envPeak, barIdx);
 
+  // 逐小节色度：小节内 CENS 帧均值并做 L2 归一化，供规划器比较重叠段的
+  // 局部和声，而不只依赖全局调性估计。
+  final barChroma = _barChroma(chroma, downbeats, duration, period, sr);
+
+  // 立体声前景 / 人声概率：在每拍中点采样并按小节聚合；单声道输入没有
+  // 立体声证据，不生成这些特征。
+  Float64List? beatVocal;
+  Float64List? barVocal;
+  Float64List? barVocalMax;
+  Float64List? barWidth;
+  if (foreground != null && foreground.frames > 0) {
+    final nBeats = fullBeats.length;
+    beatVocal = Float64List(nBeats);
+    for (var i = 0; i < nBeats; i++) {
+      final center = fullBeats[i] + 0.5 * period;
+      final primary = foregroundAt(foreground, foreground.likelihood, center);
+      final wide = foregroundAt(foreground, foreground.wideLikelihood, center);
+      beatVocal[i] = primary >= wide ? primary : wide;
+    }
+    barVocal = Float64List(barIdx.length);
+    barVocalMax = Float64List(barIdx.length);
+    for (var j = 0; j < barIdx.length; j++) {
+      final start = barIdx[j];
+      var sum = 0.0;
+      var mx = 0.0;
+      var cnt = 0;
+      for (var k = start; k < start + 4 && k < beatVocal.length; k++) {
+        final v = beatVocal[k];
+        sum += v;
+        if (v > mx) mx = v;
+        cnt++;
+      }
+      barVocal[j] = cnt == 0 ? 0.0 : sum / cnt;
+      barVocalMax[j] = mx;
+    }
+    barWidth = Float64List(downbeats.length);
+    for (var j = 0; j < downbeats.length; j++) {
+      final end = (j + 1 < downbeats.length)
+          ? downbeats[j + 1]
+          : math.min(duration, downbeats[j] + 4.0 * period);
+      final span = math.max(end - downbeats[j], 1e-6);
+      var sum = 0.0;
+      for (final f in const [0.25, 0.5, 0.75]) {
+        sum += foregroundAt(
+          foreground,
+          foreground.width,
+          downbeats[j] + span * f,
+        );
+      }
+      barWidth[j] = sum / 3.0;
+    }
+  }
+
+  // 对齐到 downbeat 网格的逐拍特征（每小节 4 个），供规划器的共享
+  // tempo curve 在唱句与共同强重音处降低灵活性。
+  final beatAccentAligned = Float64List(barIdx.length * 4);
+  final beatVocalAligned = beatVocal == null
+      ? null
+      : Float64List(barIdx.length * 4);
+  for (var j = 0; j < barIdx.length; j++) {
+    final start = barIdx[j];
+    for (var k = 0; k < 4; k++) {
+      final src = start + k;
+      final dst = j * 4 + k;
+      if (src >= 0 && src < strength.length) {
+        beatAccentAligned[dst] = strength[src];
+      }
+      if (beatVocal != null &&
+          beatVocalAligned != null &&
+          src >= 0 &&
+          src < beatVocal.length) {
+        beatVocalAligned[dst] = beatVocal[src];
+      }
+    }
+  }
+
   final lowMedian = medianOf(feats['low'] as Float64List);
   final fullMedian = medianOf(feats['full'] as Float64List);
   final introEnd = estimateIntroEnd(
@@ -333,8 +405,28 @@ Map<String, dynamic> analyzePcm(
       'bar_mid': [for (final x in barMid) roundN(x, 6)],
       'bar_high': [for (final x in barHigh) roundN(x, 6)],
       'bar_on': [for (final x in barOn) roundN(x, 6)],
+      'bar_chroma': [
+        for (final row in barChroma) [for (final v in row) roundN(v, 4)],
+      ],
+      'beat_accent': [for (final x in beatAccentAligned) roundN(x, 4)],
+      if (barVocal != null)
+        'bar_vocal': [for (final x in barVocal) roundN(x, 4)],
+      if (barVocalMax != null)
+        'bar_vocal_max': [for (final x in barVocalMax) roundN(x, 4)],
+      if (beatVocalAligned != null)
+        'beat_vocal': [for (final x in beatVocalAligned) roundN(x, 4)],
+      if (barWidth != null)
+        'bar_width': [for (final x in barWidth) roundN(x, 4)],
     },
-    'sections': sectionsFromBars(downbeats, barRms),
+    'sections': sectionsFromBars(
+      downbeats,
+      barRms,
+      barLow: barLow,
+      barMid: barMid,
+      barHigh: barHigh,
+      barChroma: barChroma,
+      barVocal: barVocal,
+    ),
     'meta': {
       'sample_rate_analysis': sr,
       'hop_length': hop,
@@ -353,6 +445,8 @@ Map<String, dynamic> analyzePcm(
       'tempo_candidates': tempo['candidates'],
       'tempo_ambiguity_candidates': tempo['ambiguity_candidates'],
       'octave_fold': tempo['octave_fold'],
+      'foreground': foreground != null && foreground.frames > 0,
+      'foreground_frames': foreground?.frames ?? 0,
       'analysis_s': roundN(
         DateTime.now().difference(tStart).inMicroseconds / 1e6,
         3,
@@ -361,6 +455,60 @@ Map<String, dynamic> analyzePcm(
     },
   };
 
+  return out;
+}
+
+List<List<double>> _barChroma(
+  ChromaFeatures chroma,
+  List<double> downbeats,
+  double duration,
+  double period,
+  int sr,
+) {
+  final out = <List<double>>[];
+  if (downbeats.isEmpty) return out;
+  final frames = chroma.frames;
+  final hop = chroma.hop;
+  for (var j = 0; j < downbeats.length; j++) {
+    final start = downbeats[j];
+    final end = (j + 1 < downbeats.length)
+        ? downbeats[j + 1]
+        : math.min(duration, start + 4.0 * period);
+    final row = List<double>.filled(12, 0.0);
+    if (frames > 0 && end > start) {
+      var f0 = (start * sr / hop).round();
+      var f1 = (end * sr / hop).round();
+      if (f0 < 0) f0 = 0;
+      if (f1 > frames) f1 = frames;
+      if (f1 <= f0) f1 = math.min(frames, f0 + 1);
+      final cnt = f1 - f0;
+      if (cnt > 0) {
+        for (var c = 0; c < 12; c++) {
+          final src = chroma.chroma[c];
+          var sum = 0.0;
+          for (var k = f0; k < f1; k++) {
+            sum += src[k];
+          }
+          row[c] = sum / cnt;
+        }
+      }
+    }
+    var norm = 0.0;
+    for (final v in row) {
+      norm += v * v;
+    }
+    norm = math.sqrt(norm);
+    if (norm > 1e-9) {
+      for (var c = 0; c < 12; c++) {
+        row[c] /= norm;
+      }
+    } else {
+      for (var c = 0; c < 12; c++) {
+        row[c] = 0.0;
+      }
+    }
+    out.add(row);
+  }
   return out;
 }
 

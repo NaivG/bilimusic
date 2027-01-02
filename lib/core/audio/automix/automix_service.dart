@@ -1,9 +1,9 @@
 import 'package:dart_automix/dart_automix.dart' as automix;
 
-/// 一次「智能过渡」的最终参数：播放器只需要这几个数。
+/// 一次「智能过渡」的最终参数：播放器只需要这几个数 + 可选的共享曲线。
 ///
 /// 全部是绝对秒（相对各自曲目），由 [AutomixService] 从 planner 的
-/// [automix.AutomixPlan] 换算好，播放器侧不再做任何 AutoMix 逻辑。
+/// [automix.AutomixPlan] 换算好；播放器侧只按曲线做片段期间的对齐。
 class AutomixCue {
   /// A 的过渡起点：播到这个位置就开始 fade out。
   final double exitSeconds;
@@ -21,6 +21,15 @@ class AutomixCue {
   final double bpmA;
   final double bpmB;
 
+  /// beatmatch_blend 时 A 的标称变速比（1.0 = 不变速）。没有
+  /// [tempoCurve] 时，片段渲染据此把 A 的尾段保持音高地拉伸到 B 的重叠时长。
+  final double stretchRatio;
+
+  /// 共享逐拍 tempo curve（首拍 A 速度 → 末拍 B 速度，唱句 / 重音处变速
+  /// 更小）。非空时 A 尾与 B 头都按这条曲线映射到同一 output 时间线，
+  /// 片段输出时长与 B 原生消费时长不再相等。
+  final automix.TempoCurve? tempoCurve;
+
   const AutomixCue({
     required this.exitSeconds,
     required this.entrySeconds,
@@ -28,7 +37,24 @@ class AutomixCue {
     required this.mode,
     this.bpmA = 0,
     this.bpmB = 0,
+    this.stretchRatio = 1.0,
+    this.tempoCurve,
   });
+
+  /// 是否启用共享 tempo curve（只看 beatmatch_blend + 非空曲线）。
+  bool get usesTempoCurve => mode == 'beatmatch_blend' && tempoCurve != null;
+
+  /// A 尾需要解码的原生源时长（秒）。
+  double get aSourceSeconds => usesTempoCurve
+      ? tempoCurve!.aSourceSeconds
+      : overlapSeconds * stretchRatio;
+
+  /// B 头需要解码的原生源时长（秒）。
+  double get bSourceSeconds =>
+      usesTempoCurve ? tempoCurve!.bSourceSeconds : overlapSeconds;
+
+  /// 片段播完后 B 的接续偏移（相对 [entrySeconds]，秒）。
+  double get bContinueSeconds => bSourceSeconds;
 
   /// 过渡时长（毫秒），播放器接口要的是 int。
   int get overlapMs => (overlapSeconds * 1000).round();
@@ -44,6 +70,8 @@ class AutomixCue {
       'AutomixCue($mode, exit=${exitSeconds.toStringAsFixed(2)}s, '
       'entry=${entrySeconds.toStringAsFixed(2)}s, '
       'overlap=${overlapSeconds.toStringAsFixed(2)}s, '
+      'ratio=${stretchRatio.toStringAsFixed(3)}, '
+      '${tempoCurve == null ? '' : 'curve=${tempoCurve!.beats}beats, '}'
       '${bpmA.toStringAsFixed(1)}→${bpmB.toStringAsFixed(1)}bpm)';
 }
 
@@ -63,7 +91,8 @@ class AutomixSegment {
   /// B 的入口（与 [AutomixCue.entryMs] 一致）。
   final int entryMs;
 
-  /// B 的接续点 = [entryMs] + [overlapMs]。
+  /// B 的接续点：有共享 tempo curve 时 = [entryMs] + B 原生消费时长
+  /// （`b_source_s`），否则 = [entryMs] + [overlapMs]。
   final int continueMs;
 
   /// 渲染时采用的过渡模式（`filter_swap` / `beatmatch_blend` / `crossfade`）。

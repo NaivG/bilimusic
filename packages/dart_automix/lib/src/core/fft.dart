@@ -5,7 +5,7 @@ import 'package:fftea/fftea.dart';
 
 import 'dsp_math.dart';
 
-/// Thin wrapper over fftea's [FFT] with the conventions used by the port.
+/// 对 fftea [FFT] 的薄封装，统一本包的调用约定。
 class FftPlan {
   final FFT _fft;
   final int size;
@@ -33,8 +33,7 @@ class FftPlan {
     return _fft.realInverseFft(buf);
   }
 
-  /// Real input (length [size]) -> full complex spectrum (length [size],
-  /// conjugate-symmetric part included).
+  /// 实输入（长度 [size]）→ 完整复频谱（长度 [size]，含共轭对称部分）。
   Float64x2List forwardReal(Float64List x) {
     final buf = Float64x2List(size);
     final n = x.length < size ? x.length : size;
@@ -45,7 +44,7 @@ class FftPlan {
     return buf;
   }
 
-  /// Full complex spectrum -> real signal (fftea applies the 1/N scale).
+  /// 完整复频谱 → 实信号（fftea 已带 1/N 缩放）。
   Float64List inverseRealFromFull(Float64x2List spec) =>
       _fft.realInverseFft(spec);
 
@@ -74,7 +73,7 @@ class FftPlan {
   }
 }
 
-/// numpy.fftconvolve(a, b, mode='full') for real 1-D arrays.
+/// 一维实数数组的完整卷积。
 Float64List fftConvolveFull(Float64List a, Float64List b) {
   if (a.isEmpty || b.isEmpty) return Float64List(0);
   final outLen = a.length + b.length - 1;

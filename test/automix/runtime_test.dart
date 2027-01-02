@@ -79,7 +79,7 @@ void main() {
   });
 
   test(
-    '解码：mpv ao=pcm → 22050Hz / 单声道，与 ffmpeg 参考时长差 < 0.1s',
+    '解码：mpv ao=pcm → 22050Hz / 立体声，与 ffmpeg 参考时长差 < 0.1s',
     () async {
       final decoder = AutomixDecoder();
       addTearDown(decoder.dispose);
@@ -111,7 +111,7 @@ void main() {
       final reference = automix.readDecodedWav(referenceWav);
 
       expect(audio.sampleRate, 22050);
-      expect(audio.channelCount, 1);
+      expect(audio.channelCount, 2);
       expect(audio.frames, greaterThan(0));
       expect(
         (audio.durationSeconds - reference.durationSeconds).abs(),
@@ -133,14 +133,12 @@ void main() {
       );
 
       expect(rmsDecoded, greaterThan(0.001), reason: '解码结果是静音');
-      // mpv 的立体声→单声道下混是能量守恒（每声道 -3dB，相关立体声会
-      // 放大 sqrt(2)），而 ffmpeg `-ac 1` 默认是 0.5/0.5 平均。两者相差
-      // 固定的 sqrt(2)≈1.414 是下混约定差异，不是解码错误；这里用区间
-      // 卡住数量级，同时 `_stats` 会打印两端 RMS/峰值供人工对照。
+      // 分析链路使用 22.05 kHz 立体声（前景/人声估计需要左右声道）；
+      // 测试音左右声道相同，单声道均值应与 ffmpeg 单声道参考一致。
       expect(
         rmsDecoded / rmsReference,
-        inInclusiveRange(1.25, 1.6),
-        reason: '与 ffmpeg 参考的能量差异超出下混约定（可能解错了声道/格式）',
+        inInclusiveRange(0.9, 1.1),
+        reason: '与 ffmpeg 参考的能量差异超出容差（可能解错了声道/格式）',
       );
     },
     skip: skipReason,
@@ -351,9 +349,13 @@ class _CountingDecoder extends AutomixDecoder {
   int calls = 0;
 
   @override
-  Future<automix.DecodedAudio?> decode(String path, {int sampleRate = 22050}) {
+  Future<automix.DecodedAudio?> decode(
+    String path, {
+    int sampleRate = 22050,
+    int channels = 2,
+  }) {
     calls++;
-    return super.decode(path, sampleRate: sampleRate);
+    return super.decode(path, sampleRate: sampleRate, channels: channels);
   }
 }
 

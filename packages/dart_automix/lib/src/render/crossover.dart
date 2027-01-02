@@ -7,8 +7,7 @@ import '../core/dsp_math.dart';
 
 // LR4 三分频、分频段包络，以及两种交叉淡化策略。
 //
-// 对应 Python `engine/render.py` 的 crossover / band_envelopes / mix_eq /
-// apply_air / sweep_filter / mix_filter_swap。所有分频都是零相位：二阶
+// LR4 三分频、分频段包络与两种交叉淡化策略。所有分频都是零相位：二阶
 // Butterworth 经 [sosFiltFilt] 正反向各滤一次，并在两端补 0.1 s 边缘，避免
 // filtfilt 的瞬态落进接缝。LR4 互补构造保证 low + mid + high ≈ 原信号。
 
@@ -48,8 +47,7 @@ List<AudioBuffer> _splitPadded(
 
 /// LR4 三分频：low < [lowHz]，mid 在 [lowHz]..[midHz]，high > [midHz]。
 ///
-/// 注意低段直接从输入取，中/高段从低段的高通支路取——与 Python 参考实现
-/// 完全一致，三段零相位相加可以还原输入。
+/// 低段直接从输入取，中/高段从低段的高通支路取，三段零相位相加可还原输入。
 List<AudioBuffer> crossover(
   AudioBuffer x,
   int sr, {
@@ -79,7 +77,7 @@ List<AudioBuffer> crossover(
 // 包络曲线
 // --------------------------------------------------------------------------- //
 
-/// 对时间向量做 smoothstep 平滑（对应 `engine/render.py::_smoothstep`）。
+/// 对时间向量做 smoothstep 平滑。
 Float64List smoothstep(Float64List t, double t0, double t1) {
   final out = Float64List(t.length);
   if (t1 <= t0) {
@@ -101,9 +99,8 @@ double dbToLin(double db) => math.pow(10.0, db / 20.0).toDouble();
 /// 分频段重叠包络。`t ∈ [0, 1)` 是归一化后的重叠时间。
 /// 键：a_low、b_low、a_mid、b_mid、a_high、b_high。
 ///
-/// 注意：包络本身在两端已经归零（A 关闭、B 打开），**不要**再乘 20 ms 边缘
-/// 淡变——参考引擎里那样做会让 B 在重叠末端被淡到 0，与 B 未淡的尾巴之间
-/// 形成阶跃，接缝导数跳变放大到 21 倍。
+/// 包络本身在两端已经归零（A 关闭、B 打开），**不要**再乘 20 ms 边缘淡变，
+/// 否则 B 会在重叠末端被淡到 0，与未淡的尾巴形成阶跃。
 Map<String, Float64List> bandEnvelopes(int n, Map<String, dynamic> params) {
   final t = Float64List(n);
   for (var i = 0; i < n; i++) {
@@ -225,7 +222,7 @@ AudioBuffer _applyGain(AudioBuffer x, Float64List g) {
   return AudioBuffer(x.sampleRate, out);
 }
 
-/// `engine/render.py::mix_eq` —— beatmatch_blend 的分频段 EQ 交叉。
+/// beatmatch_blend 的分频段 EQ 交叉。
 ///
 /// [noEq] 为 true 时退化成全频等功率（cos/sin）交叉，但仍会分频段，因为
 /// 播放链路的指标需要低段 stem 计算 `low_exclusivity`。
@@ -333,8 +330,7 @@ AudioBuffer mixEqualPower(AudioBuffer aOvl, AudioBuffer bOvl, int sr) {
   return _sum([aG, bG], n, sr);
 }
 
-/// `engine/render.py::apply_air` —— 对 B 未被交叉覆盖的尾巴施加 high-air
-/// 增益，保证接缝处电平连续。
+/// 对 B 未被交叉覆盖的尾巴施加 high-air 增益，保证接缝处电平连续。
 AudioBuffer applyAir(AudioBuffer x, int sr, Map<String, dynamic> params) {
   final airDb = (params['high_air_db'] as num? ?? 0.0).toDouble();
   if (airDb.abs() < 1e-6) return x;
@@ -368,7 +364,7 @@ class _BiquadState {
 
 /// 时变二阶滤波器：每 [blockS] 秒更新一次系数，滤波器状态跨块连续。
 ///
-/// 使用 direct-form-II-transposed，对应 `scipy.signal.sosfilt(..., zi=...)`。
+/// 使用转置直接型 II 结构并保留滤波器状态。
 AudioBuffer sweepFilter(
   AudioBuffer x,
   int sr,
@@ -416,7 +412,7 @@ AudioBuffer sweepFilter(
   return AudioBuffer(sr, out);
 }
 
-/// `engine/render.py::mix_filter_swap` —— A 的高通向上扫，B 的低通打开。
+/// filter_swap：A 的高通向上扫，B 的低通打开。
 MixStems mixFilterSwap(
   AudioBuffer aOvl,
   AudioBuffer bOvl,

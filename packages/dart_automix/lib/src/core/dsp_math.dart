@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-/// Python `round(x, n)` 口径（half-even 与 half-away 的差异只在 x.5 末位，比较时用容差）。
+/// 保留 n 位小数的四舍五入（按 half-even 舍入）。
 double roundN(double v, int n) {
   if (!v.isFinite) return v;
   var f = 1.0;
@@ -27,7 +27,7 @@ double medianOfList(List<double> x) {
   return 0.5 * (c[mid - 1] + c[mid]);
 }
 
-/// numpy percentile linear interpolation, `q` in [0, 100].
+/// 百分位数（线性插值），`q` 取 [0, 100]。
 double percentileOf(Float64List x, double q) {
   if (x.isEmpty) return 0.0;
   final c = Float64List.fromList(x)..sort();
@@ -58,7 +58,7 @@ double meanOfList(List<double> x) {
   return s / x.length;
 }
 
-/// scipy.ndimage.median_filter(x, size, mode='nearest') for 1-D float arrays.
+/// 一维中值滤波（边缘按最近值延拓）。
 Float64List medianFilter1d(Float64List x, int size) {
   final n = x.length;
   if (n == 0 || size <= 1) return Float64List.fromList(x);
@@ -80,7 +80,7 @@ Float64List medianFilter1d(Float64List x, int size) {
   return out;
 }
 
-/// numpy.convolve(x, k, mode='same') (k shorter than x; zero padded edges).
+/// 同长度一维卷积（`k` 短于 `x`，边缘补零）。
 Float64List convolveSame(Float64List x, Float64List k) {
   final n = x.length;
   final m = k.length;
@@ -107,7 +107,7 @@ Float64List hannPeriodic(int n) {
   return w;
 }
 
-/// scipy.signal.get_window('hann', n, fftbins=False): symmetric Hann.
+/// 对称 Hann 窗。
 Float64List hannSymmetric(int n) {
   final w = Float64List(n);
   if (n == 1) {
@@ -163,8 +163,8 @@ double interpAt(Float64List x, double pos) {
   return x[i] * (1.0 - t) + x[i + 1] * t;
 }
 
-/// numpy.interp over equally spaced samples: output j maps to
-/// `idx = clip(j * (hopDst/hopSrc), 0, len-1)`.
+/// 等间隔采样的线性插值：输出 j 映射到
+/// `idx = clip(j * (hopDst/hopSrc), 0, len-1)`。
 Float64List resampleFrames(Float64List x, int hopSrc, int hopDst, int nDst) {
   if (x.isEmpty) return Float64List(nDst);
   final out = Float64List(nDst);
@@ -175,7 +175,7 @@ Float64List resampleFrames(Float64List x, int hopSrc, int hopDst, int nDst) {
   return out;
 }
 
-/// numpy.clip without clamping NaN (numpy.clip(nan)=nan, Dart's clamp throws on NaN).
+/// 区间夹取；NaN 原样返回（不像 Dart 的 clamp 会抛错）。
 double clipNum(double v, double lo, double hi) {
   if (v.isNaN) return v;
   if (v < lo) return lo;
@@ -183,7 +183,7 @@ double clipNum(double v, double lo, double hi) {
   return v;
 }
 
-/// numpy linspace: n points from a to b inclusive.
+/// 等距点：从 a 到 b 共 n 个点（含端点）。
 Float64List linspace(double a, double b, int n) {
   final out = Float64List(n);
   if (n == 0) return out;
@@ -198,7 +198,7 @@ Float64List linspace(double a, double b, int n) {
   return out;
 }
 
-/// Smallest / largest helpers used all over the port.
+/// 通用最小 / 最大值辅助函数。
 double pyMax(Float64List x) {
   var m = double.negativeInfinity;
   for (final v in x) {

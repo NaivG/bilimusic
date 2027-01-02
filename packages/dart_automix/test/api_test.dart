@@ -161,9 +161,8 @@ void main() {
     expect(kAnalysisSampleRate, 22050);
   });
 
-  // 回归：readDecodedWav 曾经把样本 clamp 到 ±1。libmpv 的 `ao=pcm` 写的是
-  // **未限幅**浮点，母带响度大的曲子峰值常年 +2～+4 dBFS；裁掉会把鼓点削平，
-  // 起音包络变形 → 节拍网格整体错位半个拍 → 出口选点从 94% 掉到 70%。
+  // readDecodedWav 不把样本裁到 ±1：libmpv 的 `ao=pcm` 写的是未限幅浮点，
+  // 母带响度大的曲子峰值常超过 1.0；裁掉会削平鼓点并影响起音包络与拍点检测。
   test('readDecodedWav 不裁幅：|x|>1 的浮点样本原样保留', () {
     final dir = Directory.systemTemp.createTempSync('automix_wav_');
     addTearDown(() {
@@ -191,17 +190,16 @@ void main() {
     }
   });
 
-  // 回归：过渡尾巴塞不进 min_exit_frac 的窗口时，旧行为是把窗口放宽到
-  // 0.60x_dur（"砍掉 40% 的 A"），而不是缩短过渡。KiLLKiSS 实测就是这样
-  // 从 94.5% 掉到 69.6% 的。
-  test('尾巴塞不进 93% 时缩短过渡，而不是把出口放宽到 60%', () {
-    // 200 s、120 BPM：0.93*dur = 186 s，8 小节过渡要 16 s，
-    // 186 + 16 = 202 > 200，必然塞不下。
+  // 过渡尾巴塞不进 min_exit_frac 的窗口时，应缩短过渡而不是把出口放宽到
+  // 0.60x_dur（那会砍掉大量 A 的内容）。
+  test('尾巴塞不进 80% 时缩短过渡，而不是把出口放宽到 60%', () {
+    // 70 s、120 BPM：0.80*dur = 56 s，8 小节过渡要 16 s，
+    // 56 + 16 = 72 > 70，必然塞不下；缩短到 4 小节后 56 + 8 <= 70。
     final long = engine.analyze(
-      DecodedAudio.mono(_clickTrack(bpm: 120, seconds: 200), 22050),
-      id: 'long',
+      DecodedAudio.mono(_clickTrack(bpm: 120, seconds: 70), 22050),
+      id: 'short',
     );
-    expect(long.durationSeconds, closeTo(200.0, 0.5));
+    expect(long.durationSeconds, closeTo(70.0, 0.5));
 
     final plan = engine.plan(long, long);
     expect(plan.isUsable, isTrue);
@@ -212,7 +210,7 @@ void main() {
     );
     expect(
       plan.aExitSeconds,
-      greaterThanOrEqualTo(long.durationSeconds * 0.93 - 1.0),
+      greaterThanOrEqualTo(long.durationSeconds * 0.80 - 1.0),
       reason: '出口被砍到了 ${plan.aExitSeconds}s',
     );
     expect(plan.bars, lessThan(8), reason: '过渡小节数应当被缩短');
@@ -221,12 +219,12 @@ void main() {
 
   test('显式指定 bars 时不被自动缩短覆盖', () {
     final long = engine.analyze(
-      DecodedAudio.mono(_clickTrack(bpm: 120, seconds: 200), 22050),
-      id: 'long',
+      DecodedAudio.mono(_clickTrack(bpm: 120, seconds: 70), 22050),
+      id: 'short',
     );
     final plan = engine.plan(long, long, barsOverride: 8);
     // 调用方强制 8 小节 → 出口只能放宽，但警告必须如实上报。
-    // （bars 可能被 clampOverlap 依 A 的剩余长度收一点，7 是正常结果。）
+    // （bars 可能被 clampOverlap 依 A 的剩余长度收一点。）
     expect(plan.bars, greaterThanOrEqualTo(7));
     expect(
       plan.warnings.where((w) => w.startsWith('exit_relaxed_to:')),

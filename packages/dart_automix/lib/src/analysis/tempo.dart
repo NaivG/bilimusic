@@ -5,11 +5,9 @@ import '../core/dsp_math.dart';
 import '../core/fft.dart';
 import 'mathx.dart';
 
-/// librosa-compatible static tempo estimation, a port of
-/// `librosa.feature.tempo` (tempogram autocorrelation + log-normal prior).
+/// 静态速度估计：tempo 图自相关 + 对数正态先验。
 ///
-/// Returns the BPM of the winning tempogram lag (unfolded) plus the sorted
-/// lag scores (raw, before the prior).
+/// 返回胜出 lag 对应的 BPM（未折叠）以及排序后的 lag 原始得分（先验之前）。
 class TempogramTempo {
   final double bpm;
   final int lagFrames;
@@ -17,8 +15,7 @@ class TempogramTempo {
   const TempogramTempo(this.bpm, this.lagFrames, this.topLags);
 }
 
-/// `librosa.feature.tempo(onset_envelope=env, sr, hop_length=hop,
-/// start_bpm=120, std_bpm=1, ac_size=8, max_tempo=320)`.
+/// 参数与常见实现一致：start_bpm=120、std_bpm=1、ac_size=8、max_tempo=320。
 TempogramTempo tempoFromTempogram(
   Float64List env, {
   required int sampleRate,
@@ -29,14 +26,14 @@ TempogramTempo tempoFromTempogram(
   double maxTempo = 320.0,
 }) {
   final n = env.length;
-  // librosa time_to_frames: int(ac_size * sr) // hop  (floor, not round)
+  // 窗口帧数向下取整
   final winLength = ((acSizeSeconds * sampleRate).toInt()) ~/ hop;
   if (winLength < 2 || n == 0) {
     return const TempogramTempo(0.0, -1, []);
   }
   final half = winLength ~/ 2;
 
-  // np.pad(mode='linear_ramp', end_values=[0, 0])
+  // 两端线性渐变补零
   final padded = Float64List(n + 2 * half);
   final x0 = env[0];
   final x1 = env[n - 1];
@@ -109,10 +106,8 @@ TempogramTempo tempoFromTempogram(
   return TempogramTempo(bpm, bestLag, top.take(8).toList());
 }
 
-/// Round to the nearest float32 value (Python's onset envelope and all librosa
-/// `__beat_tracker` work arrays are float32). The distinction matters: near
-/// silence the float32 localscore underflows to exactly 0.0, which is what
-/// `__trim_beats(trim=False)` uses to drop spurious leading beats.
+/// 舍入到最近的 float32。近静音时 float32 的 localscore 会下溢成精确的
+/// 0.0，用于丢弃首尾伪拍点。
 double _f32(double v) {
   _f32Buf[0] = v;
   return _f32Buf[0];
@@ -120,10 +115,9 @@ double _f32(double v) {
 
 final Float32List _f32Buf = Float32List(1);
 
-/// Port of `librosa.beat.__beat_tracker` (Ellis dynamic programming).
+/// Ellis 动态规划拍点跟踪。
 ///
-/// [trim] maps to librosa's `trim` argument; the engine calls it with
-/// `trim=False`.
+/// [trim] 控制是否裁掉首尾弱拍；默认关闭。
 List<int> trackBeats(
   Float64List env,
   double bpm, {
@@ -139,15 +133,15 @@ List<int> trackBeats(
 
   // __normalize_onsets: divide by the sample std (ddof=1), float32 result
   final std = stdDdof1(env);
-  const tiny32 = 1.1754943508222875e-38; // np.finfo(np.float32).tiny
+  const tiny32 = 1.1754943508222875e-38; // float32 最小正规数
   final norm = Float64List(n);
   final denom = _f32(std + tiny32);
   for (var i = 0; i < n; i++) {
     norm[i] = _f32(env[i] / denom);
   }
 
-  // localscore: same-mode convolution with a Gaussian (sigma = fpb/32),
-  // accumulated in float64 and stored back as float32 like librosa
+  // localscore：高斯核同模式卷积（sigma = fpb/32），按 float64 累加后
+  // 写回 float32
   final k = 2 * fps + 1;
   final window = Float64List(k);
   for (var j = 0; j < k; j++) {
@@ -239,8 +233,7 @@ List<int> trackBeats(
       if (beats[i]) idx.add(i);
     }
     if (idx.isNotEmpty) {
-      // smooth_boe = np.convolve(localscore[beats], hanning(5))
-      //              [2 : len(localscore)+2]
+      // 平滑拍点 localscore（5 点对称 Hann 窗卷积）
       final w = hannSymmetric(5);
       final convLen = idx.length + 4;
       final conv = Float64List(convLen);
@@ -278,10 +271,8 @@ List<int> trackBeats(
   return frames;
 }
 
-/// Port of `engine/analysis.py::estimate_tempo`.
-///
-/// DP beat tracker (Ellis) BPM plus octave/half-octave disambiguation folded
-/// into [minBpm]..[maxBpm], with "triplet / dotted" ambiguity reporting.
+/// 速度估计：DP 拍跟踪 BPM 加八度 / 半八度消歧，折叠到
+/// [minBpm]..[maxBpm]，并报告三连音 / 附点歧义。
 Map<String, dynamic> estimateTempo(
   Float64List env,
   int sr, {
@@ -414,8 +405,7 @@ Map<String, dynamic> estimateTempo(
   };
 }
 
-/// Port of `engine/analysis.py::refine_beats`: parabolic interpolation of the
-/// onset envelope around each DP beat frame (+-1 frame), returns seconds.
+/// 对每个 DP 拍点附近的 onset 包络做抛物线插值（±1 帧），返回秒。
 Float64List refineBeats(
   Float64List env,
   List<int> beatFrames,
@@ -439,8 +429,7 @@ Float64List refineBeats(
   return out;
 }
 
-/// Port of `engine/analysis.py::extrapolate_beats`: extend a beat grid to
-/// [0, duration] using the local period at each end.
+/// 用两端的局部周期把拍网格外推到 [0, duration]。
 Float64List extrapolateBeats(
   Float64List beatsS,
   double duration,
@@ -491,9 +480,8 @@ Float64List extrapolateBeats(
   return out;
 }
 
-/// Port of `engine/analysis.py::regularize_beats`: robust weighted least
-/// squares fit `t_i ~= t0 + P*i` (5 IRLS iterations), with rejection if the
-/// fitted period deviates or the residuals are large.
+/// 鲁棒加权最小二乘拟合 `t_i ≈ t0 + P*i`（5 次 IRLS）；拟合周期偏差过大
+/// 或残差过大时拒绝正则化。
 Map<String, dynamic> regularizeBeats(
   Float64List beatsS,
   double periodHint, {
@@ -576,7 +564,7 @@ Map<String, dynamic> regularizeBeats(
   };
 }
 
-/// Port of `engine/analysis.py::beat_period` (median inter-beat interval).
+/// 拍周期：拍间隔中位数。
 double beatPeriod(Float64List beatsS) {
   if (beatsS.length < 2) return 0.5;
   final d = <double>[];
