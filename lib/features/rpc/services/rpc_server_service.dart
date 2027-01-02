@@ -15,7 +15,7 @@ import 'package:bilimusic/features/settings/settings_manager.dart';
 
 /// 应用内 JSON-RPC 服务器的生命周期封装。
 ///
-/// 负责注册业务方法 → 监听设置里的「本地 RPC」开关 → 开启时绑定 
+/// 负责注册业务方法 → 监听设置里的「本地 RPC」开关 → 开启时绑定
 /// loopback WebSocket 并把 `{url, token}` 写进应用数据目录的 `rpc.json`，
 /// 关闭或退出时关闭服务器并清理发现文件。
 ///
