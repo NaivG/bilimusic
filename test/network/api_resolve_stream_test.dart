@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
+import 'package:bilimusic/core/storage/cache_manager.dart';
 import 'package:bilimusic/domain/artist.dart';
 import 'package:bilimusic/domain/music.dart';
 
@@ -132,6 +133,52 @@ void main() {
     expect(client.calls, contains('/x/player/playurl'));
   });
 
+  test('有 cid 的默认分 P 命中带 cid 与 _default 的规范 key', () async {
+    final file = File('${cacheDir.path}/cached_cid_default.m4s');
+    await file.writeAsString('cached');
+    cache.hitKey = 'BV1resolve_9988_q30280_default';
+    cache.hitFile = plocal.LocalFileSystem().file(file.path);
+
+    final resolved = await buildApi(_FakeBiliClient(const {}))
+        .resolveStream(music, qualityId: '30280');
+
+    expect(resolved.isLocal, isTrue);
+    expect(resolved.path, file.path);
+    expect(resolved.qualityId, '30280');
+  });
+
+  test('cid 缺失时按 _default 标记反查到带 cid 的默认分 P 缓存', () async {
+    final file = File('${cacheDir.path}/cached_cid_default.m4s');
+    await file.writeAsString('cached');
+    final noCidMusic = music.copyWith(cid: '');
+    cache.cachedKeys = ['BV1resolve_9988_q30280_default'];
+    cache.hitKey = 'BV1resolve_9988_q30280_default';
+    cache.hitFile = plocal.LocalFileSystem().file(file.path);
+
+    final resolved = await buildApi(_FakeBiliClient(const {}))
+        .resolveStream(noCidMusic, qualityId: '30280');
+
+    expect(resolved.isLocal, isTrue);
+    expect(resolved.path, file.path);
+    expect(resolved.qualityId, '30280');
+  });
+
+  test('cid 缺失时不会把非默认分 P 的缓存当默认分 P', () async {
+    final file = File('${cacheDir.path}/cached_other_page.m4s');
+    await file.writeAsString('cached');
+    final noCidMusic = music.copyWith(cid: '');
+    cache.cachedKeys = ['BV1resolve_9988_q30280'];
+    cache.hitKey = 'BV1resolve_9988_q30280';
+    cache.hitFile = plocal.LocalFileSystem().file(file.path);
+
+    final client = _FakeBiliClient(const {});
+    final resolved = await buildApi(client)
+        .resolveStream(noCidMusic, qualityId: '30280');
+
+    expect(resolved.isEmpty, isTrue);
+    expect(client.calls, isNotEmpty);
+  });
+
   test('cid 缺失时兼容新 _default、旧 nocid 与无 cid 缓存 key', () async {
     final file = File('${cacheDir.path}/cached_default.m4s');
     await file.writeAsString('cached');
@@ -199,10 +246,14 @@ class _FakeBiliClient extends BiliClient {
   }
 }
 
-class _FakeMusicCache implements CacheManager {
+class _FakeMusicCache implements CacheManager, CachedKeyLister {
   String? hitKey;
   dynamic hitFile;
   int downloadCount = 0;
+  List<String> cachedKeys = const [];
+
+  @override
+  Future<List<String>> listCachedKeys() async => cachedKeys;
 
   @override
   Future<FileInfo?> getFileFromCache(

@@ -96,3 +96,31 @@ class AudioQualityInfo {
   /// 按音质代码取档位；未知代码返回 [fallback]。
   static AudioQualityInfo of(String qualityId) => _byId[qualityId] ?? fallback;
 }
+
+/// 音质代码的档位排序，数值越大越高；未知代码返回 0。
+const Map<String, int> _audioQualityRanks = {
+  '30216': 1, // 64K
+  '30232': 2, // 132K
+  '30280': 3, // 192K
+  '30250': 4, // 杜比全景声
+  '30251': 5, // Hi-Res 无损
+};
+
+/// 已知音质代码按档位从高到低排列（带缓存 key 的候选顺序）。
+const List<String> audioQualityIdsByRank = [
+  '30251',
+  '30250',
+  '30280',
+  '30232',
+  '30216',
+];
+
+int audioQualityRank(String? qualityId) =>
+    _audioQualityRanks[qualityId ?? ''] ?? 0;
+
+/// 已有音质 `haveQualityId` 是否不低于请求的 `requestedQualityId`。
+bool isAudioQualitySufficient(String haveQualityId, String requestedQualityId) {
+  final want = audioQualityRank(requestedQualityId);
+  if (want == 0) return true;
+  return audioQualityRank(haveQualityId) >= want;
+}

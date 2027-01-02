@@ -22,7 +22,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static const String _dbFileName = 'playlist.db';
-  static const int _version = 4;
+  static const int _version = 5;
   static const String _migrationFlagKey = 'sqflite_migration_v1_done';
 
   /// v2 新增：离线缓存（downloads 表）。
@@ -35,6 +35,9 @@ class AppDatabase {
 
   /// v4 新增：长音频的三张表（续听位置 / 已听区间 / 标记）。
   static const int _versionWithLongAudio = 4;
+
+  /// v5 新增：离线记录保存曲目时长（`downloads.duration_sec`）。
+  static const int _versionWithOfflineDuration = 5;
 
   Database? _db;
 
@@ -353,7 +356,7 @@ class AppDatabase {
   /// 离线缓存索引表。
   ///
   /// 主键 (bvid, cid)：与 [Music.key] 同一判等语义，多 P 视频按分 P 各存一份。
-  /// 只存"文件在哪、什么音质、多大、封面是哪张"，音频本体是用户可见的
+  /// 只存"文件在哪、什么音质、多大、多长、封面是哪张"，音频本体是用户可见的
   /// 普通文件，不进数据库。
   void _createDownloadsTable(Batch batch) {
     batch.execute('''
@@ -363,6 +366,7 @@ class AppDatabase {
         title TEXT,
         artist TEXT,
         cover_url TEXT,
+        duration_sec INTEGER,
         file_path TEXT NOT NULL,
         quality_id TEXT,
         file_size INTEGER DEFAULT 0,
@@ -434,15 +438,22 @@ class AppDatabase {
     }
     await batch.commit(noResult: true);
 
-    // v3：给已有 downloads 表补封面列。按 PRAGMA 判断而不是只看版本号，
-    // 对"表刚由上面补建出来"的库也安全（那时列已经在了）。
+    // v3：给已有 downloads 表补封面列；v5：补时长列。按 PRAGMA 判断而不是
+    // 只看版本号，对"表刚由上面补建出来"的库也安全（那时列已经在了）。
     if (oldVersion < _versionWithOfflineCover) {
-      await _ensureDownloadsCoverColumn(db);
+      await _ensureDownloadsColumn(db, 'cover_url', 'TEXT');
+    }
+    if (oldVersion < _versionWithOfflineDuration) {
+      await _ensureDownloadsColumn(db, 'duration_sec', 'INTEGER');
     }
     debugPrint('[AppDatabase] upgraded $oldVersion -> $newVersion');
   }
 
-  Future<void> _ensureDownloadsCoverColumn(Database db) async {
+  Future<void> _ensureDownloadsColumn(
+    Database db,
+    String column,
+    String definition,
+  ) async {
     final table = await db.query(
       'sqlite_master',
       columns: ['name'],
@@ -460,11 +471,9 @@ class AppDatabase {
     }
 
     final columns = await db.rawQuery('PRAGMA table_info(downloads)');
-    final hasCover = columns.any(
-      (row) => row['name']?.toString() == 'cover_url',
-    );
-    if (!hasCover) {
-      await db.execute('ALTER TABLE downloads ADD COLUMN cover_url TEXT');
+    final hasColumn = columns.any((row) => row['name']?.toString() == column);
+    if (!hasColumn) {
+      await db.execute('ALTER TABLE downloads ADD COLUMN $column $definition');
     }
   }
 

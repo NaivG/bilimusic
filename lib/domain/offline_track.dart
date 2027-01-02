@@ -13,6 +13,7 @@ class OfflineTrack {
     required this.title,
     required this.artist,
     this.coverUrl = '',
+    this.duration,
     required this.filePath,
     required this.qualityId,
     required this.fileSize,
@@ -30,6 +31,9 @@ class OfflineTrack {
 
   /// 下载时曲目的封面地址。
   final String coverUrl;
+
+  /// 下载时曲目的时长。
+  final Duration? duration;
 
   /// 落盘时的绝对路径（查表直接用这个，避免每次拼目录）
   final String filePath;
@@ -52,6 +56,7 @@ class OfflineTrack {
       title: row['title']?.toString() ?? '',
       artist: row['artist']?.toString() ?? '',
       coverUrl: row['cover_url']?.toString() ?? '',
+      duration: _durationFromRow(row['duration_sec']),
       filePath: row['file_path']?.toString() ?? '',
       qualityId: row['quality_id']?.toString() ?? '',
       fileSize: (row['file_size'] as num?)?.toInt() ?? 0,
@@ -60,4 +65,12 @@ class OfflineTrack {
       ),
     );
   }
+}
+
+Duration? _durationFromRow(Object? raw) {
+  final seconds = raw is num
+      ? raw.toInt()
+      : int.tryParse(raw?.toString() ?? '');
+  if (seconds == null || seconds <= 0) return null;
+  return Duration(seconds: seconds);
 }

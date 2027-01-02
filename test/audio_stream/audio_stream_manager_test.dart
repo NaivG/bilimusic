@@ -475,7 +475,7 @@ void main() {
         size: 1,
       ),
     );
-    expect(defaultKey, 'BV1_.._x_q30280_default');
+    expect(defaultKey, 'BV1_.._x_12_3_q30280_default');
     expect(defaultKey, isNot(contains('/')));
     expect(defaultKey, isNot(contains(':')));
 

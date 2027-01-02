@@ -24,13 +24,14 @@ void main() {
 
   const payload = 'FAKE-M4S-BYTES-0123456789';
 
-  Music sampleMusic({String coverUrl = ''}) => Music(
+  Music sampleMusic({String coverUrl = '', Duration? duration}) => Music(
     id: 'BV1xx411c7mD',
     cid: '12345',
     title: '晴天',
     artist: const Artist(name: '周杰伦'),
     album: '',
     coverUrl: coverUrl,
+    duration: duration,
     audioUrl: '',
   );
 
@@ -47,6 +48,7 @@ void main() {
               title TEXT,
               artist TEXT,
               cover_url TEXT,
+              duration_sec INTEGER,
               file_path TEXT NOT NULL,
               quality_id TEXT,
               file_size INTEGER DEFAULT 0,
@@ -115,6 +117,42 @@ void main() {
 
     expect(track.coverUrl, cover);
     expect((await service.find('BV1xx411c7mD', '12345'))?.coverUrl, cover);
+  });
+
+  test('下载时保存曲目时长，查表还原不丢失', () async {
+    final track = await service.download(
+      music: sampleMusic(duration: const Duration(minutes: 4, seconds: 29)),
+      audioUrl: 'https://cdn.example.com/x.m4s',
+      qualityId: '30280',
+    );
+
+    expect(track.duration, const Duration(minutes: 4, seconds: 29));
+    expect(
+      (await service.find('BV1xx411c7mD', '12345'))?.duration,
+      const Duration(minutes: 4, seconds: 29),
+    );
+  });
+
+  test('老记录缺少时长时，重复下载会补写时长而不重新取流', () async {
+    final first = await service.download(
+      music: sampleMusic(),
+      audioUrl: 'https://cdn.example.com/x.m4s',
+      qualityId: '30280',
+    );
+    expect(first.duration, isNull);
+
+    final second = await service.download(
+      music: sampleMusic(duration: const Duration(minutes: 3)),
+      audioUrl: 'https://cdn.example.com/x.m4s?sig=2',
+      qualityId: '30280',
+    );
+
+    expect(second.filePath, first.filePath);
+    expect(second.duration, const Duration(minutes: 3));
+    expect(
+      (await service.find('BV1xx411c7mD', '12345'))?.duration,
+      const Duration(minutes: 3),
+    );
   });
 
   test('重复下载同音质直接返回已有文件，不产生第二个文件', () async {
@@ -205,7 +243,10 @@ void main() {
     const cover = 'https://i0.hdslb.com/bfs/archive/cover.jpg';
 
     final track = await service.persistFromFile(
-      music: sampleMusic(coverUrl: cover),
+      music: sampleMusic(
+        coverUrl: cover,
+        duration: const Duration(minutes: 4, seconds: 29),
+      ),
       sourcePath: source.path,
       qualityId: '30232',
     );
@@ -213,6 +254,7 @@ void main() {
     expect(track, isNotNull);
     expect(await File(track!.filePath).readAsString(), payload);
     expect(track.coverUrl, cover, reason: '封面地址要跟音频一起入表');
+    expect(track.duration, const Duration(minutes: 4, seconds: 29));
     // 同盘 rename 会把源文件移走（临时缓存不必再留一份）。
     expect(await source.exists(), isFalse);
     expect(await service.count(), 1);

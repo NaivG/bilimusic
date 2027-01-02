@@ -15,7 +15,12 @@ import 'package:bilimusic/core/storage/size_lru_cache.dart';
 ///
 /// 淘汰放在后台跑（写入路径只 `unawaited` 记账），不阻塞播放起播；正在播放 /
 /// 刚写盘的文件通过 [_recentlyWritten] 保护，避免删掉播放器正在读的文件。
-class SizeBoundedCacheManager extends CacheManager {
+abstract interface class CachedKeyLister {
+  /// 列出当前缓存中已有对象的 key（可能含失效条目，命中前需校验文件）。
+  Future<List<String>> listCachedKeys();
+}
+
+class SizeBoundedCacheManager extends CacheManager implements CachedKeyLister {
   SizeBoundedCacheManager(super.config, {required this.limitBytesProvider});
 
   /// 预算来源用闭包而不是构造时取值：用户在设置里改上限之后，下一次记账就生效。
@@ -37,33 +42,14 @@ class SizeBoundedCacheManager extends CacheManager {
   /// 最多记住多少个「刚写过」的路径用于淘汰保护（见 [_noteWrite]）。
   static const int _maxProtectedPaths = 1024;
 
-  /// 列出当前缓存中的实际文件（存在且可读），供本地媒体索引按 key 匹配。
-  Future<List<({String key, String path, int bytes, DateTime updatedAt})>>
-  listCachedFiles() async {
-    await store.getCacheSize();
+  /// 列出缓存 key，供无 cid 播放按 `_default` 标记反查默认分 P。
+  @override
+  Future<List<String>> listCachedKeys() async {
     final objects = await config.repo.getAllObjects();
-    final result =
-        <({String key, String path, int bytes, DateTime updatedAt})>[];
-    for (final object in objects) {
-      final key = object.key;
-      if (object.id == null) continue;
-      try {
-        final file = await config.fileSystem.createFile(object.relativePath);
-        if (!await file.exists()) continue;
-        var bytes = object.length ?? 0;
-        if (bytes <= 0) bytes = await file.length();
-        if (bytes <= 0) continue;
-        result.add((
-          key: key,
-          path: file.path,
-          bytes: bytes,
-          updatedAt: object.touched ?? DateTime.fromMillisecondsSinceEpoch(0),
-        ));
-      } on Object {
-        // 单个损坏条目不影响其他缓存命中。
-      }
-    }
-    return result;
+    return [
+      for (final object in objects)
+        if (object.id != null) object.key,
+    ];
   }
 
   /// 立即按预算淘汰一次（改小上限、清空缓存后调用，用户不必等下一次写入）。

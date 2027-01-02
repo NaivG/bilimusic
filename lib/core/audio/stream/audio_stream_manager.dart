@@ -23,7 +23,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'package:bilimusic/core/audio/stream/audio_stream_cache.dart';
-import 'package:bilimusic/core/media/local_media_index.dart';
+import 'package:bilimusic/core/media/local_media_keys.dart';
 import 'package:bilimusic/core/audio/stream/audio_stream_resolution.dart';
 import 'package:bilimusic/core/audio/stream/audio_stream_task.dart';
 import 'package:bilimusic/core/audio/stream/chunk_store.dart';
@@ -334,24 +334,14 @@ final class AudioStreamManager {
     unawaited(_maintainCleanup());
   }
 
-  /// 分片目录名 / 任务 key：默认分 P 统一为 `bvid_q<actualQuality>_default`，
-  /// 其它分 P 为 `bvid_<cid>_q<actualQuality>`。
+  /// 分片目录名 / 任务 key：默认分 P 统一为
+  /// `bvid_<cid>_q<actualQuality>_default`，其它分 P 为
+  /// `bvid_<cid>_q<actualQuality>`。cid 优先取解析结果里的真实 cid。
   static String cacheKeyFor(Music music, AudioStreamResolution resolution) {
-    final cid = resolution.cid.isNotEmpty ? resolution.cid : music.cid;
-    final defaultCid =
-        music.pages.isNotEmpty && music.pages.first.cid.isNotEmpty
-        ? music.pages.first.cid
-        : null;
-    return LocalMediaKeys.cacheKeyFor(
-      music.id,
-      cid,
+    return LocalMediaKeys.keyForMusic(
+      music,
       resolution.qualityId,
-      defaultCid: defaultCid,
-      isDefaultPage: LocalMediaKeys.isDefaultPage(
-        cid: cid,
-        defaultCid: defaultCid,
-        currentPageIndex: music.currentPageIndex,
-      ),
+      cid: resolution.cid.isNotEmpty ? resolution.cid : null,
     );
   }
 

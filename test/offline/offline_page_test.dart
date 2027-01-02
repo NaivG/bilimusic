@@ -33,6 +33,7 @@ void main() {
               title TEXT,
               artist TEXT,
               cover_url TEXT,
+              duration_sec INTEGER,
               file_path TEXT NOT NULL,
               quality_id TEXT,
               file_size INTEGER DEFAULT 0,

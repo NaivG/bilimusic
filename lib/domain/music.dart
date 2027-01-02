@@ -101,7 +101,7 @@ class Music {
       'artist': artist.toJson(),
       'album': album,
       'coverUrl': coverUrl,
-      'duration': duration?.inSeconds.toString() ?? '300',
+      'duration': duration?.inSeconds.toString(),
       'audioUrl': audioUrl,
       'pages': pages.map((page) => page.toJson()).toList(),
       'isFavorite': isFavorite,

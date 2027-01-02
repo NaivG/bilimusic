@@ -11,6 +11,7 @@ Music musicFromOfflineTrack(OfflineTrack track) {
     artist: Artist(name: track.artist),
     album: '',
     coverUrl: track.coverUrl,
+    duration: track.duration,
     audioUrl: '',
   );
 }

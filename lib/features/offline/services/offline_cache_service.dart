@@ -14,6 +14,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:bilimusic/core/network/network_config.dart';
 import 'package:bilimusic/core/storage/database.dart';
 import 'package:bilimusic/core/storage/storage_path_resolver.dart';
+import 'package:bilimusic/domain/audio_quality.dart';
 import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/features/offline/logic/offline_track_key.dart';
 import 'package:bilimusic/features/offline/models/offline_track.dart';
@@ -53,15 +54,6 @@ class OfflineCacheService extends ChangeNotifier {
 
   /// Android 应用私有外部目录下的子目录名
   static const String ANDROID_DIR_NAME = 'Music';
-
-  /// 音质档次，用于判断"已有文件是否够用"（数值越大越高）
-  static const Map<String, int> _qualityRank = {
-    '30216': 1, // 64K
-    '30232': 2, // 132K
-    '30280': 3, // 192K
-    '30250': 4, // 杜比全景声
-    '30251': 5, // Hi-Res 无损
-  };
 
   /// HTTP 客户端。非 final：测试通过 [overrideForTest] 换成替身。
   http.Client _http;
@@ -351,10 +343,7 @@ class OfflineCacheService extends ChangeNotifier {
     String haveQualityId,
     String requestedQualityId,
   ) {
-    final have = _qualityRank[haveQualityId] ?? 0;
-    final want = _qualityRank[requestedQualityId] ?? 0;
-    if (want == 0) return true; // 未知档位不做判断，直接用
-    return have >= want;
+    return isAudioQualitySufficient(haveQualityId, requestedQualityId);
   }
 
   /// 该音质能否直接用已有文件：文件音质 >= 请求音质即够用；
@@ -389,19 +378,6 @@ class OfflineCacheService extends ChangeNotifier {
         !isQualitySufficient(track, requestedQualityId)) {
       return null;
     }
-    return (path: track.filePath, qualityId: track.qualityId);
-  }
-
-  /// 解析可离线播放的本地路径（音质敏感，给下载/升级流程用）：
-  /// 命中且音质够用 → 返回文件路径与实际音质；否则返回 null（调用方回退网络）。
-  Future<({String path, String qualityId})?> resolveLocal(
-    Music music, {
-    String qualityId = '30280',
-  }) async {
-    final cid = _effectiveCid(music);
-    final track = await find(music.id, cid);
-    if (track == null) return null;
-    if (!isQualitySufficient(track, qualityId)) return null;
     return (path: track.filePath, qualityId: track.qualityId);
   }
 
@@ -453,7 +429,7 @@ class OfflineCacheService extends ChangeNotifier {
         existingRecord != null &&
         isQualitySufficient(existingRecord, qualityId) &&
         existingRecord.filePath.isNotEmpty) {
-      return await _refreshCoverIfNeeded(existingRecord, music.coverUrl);
+      return await _refreshMetadataIfNeeded(existingRecord, music);
     }
 
     final cid = _effectiveCid(music);
@@ -532,6 +508,7 @@ class OfflineCacheService extends ChangeNotifier {
         title: music.title,
         artist: music.artist.displayName,
         coverUrl: music.coverUrl,
+        duration: _usableDuration(music.duration),
         filePath: file.path,
         qualityId: qualityId,
         fileSize: received,
@@ -592,7 +569,7 @@ class OfflineCacheService extends ChangeNotifier {
     if (!replace &&
         existing != null &&
         isQualitySufficient(existing, qualityId)) {
-      return _refreshCoverIfNeeded(existing, music.coverUrl);
+      return _refreshMetadataIfNeeded(existing, music);
     }
 
     final dir = Directory(_requireBaseDir());
@@ -619,6 +596,7 @@ class OfflineCacheService extends ChangeNotifier {
       title: music.title,
       artist: music.artist.displayName,
       coverUrl: music.coverUrl,
+      duration: _usableDuration(music.duration),
       filePath: saved.path,
       qualityId: qualityId,
       fileSize: await saved.length(),
@@ -648,7 +626,7 @@ class OfflineCacheService extends ChangeNotifier {
     if (!replace &&
         existing != null &&
         isQualitySufficient(existing, qualityId)) {
-      return _refreshCoverIfNeeded(existing, music.coverUrl);
+      return _refreshMetadataIfNeeded(existing, music);
     }
 
     final dir = Directory(_requireBaseDir());
@@ -689,6 +667,7 @@ class OfflineCacheService extends ChangeNotifier {
         title: music.title,
         artist: music.artist.displayName,
         coverUrl: music.coverUrl,
+        duration: _usableDuration(music.duration),
         filePath: file.path,
         qualityId: qualityId,
         fileSize: received,
@@ -899,19 +878,23 @@ class OfflineCacheService extends ChangeNotifier {
   /// `music.cid` 去 [find]，cid 为空的 [Music] 就会查不到自己的记录。
   String effectiveCid(Music music) => _effectiveCid(music);
 
-  /// 已有记录音质够用时，顺手把封面地址补上/更新。
-  Future<OfflineTrack> _refreshCoverIfNeeded(
+  /// 已有记录音质够用时，顺手把封面地址与时长补上/更新。
+  Future<OfflineTrack> _refreshMetadataIfNeeded(
     OfflineTrack track,
-    String coverUrl,
+    Music music,
   ) async {
-    final cover = coverUrl.trim();
-    if (cover.isEmpty || cover == track.coverUrl) return track;
+    final cover = music.coverUrl.trim();
+    final duration = _usableDuration(music.duration) ?? track.duration;
+    final coverChanged = cover.isNotEmpty && cover != track.coverUrl;
+    final durationChanged = duration != track.duration;
+    if (!coverChanged && !durationChanged) return track;
     final updated = OfflineTrack(
       bvid: track.bvid,
       cid: track.cid,
       title: track.title,
       artist: track.artist,
-      coverUrl: cover,
+      coverUrl: coverChanged ? cover : track.coverUrl,
+      duration: duration,
       filePath: track.filePath,
       qualityId: track.qualityId,
       fileSize: track.fileSize,
@@ -930,11 +913,17 @@ class OfflineCacheService extends ChangeNotifier {
       'title': track.title,
       'artist': track.artist,
       'cover_url': track.coverUrl,
+      'duration_sec': track.duration?.inSeconds,
       'file_path': track.filePath,
       'quality_id': track.qualityId,
       'file_size': track.fileSize,
       'downloaded_at': track.downloadedAt.millisecondsSinceEpoch,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  static Duration? _usableDuration(Duration? duration) {
+    if (duration == null || duration.inSeconds <= 0) return null;
+    return Duration(seconds: duration.inSeconds);
   }
 
   /// 生成落盘路径：`<base>/<首字母>/<artist> - <title> [cid].m4a`。
